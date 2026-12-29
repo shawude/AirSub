@@ -38,11 +38,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     });
   }
 
+  bool get collapsed => c.frame.collapsed;
+  set collapsed(bool value) => c.frame.setCollapsed(value);
   int page = 0, filter = 0;
-  bool searching = false,
-      collapsed = false,
-      receivingShare = false,
-      choosing = false;
+  bool searching = false, receivingShare = false, choosing = false;
   Timer? draftSave;
   final sharedFiles = <String>[];
   @override
@@ -66,6 +65,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'frameState') c.frame.update(call.arguments);
         if (call.method == 'dropFiles') {
           await receiveFiles(List<String>.from(call.arguments as List));
         }
@@ -316,13 +316,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           child: Row(
             children: [
               if (rail)
-                SizedBox(
-                  width: (MediaQuery.sizeOf(context).width * .22).clamp(
-                    242.0,
-                    292.0,
-                  ),
-                  child: side(false),
-                ),
+                SizedBox(width: _railWidth(context), child: side(false)),
               Expanded(
                 child: Column(
                   children: [
@@ -470,10 +464,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         MediaQuery.sizeOf(context).height -
         MediaQuery.viewInsetsOf(context).bottom;
     final dense = height < 640;
+    final integrated = c.frame.custom && !drawer;
     final list = Column(
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(22, dense ? 9 : 21, 10, dense ? 7 : 22),
+          padding: integrated
+              ? const EdgeInsets.fromLTRB(22, 0, 10, 15)
+              : EdgeInsets.fromLTRB(22, dense ? 9 : 21, 10, dense ? 7 : 22),
           child: Row(
             children: [
               const Text(
@@ -744,8 +741,16 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     final compact = context.compact;
     final chat = page == 0;
     return Container(
-      height: compact ? 68 : 84,
-      padding: EdgeInsets.only(left: menu ? 6 : 30, right: compact ? 4 : 21),
+      height: c.frame.custom
+          ? 65
+          : compact
+          ? 68
+          : 84,
+      padding: EdgeInsets.only(
+        left: menu ? 6 : 30,
+        right: compact ? 4 : 21,
+        bottom: c.frame.custom ? 13 : 0,
+      ),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: context.line)),
       ),

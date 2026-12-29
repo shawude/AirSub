@@ -114,10 +114,17 @@ NOTIFYICONDATAW TrayData(HWND window) {
 }
 }  // namespace
 
-DesktopBridge::DesktopBridge(HWND window, flutter::BinaryMessenger* messenger)
+DesktopBridge::DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* messenger)
     : window_(window),
       channel_(messenger, "airsub/platform",
                &flutter::StandardMethodCodec::GetInstance()),
+      chrome_(window, view, [this](bool zoomed, bool hovered, bool down) {
+        flutter::EncodableMap state = {
+            {Value("maximized"), Value(zoomed)},
+            {Value("hovered"), Value(hovered)},
+            {Value("pressed"), Value(down)}};
+        channel_.InvokeMethod("frameState", std::make_unique<Value>(state));
+      }),
       taskbar_created_(RegisterWindowMessageW(L"TaskbarCreated")) {
   channel_.SetMethodCallHandler(
       [this](const flutter::MethodCall<Value>& call, Reply reply) {
@@ -309,6 +316,28 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     reply->Success(Value(Notify(text("title"), text("body"))));
   } else if (method == "minimizeToTray") {
     reply->Success(Value(HideToTray()));
+  } else if (method == "customFrame") {
+    if (!chrome_.SetCustom(Field<bool>(args, "enabled"),
+                           Field<int32_t>(args, "height"),
+                           Field<int32_t>(args, "buttonWidth"))) {
+      reply->Error("frame", "无法切换窗口标题栏");
+      return;
+    }
+    reply->Success(Value(IsZoomed(window_) != FALSE));
+  } else if (method == "windowAction") {
+    const auto action = Field<std::string>(args, "action");
+    if (action == "close") {
+      PostMessageW(window_, WM_CLOSE, 0, 0);
+    } else if (action == "minimize") {
+      PostMessageW(window_, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    } else if (action == "maximize") {
+      PostMessageW(window_, WM_SYSCOMMAND,
+                   IsZoomed(window_) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    } else {
+      reply->NotImplemented();
+      return;
+    }
+    reply->Success(Value(true));
   } else if (method == "setTheme") {
     const BOOL dark = Field<bool>(args, "dark") ? TRUE : FALSE;
     const auto hr = DwmSetWindowAttribute(window_, kDarkTitleBar, &dark,
@@ -324,6 +353,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
 
 std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
                                                     LPARAM lparam) {
+  auto result = chrome_.Handle(message, wparam, lparam);
+  if (result) return result;
   if (taskbar_created_ != 0 && message == taskbar_created_) {
     tray_visible_ = false;
     if (!AddTrayIcon() && !IsWindowVisible(window_)) ShowWindowAgain();

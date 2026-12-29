@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'data/library.dart';
 import 'data/platform_bridge.dart';
+import 'data/window_frame.dart';
 import 'network/lan_link.dart';
 
 class TransferController extends ChangeNotifier {
@@ -24,6 +25,7 @@ class TransferController extends ChangeNotifier {
   final Directory home, inbox;
   final Library library;
   late final LanLink link;
+  late final frame = WindowFrame(desktop: desktop);
   final messages = <Entry>[];
   final _seen = <String>{};
   final incoming = <String, (int, int)>{};
@@ -65,6 +67,7 @@ class TransferController extends ChangeNotifier {
     appearance = Appearance.values.byName(
       profile['theme'] as String? ?? 'system',
     );
+    frame.restorePreference(profile['customTitleBar'] != false);
     art = profile['art'] != false;
     floating = profile['floating'] != false;
     blur = profile['blur'] != false;
@@ -135,6 +138,7 @@ class TransferController extends ChangeNotifier {
   Future<void> savePrefs() async {
     await library.writePrefs({
       'theme': appearance.name,
+      if (frame.available) 'customTitleBar': frame.custom,
       'art': art,
       'floating': floating,
       'blur': blur,
@@ -162,11 +166,19 @@ class TransferController extends ChangeNotifier {
     required bool useBlur,
     required bool useGlass,
     required bool useTilt,
+    bool? customTitleBar,
   }) async {
     if (deviceName.trim().isEmpty) return;
     if (notify && !notifications && Platform.isAndroid) {
       notify = await PlatformBridge.accepted('requestPermission');
       if (!notify) onNotice?.call('请先在系统设置中允许通知');
+    }
+    if (frame.available &&
+        customTitleBar != null &&
+        customTitleBar != frame.custom) {
+      if (!await frame.change(customTitleBar)) {
+        onNotice?.call('标题栏切换失败，已保留之前的样式');
+      }
     }
     name = deviceName.trim();
     art = picture;

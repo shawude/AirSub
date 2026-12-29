@@ -396,7 +396,8 @@ extension _Devices on _Home {
         useFloating = c.floating,
         useBlur = c.blur,
         useGlass = c.liquid,
-        useTilt = c.tilt;
+        useTilt = c.tilt,
+        titleBar = c.frame.custom;
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -485,6 +486,15 @@ extension _Devices on _Home {
                             : null,
                       ),
                     ],
+                    if (c.frame.available)
+                      SwitchListTile.adaptive(
+                        key: const ValueKey('custom-title-bar'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('自定义标题栏'),
+                        subtitle: const Text('关闭后使用 Windows 系统标题栏'),
+                        value: titleBar,
+                        onChanged: (v) => setLocal(() => titleBar = v),
+                      ),
                     if (c.desktop)
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
@@ -539,6 +549,7 @@ extension _Devices on _Home {
         useBlur: useBlur,
         useGlass: useGlass,
         useTilt: useTilt,
+        customTitleBar: titleBar,
       );
     }
   }

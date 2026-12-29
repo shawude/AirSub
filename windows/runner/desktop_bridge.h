@@ -12,10 +12,12 @@
 #include <string>
 #include <thread>
 
+#include "window_chrome.h"
+
 // Owned by FlutterWindow. All Dart replies are sent on the platform thread.
 class DesktopBridge {
  public:
-  DesktopBridge(HWND window, flutter::BinaryMessenger* messenger);
+  DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* messenger);
   ~DesktopBridge();
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
 
@@ -35,6 +37,7 @@ class DesktopBridge {
 
   HWND window_;
   flutter::MethodChannel<Value> channel_;
+  WindowChrome chrome_;
   UINT taskbar_created_;
   bool tray_visible_ = false;
   bool explained_close_ = false;

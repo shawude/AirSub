@@ -13,9 +13,11 @@ import 'package:path/path.dart' as p;
 import '../controller.dart';
 import '../data/library.dart';
 import '../data/platform_bridge.dart';
+import '../data/window_frame.dart';
 
 part 'glass_bar.dart';
 part 'home.dart';
+part 'window_strip.dart';
 part 'device.dart';
 part 'messages.dart';
 
@@ -213,7 +215,20 @@ class _AirSubAppState extends State<AirSubApp>
       builder: (context, child) => Stack(
         fit: StackFit.expand,
         children: [
-          RepaintBoundary(key: shot, child: child),
+          RepaintBoundary(
+            key: shot,
+            child: widget.controller.frame.available
+                ? Overlay.wrap(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        WindowStrip(frame: widget.controller.frame),
+                        Expanded(child: child!),
+                      ],
+                    ),
+                  )
+                : child,
+          ),
           if (previous != null)
             IgnorePointer(
               child: AnimatedBuilder(

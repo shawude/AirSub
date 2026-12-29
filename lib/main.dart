@@ -25,6 +25,7 @@ Future<void> main() async {
       loopback: ephemeral,
     );
     await controller.init();
+    await controller.frame.attach();
     runApp(AirSubApp(controller: controller));
   } catch (e, st) {
     debugPrint('Startup: $e\n$st');

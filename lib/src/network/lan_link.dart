@@ -13,6 +13,7 @@ import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 part 'identity.dart';
 part 'session.dart';
 part 'transfer.dart';
+part 'metadata.dart';
 
 /// A message is acknowledged only after the receiving app has persisted it.
 class LanMessage {
@@ -22,12 +23,16 @@ class LanMessage {
     this.name,
     this.path,
     this.size = 0,
+    this.sentAt,
+    this.burnSeconds = 0,
   });
   final String id;
   final String? text;
   final String? name;
   final String? path;
   final int size;
+  final DateTime? sentAt;
+  final int burnSeconds;
 }
 
 class LanDevice {
@@ -55,9 +60,13 @@ class LanLink {
     required this.onMessage,
     required this.onProgress,
     this.hasMessage,
+    this.onReceipt,
+    Uint8List? avatar,
     this.loopbackOnly = false,
     this._port = 47871,
   }) : _name = _displayName(name),
+       _avatar = _thumbnail(avatar),
+       _burn = Directory(p.join(home.path, 'burn')),
        _store = _Store(Directory(p.join(home.path, 'link')));
 
   final bool host;
@@ -67,6 +76,9 @@ class LanLink {
   final Future<void> Function(LanMessage message) onMessage;
   final void Function(String id, int bytes, int total) onProgress;
   final bool Function(String id)? hasMessage;
+  final Future<void> Function(String id, String type, DateTime at)? onReceipt;
+  final Directory _burn;
+  Uint8List? _avatar;
   final _Store _store;
   final int _port;
   String _name;
@@ -89,6 +101,10 @@ class LanLink {
   bool get running => _ready;
   bool get online => _session?.online ?? false;
   bool get paired => _peer != null;
+  bool get supportsReceipts => online && _session!._receipts;
+  bool get supportsBurn => online && _session!._privateMessages;
+  String? get peerKey => _peer?.queueId;
+  Uint8List? get peerAvatar => _peer?.avatar;
   bool get connecting => _dialing || (_session != null && !online);
   String? get code => _session?.code;
   String? get peerName => _session?.peerName ?? _peer?.name;
@@ -107,20 +123,46 @@ class LanLink {
     return current;
   }
 
-  Future<void> sendText(String id, String text) async =>
-      _active.sendText(id, text);
-  Future<void> sendFile(String id, String path, {String? name}) async =>
-      _active.sendFile(id, File(path), name ?? p.basename(path));
+  Future<void> sendText(
+    String id,
+    String text, {
+    DateTime? sentAt,
+    int burnSeconds = 0,
+  }) async => _active.sendText(id, text, sentAt ?? DateTime.now(), burnSeconds);
+
+  Future<void> sendFile(
+    String id,
+    String path, {
+    String? name,
+    DateTime? sentAt,
+    int burnSeconds = 0,
+  }) async => _active.sendFile(
+    id,
+    File(path),
+    name ?? p.basename(path),
+    sentAt ?? DateTime.now(),
+    burnSeconds,
+  );
+
+  Future<void> sendReceipt(String id, String type, DateTime at) async =>
+      _active.receipt(id, type, at);
+
+  void setAvatar(Uint8List? avatar) => updateProfile(_name, avatar);
+
+  void updateProfile(String name, Uint8List? avatar) {
+    final label = _displayName(name);
+    final photo = _thumbnail(avatar);
+    if (label == _name && _equalBytes(photo, _avatar)) return;
+    _name = label;
+    _avatar = photo;
+    _session?.syncProfile();
+  }
+
   void cancel(String id) => _session?.cancel(id);
   Future<void> confirm() async => _session?.confirm();
   Future<void> reject() async => _session?.reject();
 
-  void rename(String name) {
-    _name = _displayName(name);
-    if (online) {
-      unawaited(_session!.send({'op': 'name', 'name': _name}));
-    }
-  }
+  void rename(String name) => updateProfile(name, _avatar);
 
   Future<void> start() async {
     if (running) return;

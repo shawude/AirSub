@@ -13,7 +13,17 @@ class _Outbound {
 }
 
 class _Incoming {
-  _Incoming(this.id, this.name, this.size, this.part, this.writer);
+  _Incoming(
+    this.id,
+    this.name,
+    this.size,
+    this.part,
+    this.writer,
+    this.sentAt,
+    this.burnSeconds,
+  );
+  final DateTime? sentAt;
+  final int burnSeconds;
   final String id, name;
   final int size;
   final File part;
@@ -28,13 +38,15 @@ class _Incoming {
     String id,
     String name,
     int size,
+    DateTime? sentAt,
+    int burnSeconds,
   ) async {
     await inbox.create(recursive: true);
     final file = File(p.join(inbox.path, '.airsub-${_random(18)}.part'));
     await file.create(exclusive: true);
     try {
       final writer = await file.open(mode: FileMode.writeOnly);
-      return _Incoming(id, name, size, file, writer);
+      return _Incoming(id, name, size, file, writer, sentAt, burnSeconds);
     } catch (_) {
       try {
         await file.delete();
@@ -45,15 +57,23 @@ class _Incoming {
     }
   }
 
-  Future<File> commit(Directory inbox) async {
+  Future<File> commit() async {
     await writer.flush();
     await writer.close();
     closed = true;
+    if (burnSeconds != 0 && !await _imageSignature(part, name)) {
+      throw const FileSystemException('不是支持的图片');
+    }
     final base = p.basenameWithoutExtension(name);
     final ext = p.extension(name);
     for (var i = 0; i < 10000; i++) {
       final candidate = i == 0 ? name : '$base ($i)$ext';
-      final target = File(p.join(inbox.path, candidate));
+      final target = File(
+        p.join(
+          part.parent.path,
+          burnSeconds == 0 ? candidate : '${_random(18)}${ext.toLowerCase()}',
+        ),
+      );
       // Reserve with exclusive create instead of exists-then-write. Never
       // open an existing file for writing, including a preexisting link.
       try {
@@ -151,52 +171,84 @@ extension _Transfer on _Session {
     }
   }
 
-  Future<void> sendText(String id, String text) =>
-      _sending(id, (outbound) async {
-        if (text.isEmpty || utf8.encode(jsonEncode(text)).length > _maxText) {
-          throw const LanException('文字为空或过长，请改用文件发送');
-        }
-        await send({'op': 'text', 'id': id, 'text': text});
-      });
+  void _checkBurn(int seconds) {
+    if (seconds != 0 && (!_validDuration(seconds) || !_privateMessages)) {
+      throw const LanException('当前连接不支持此阅后即焚设置');
+    }
+  }
 
-  Future<void> sendFile(String id, File file, String name) =>
-      _sending(id, (outbound) async {
-        final size = await file.length();
+  Future<void> sendText(
+    String id,
+    String text,
+    DateTime sentAt,
+    int burnSeconds,
+  ) => _sending(id, (outbound) async {
+    _checkBurn(burnSeconds);
+    if (text.isEmpty || utf8.encode(jsonEncode(text)).length > _maxText) {
+      throw const LanException('文字为空或过长，请改用文件发送');
+    }
+    // A private payload never uses a legacy ordinary text/offer opcode.
+    await send({
+      'op': burnSeconds == 0 ? 'text' : 'burnText',
+      'id': id,
+      'sentUs': sentAt.microsecondsSinceEpoch,
+      if (burnSeconds != 0) 'burnSeconds': burnSeconds,
+      'text': text,
+    });
+  });
+
+  Future<void> sendFile(
+    String id,
+    File file,
+    String name,
+    DateTime sentAt,
+    int burnSeconds,
+  ) => _sending(id, (outbound) async {
+    _checkBurn(burnSeconds);
+    if (burnSeconds != 0 && !await _imageSignature(file, name)) {
+      throw const LanException('阅后即焚仅支持文字和图片');
+    }
+    final size = await file.length();
+    if (burnSeconds != 0 && size > _maxPrivateImage) {
+      throw const LanException('阅后即焚图片不能超过 32 MiB');
+    }
+    if (outbound.result.isCompleted) return;
+    await send({
+      'op': burnSeconds == 0 ? 'offer' : 'burnOffer',
+      'sentUs': sentAt.microsecondsSinceEpoch,
+      if (burnSeconds != 0) 'burnSeconds': burnSeconds,
+      'id': id,
+      'name': _fileName(name),
+      'size': size,
+    });
+    await outbound.accepted.future.timeout(const Duration(seconds: 30));
+    if (outbound.result.isCompleted) return;
+    final reader = await file.open();
+    try {
+      var bytes = 0;
+      final timer = Stopwatch()..start();
+      owner.onProgress(id, 0, size);
+      while (bytes < size && !outbound.result.isCompleted) {
+        final data = await reader.read(min(size - bytes, _chunk));
         if (outbound.result.isCompleted) return;
-        await send({
-          'op': 'offer',
-          'id': id,
-          'name': _fileName(name),
-          'size': size,
-        });
-        await outbound.accepted.future.timeout(const Duration(seconds: 30));
-        if (outbound.result.isCompleted) return;
-        final reader = await file.open();
-        try {
-          var bytes = 0;
-          final timer = Stopwatch()..start();
-          owner.onProgress(id, 0, size);
-          while (bytes < size && !outbound.result.isCompleted) {
-            final data = await reader.read(min(size - bytes, _chunk));
-            if (outbound.result.isCompleted) return;
-            if (data.isEmpty) {
-              await _abort(id);
-              throw const LanException('传输期间源文件发生变化');
-            }
-            await _write(data, binary: true);
-            bytes += data.length;
-            if (timer.elapsedMilliseconds >= 90 || bytes == size) {
-              owner.onProgress(id, bytes, size);
-              timer.reset();
-            }
-          }
-          if (!outbound.result.isCompleted) {
-            await send({'op': 'end', 'id': id});
-          }
-        } finally {
-          await reader.close();
+        if (data.isEmpty) {
+          await _abort(id);
+          throw const LanException('传输期间源文件发生变化');
         }
-      });
+        await _write(data, binary: true);
+        bytes += data.length;
+        if (timer.elapsedMilliseconds >= 90 || bytes == size) {
+          owner.onProgress(id, bytes, size);
+          timer.reset();
+        }
+      }
+      if (!outbound.result.isCompleted) {
+        await send({'op': 'end', 'id': id});
+      }
+    } finally {
+      await reader.close();
+    }
+  });
 
   Future<void> _abort(String id) => send({'op': 'abort', 'id': id});
 
@@ -230,20 +282,59 @@ extension _Transfer on _Session {
         }
       case 'text':
       case 'offer':
+      case 'burnText':
+      case 'burnOffer':
         if (_in != null) throw _invalid;
+        final private = op == 'burnText' || op == 'burnOffer';
+        final seconds = record.containsKey('burnSeconds')
+            ? record['burnSeconds']
+            : 0;
+        final at = _timeValue(record['sentUs']);
+        if (seconds is! int ||
+            (private
+                ? (!_privateMessages || !_validDuration(seconds) || at == null)
+                : seconds != 0)) {
+          await send({'op': 'failed', 'id': id, 'reason': '不支持此阅后即焚设置'});
+          return;
+        }
         if (owner.hasMessage?.call(id) == true) {
           await send({'op': 'delivered', 'id': id});
           return;
         }
-        if (op == 'text') {
+        if (op == 'text' || op == 'burnText') {
           final text = _field(record, 'text', max: _maxText);
-          await _deliver(LanMessage(id: id, text: text));
+          await _deliver(
+            LanMessage(id: id, text: text, sentAt: at, burnSeconds: seconds),
+          );
         } else {
           final size = record['size'];
           if (size is! int || size < 0) throw _invalid;
           final name = _fileName(_field(record, 'name', max: 1024));
+          if (private && size > _maxPrivateImage) {
+            await send({
+              'op': 'failed',
+              'id': id,
+              'reason': '阅后即焚图片不能超过 32 MiB',
+            });
+            return;
+          }
+          if (private &&
+              (size == 0 ||
+                  !_imageExtensions.contains(
+                    p.extension(name).toLowerCase(),
+                  ))) {
+            await send({'op': 'failed', 'id': id, 'reason': '阅后即焚仅支持文字和图片'});
+            return;
+          }
           try {
-            _in = await _Incoming.open(owner.inbox, id, name, size);
+            _in = await _Incoming.open(
+              private ? owner._burn : owner.inbox,
+              id,
+              name,
+              size,
+              at,
+              seconds,
+            );
             owner.onProgress(id, 0, size);
             await send({'op': 'ready', 'id': id});
           } on FileSystemException {
@@ -267,11 +358,15 @@ extension _Transfer on _Session {
           return;
         }
         try {
-          final file = await current.commit(owner.inbox);
+          final file = await current.commit();
           await _deliver(
             LanMessage(
               id: id,
-              name: p.basename(file.path),
+              name: current.burnSeconds == 0
+                  ? p.basename(file.path)
+                  : current.name,
+              sentAt: current.sentAt,
+              burnSeconds: current.burnSeconds,
               path: file.path,
               size: current.size,
             ),
@@ -312,9 +407,19 @@ extension _Transfer on _Session {
 
   Future<void> _deliver(LanMessage message) async {
     try {
+      if (_closed && message.burnSeconds != 0) {
+        throw const LanException('连接已断开');
+      }
       await owner.onMessage(message);
       await send({'op': 'delivered', 'id': message.id});
     } catch (_) {
+      if (message.burnSeconds != 0 && message.path != null) {
+        try {
+          await File(message.path!).delete();
+        } on PathNotFoundException {
+          // The receiver may already have discarded this private image.
+        }
+      }
       await send({'op': 'failed', 'id': message.id, 'reason': '接收端保存记录失败'});
     }
   }

@@ -25,7 +25,9 @@ bool _match(String expected, String received) {
 }
 
 class _Peer {
-  const _Peer(this.name, this.ip, this.pin, this.key);
+  _Peer(this.name, this.ip, this.pin, this.key, this.avatar);
+  final Uint8List? avatar;
+  late final String queueId = _hash('airsub/1/queue|$key');
   final String name, ip, pin, key;
 }
 
@@ -110,6 +112,7 @@ class _Store {
       data['ip'] as String,
       data['pin'] as String,
       data['key'] as String,
+      _readAvatar(data['avatar']),
     );
   }
 
@@ -119,6 +122,7 @@ class _Store {
       'ip': peer.ip,
       'pin': peer.pin,
       'key': peer.key,
+      if (peer.avatar != null) 'avatar': base64Encode(peer.avatar!),
     }),
   );
 

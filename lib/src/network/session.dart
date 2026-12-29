@@ -50,7 +50,7 @@ Stream<({bool binary, Uint8List data})> _decode(
   }
 }
 
-enum _Stage { welcome, hello, reveal, waiting, saving, issued, live }
+enum _Stage { welcome, hello, reveal, waiting, saving, issued, profile, live }
 
 class _Session {
   _Session(this.owner, this.socket, this.pin)
@@ -65,6 +65,14 @@ class _Session {
   final _hostRandom = _random();
   String? _commitment;
   String? code, peerName;
+  bool _profiles = false,
+      _profileDirty = false,
+      _receipts = false,
+      _privateMessages = false;
+  final _receiptAcks = <String, Completer<bool>>{};
+  final _applied = <(String, String, int)>{};
+  Future<void> _receiptQueue = Future<void>.value();
+  int _receiptBacklog = 0;
   _Outbound? _out;
   _Incoming? _in;
   Future<void> _writes = Future.value();
@@ -111,7 +119,7 @@ class _Session {
         await send({
           'op': 'welcome',
           'version': 1,
-          'name': owner._name,
+          ..._hello,
           'paired': owner.paired,
           if (owner.paired)
             'challenge': _hostRandom
@@ -134,8 +142,9 @@ class _Session {
           if (op == 'ping') {
             await send({'op': 'pong'});
           } else if (op == 'name') {
-            peerName = _displayName(_field(item, 'name'));
-            owner.onChanged();
+            await _readProfile(item);
+          } else if (op == 'receipt' || op == 'receiptAck') {
+            _acceptReceipt(op, item);
           } else if (op != 'pong') {
             await _receive(op, item);
           }
@@ -168,27 +177,23 @@ class _Session {
           await send({'op': 'mismatch'});
           throw _credentialError;
         }
-        peerName = _displayName(_field(item, 'name'));
+        _negotiate(item);
         if (pairing != null) {
           if (pin != pairing.pin) throw _credentialError;
           _stage = _Stage.issued;
           await send({
             'op': 'hello',
-            'name': owner._name,
+            ..._hello,
             'proof': _proof(pairing.key, pin, _field(item, 'challenge')),
           });
         } else {
           _stage = _Stage.reveal;
           _commitment = _field(item, 'commit');
-          await send({
-            'op': 'hello',
-            'name': owner._name,
-            'nonce': _hostRandom,
-          });
+          await send({'op': 'hello', ..._hello, 'nonce': _hostRandom});
         }
       case _Stage.hello:
         if (op != 'hello') throw _invalid;
-        peerName = _displayName(_field(item, 'name'));
+        _negotiate(item);
         if (pairing != null) {
           if (!_match(
             _proof(pairing.key, pin, _hostRandom),
@@ -226,6 +231,10 @@ class _Session {
       case _Stage.issued:
         if (op != 'ok' || pairing == null) throw _invalid;
         await _connected();
+      case _Stage.profile:
+        if (op != 'name') throw _invalid;
+        await _readProfile(item);
+        await _goLive();
       default:
         throw _invalid;
     }
@@ -277,9 +286,9 @@ class _Session {
     }
   }
 
-  Future<void> _remember(String key) async {
+  Future<void> _remember(String key, [Uint8List? avatar]) async {
     if (_closed) return;
-    final peer = _Peer(peerName!, ip, pin, key);
+    final peer = _Peer(peerName!, ip, pin, key, avatar);
     await owner._store.savePeer(peer);
     if (!_closed) owner._peer = peer;
   }
@@ -288,10 +297,25 @@ class _Session {
     if (_closed) return;
     final peer = owner._peer;
     if (peer == null) throw _credentialError;
-    if (peer.name != peerName || peer.ip != ip) await _remember(peer.key);
+    if (_profiles) {
+      // Both endpoints have authenticated. Read in parallel with the write so
+      // two large thumbnails cannot fill both TLS send buffers and deadlock.
+      _stage = _Stage.profile;
+      _timeout(30);
+      _writeProfile();
+      return;
+    }
+    if (peer.name != peerName || peer.ip != ip || peer.avatar != null) {
+      await _remember(peer.key);
+    }
+    await _goLive();
+  }
+
+  Future<void> _goLive() async {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
+    if (_profileDirty) syncProfile();
     _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
       if (_activity.elapsed.inSeconds > 42) {
         close('设备连接超时');
@@ -309,6 +333,10 @@ class _Session {
     _deadline?.cancel();
     _heartbeat?.cancel();
     _out?.finish(reason ?? '连接已断开');
+    for (final ack in _receiptAcks.values) {
+      if (!ack.isCompleted) ack.complete(false);
+    }
+    _receiptAcks.clear();
     socket.destroy();
     owner._detach(this, reason);
   }

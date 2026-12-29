@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -22,14 +23,34 @@ void main() {
   late List<LanMessage> receivedDesktop, receivedPhone;
   Future<void> Function(LanMessage message)? beforeSave;
   void Function(String id, int bytes, int total)? sentProgress;
+  final receipts = <(bool, String, String, int)>[];
+  Future<void> Function(String, String, DateTime)? saveReceipt;
+  final png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  );
+  final at = DateTime.utc(2026, 3, 10, 2, 7, 25, 356, 711);
+  final blocked = throwsA(isA<LanException>());
 
-  LanLink makeLink(bool host, {String? directory, int? port}) {
+  LanLink makeLink(
+    bool host, {
+    String? directory,
+    int? port,
+    Uint8List? avatar,
+    bool withReceipts = true,
+  }) {
     final home = Directory(
       p.join(root.path, directory ?? (host ? 'pc' : 'phone')),
     );
     final received = host ? receivedDesktop : receivedPhone;
     return LanLink(
       host: host,
+      avatar: avatar,
+      onReceipt: withReceipts
+          ? (id, type, time) async {
+              await saveReceipt?.call(id, type, time);
+              receipts.add((host, id, type, time.microsecondsSinceEpoch));
+            }
+          : null,
       loopbackOnly: true,
       port: port ?? (host ? 0 : desktop.port),
       name: host ? '我的电脑' : '我的手机',
@@ -66,6 +87,8 @@ void main() {
 
   setUp(() async {
     beforeSave = null;
+    saveReceipt = null;
+    receipts.clear();
     sentProgress = null;
     receivedDesktop = [];
     receivedPhone = [];
@@ -113,7 +136,6 @@ void main() {
   test('双方确认前不收发数据，拒绝后可重试，解除配对后不能自动恢复', () async {
     await dial();
     await phone.confirm();
-    final blocked = throwsA(isA<LanException>());
     await expectLater(phone.sendText('before', '未授权'), blocked);
     await expectLater(desktop.sendFile('blocked', 'never-opened'), blocked);
     expect(receivedDesktop, isEmpty);
@@ -134,6 +156,252 @@ void main() {
     expect(desktop.code, isNull);
     await phone.forget();
     await pair();
+  });
+
+  test('自定义头像在双方确认后才传，含昵称与队列标识的配对记录可恢复和清除', () async {
+    await phone.stop();
+    final source = Uint8List.fromList(png);
+    phone = makeLink(false, avatar: source);
+    source.fillRange(0, source.length, 0);
+    await phone.start();
+    desktop.setAvatar(png);
+    await dial();
+    expect(desktop.peerAvatar, isNull);
+    expect(phone.peerAvatar, isNull);
+    expect(phone.peerKey, isNull);
+    await desktop.confirm();
+    expect(phone.peerAvatar, isNull);
+    await phone.confirm();
+    await _until(() => desktop.online && phone.online);
+    expect(desktop.peerAvatar, orderedEquals(png));
+    expect(phone.peerAvatar, orderedEquals(png));
+    final key = desktop.peerKey;
+    expect(key, matches(RegExp(r'^[0-9a-f]{64}$')));
+    expect(phone.peerKey, key);
+    phone.rename('随身手机');
+    await phone.sendText('profile-flush', '同步头像');
+    expect(desktop.peerName, '随身手机');
+    expect(desktop.peerKey, key);
+    desktop.setAvatar(null);
+    await _until(() => phone.peerAvatar == null);
+    desktop.setAvatar(png);
+    await _until(() => phone.peerAvatar != null);
+    desktop.setAvatar(Uint8List.fromList([0, 1, 2]));
+    await _until(() => phone.peerAvatar == null);
+    desktop.setAvatar(png);
+    await _until(() => phone.peerAvatar != null);
+    desktop.setAvatar(Uint8List(256 * 1024 + 1)..setAll(0, png));
+    await _until(() => phone.peerAvatar == null);
+    final port = desktop.port;
+    await phone.stop();
+    await _until(() => !desktop.online);
+    await desktop.stop();
+    desktop = makeLink(true, port: port);
+    await desktop.start();
+    expect(desktop.peerAvatar, orderedEquals(png));
+    expect(desktop.peerName, '随身手机');
+    expect(desktop.peerKey, key);
+    phone = makeLink(false);
+    await phone.start();
+    await _until(() => desktop.online && phone.online);
+    expect(desktop.peerAvatar, isNull);
+    expect(desktop.peerKey, key);
+    phone.setAvatar(png);
+    await _until(() => desktop.peerAvatar != null);
+    await desktop.forget();
+    await phone.forget();
+    expect(desktop.peerAvatar, isNull);
+    expect(desktop.peerKey, isNull);
+    await pair();
+    expect(desktop.peerKey, isNot(key));
+  });
+
+  test('双端发送时间精确到微秒，阅后时长接受 5 至 60，异常值不会降级', () async {
+    await pair();
+    expect(phone.supportsReceipts, isTrue);
+    expect(desktop.supportsBurn, isTrue);
+    await phone.sendText('normal', '普通消息', sentAt: at);
+    expect(receivedDesktop.single.sentAt!.isAtSameMomentAs(at), isTrue);
+    expect(receivedDesktop.single.burnSeconds, 0);
+    for (final seconds in [5, 6, 10, 29, 60]) {
+      await Future.wait([
+        desktop.sendText(
+          'pc-$seconds',
+          '电脑消息',
+          sentAt: at,
+          burnSeconds: seconds,
+        ),
+        phone.sendText(
+          'phone-$seconds',
+          '手机消息',
+          sentAt: at,
+          burnSeconds: seconds,
+        ),
+      ]);
+      expect(receivedDesktop.last.burnSeconds, seconds);
+      expect(receivedPhone.last.burnSeconds, seconds);
+      expect(receivedPhone.last.sentAt!.isAtSameMomentAs(at), isTrue);
+    }
+    for (final seconds in [-1, 1, 4, 61, 1000]) {
+      await expectLater(
+        phone.sendText('rejected', '禁止降级', burnSeconds: seconds),
+        blocked,
+      );
+      await expectLater(
+        desktop.sendFile('rejected', 'not-opened.png', burnSeconds: seconds),
+        blocked,
+      );
+    }
+    expect(receivedDesktop, hasLength(6));
+    expect(receivedPhone, hasLength(5));
+    expect(desktop.online, isTrue);
+  });
+
+  test('缺少回执能力的一端只能收发普通消息，双方都不能传送阅后载荷', () async {
+    await phone.stop();
+    phone = makeLink(false, withReceipts: false);
+    await phone.start();
+    await pair();
+    for (final link in [desktop, phone]) {
+      expect(link.supportsReceipts, isFalse);
+      expect(link.supportsBurn, isFalse);
+      await expectLater(link.sendReceipt('k', 'read', at), blocked);
+      await expectLater(link.sendText('k', '机密', burnSeconds: 10), blocked);
+      await expectLater(
+        link.sendFile('f', 'not-opened.png', burnSeconds: 10),
+        blocked,
+      );
+    }
+    expect(receivedDesktop, isEmpty);
+    expect(receivedPhone, isEmpty);
+    await desktop.sendText('ok', '普通消息');
+    expect(receivedPhone.single.text, '普通消息');
+  });
+
+  test('回执落库后才确认，可幂等重试，等待中不影响相同编号的消息 ACK', () async {
+    await pair();
+    final entered = Completer<void>();
+    final gate = Completer<void>();
+    var acknowledged = false;
+    saveReceipt = (_, _, _) async {
+      entered.complete();
+      await gate.future;
+    };
+    final pending = phone.sendReceipt('m', 'read', at).then((_) {
+      acknowledged = true;
+    });
+    await entered.future.timeout(const Duration(seconds: 3));
+    await phone.sendText('m', '独立消息').timeout(const Duration(seconds: 3));
+    expect(acknowledged, isFalse);
+    gate.complete();
+    await pending;
+    expect(receipts.single, (true, 'm', 'read', at.microsecondsSinceEpoch));
+    await phone.sendReceipt('m', 'read', at);
+    expect(receipts, hasLength(1));
+    saveReceipt = (_, _, _) async {
+      throw const FileSystemException('保存失败');
+    };
+    await expectLater(desktop.sendReceipt('q', 'opened', at), blocked);
+    saveReceipt = null;
+    await desktop.sendReceipt('q', 'opened', at);
+    await desktop.sendReceipt('q', 'burned', at);
+    expect(receipts.skip(1).map((r) => r.$3), ['opened', 'burned']);
+    await expectLater(desktop.sendReceipt('q', 'unknown', at), blocked);
+    expect(phone.online, isTrue);
+  });
+
+  test('回执等待时断开不会产生假成功，重连后允许重发', () async {
+    await pair();
+    final entered = Completer<void>(), gate = Completer<void>();
+    saveReceipt = (_, _, _) async {
+      entered.complete();
+      await gate.future;
+    };
+    final outcome = expectLater(
+      phone.sendReceipt('pending', 'read', at),
+      blocked,
+    );
+    await entered.future.timeout(const Duration(seconds: 3));
+    await phone.stop();
+    await outcome;
+    gate.complete();
+    saveReceipt = null;
+    await _until(() => !desktop.online);
+    await phone.start();
+    await _until(() => desktop.online && phone.online);
+    await phone.sendReceipt('pending', 'read', at);
+    expect(receipts.last, (true, 'pending', 'read', at.microsecondsSinceEpoch));
+  });
+
+  test('阅后图片仅保存在私有目录，文件时间与原文件名可还原', () async {
+    await pair();
+    final source = await File(p.join(root.path, '照片.PNG')).writeAsBytes(png);
+    await Future.wait([
+      phone.sendFile('pic1', source.path, sentAt: at, burnSeconds: 5),
+      desktop.sendFile('pic2', source.path, sentAt: at, burnSeconds: 60),
+    ]);
+    for (final (entry, folder, seconds) in [
+      (receivedDesktop.single, 'pc', 5),
+      (receivedPhone.single, 'phone', 60),
+    ]) {
+      expect(entry.burnSeconds, seconds);
+      expect(entry.name, '照片.PNG');
+      expect(entry.sentAt!.isAtSameMomentAs(at), isTrue);
+      expect(p.dirname(entry.path!), p.join(root.path, folder, 'burn'));
+      expect(p.basename(entry.path!), isNot(entry.name));
+      expect(await File(entry.path!).readAsBytes(), orderedEquals(png));
+    }
+    expect(await desktop.inbox.exists(), isFalse);
+    expect(await phone.inbox.exists(), isFalse);
+    await desktop.sendFile('ordinary', source.path, sentAt: at);
+    expect(p.dirname(receivedPhone.last.path!), phone.inbox.path);
+    expect(receivedPhone.last.sentAt!.isAtSameMomentAs(at), isTrue);
+    expect(receivedPhone.last.burnSeconds, 0);
+  });
+
+  test('阅后图片发送限制、回调失败和主动取消均不遗留私密文件', () async {
+    await pair();
+    final source = await File(p.join(root.path, '照片.png')).writeAsBytes(png);
+    final other = await File(p.join(root.path, '无效.png'))
+        .writeAsString('非图片字节');
+    await expectLater(
+      phone.sendFile('bad', source.path, name: 'a.pdf', burnSeconds: 5),
+      blocked,
+    );
+    await expectLater(
+      phone.sendFile('bad', other.path, burnSeconds: 60),
+      blocked,
+    );
+    final oversized = await File(p.join(root.path, 'large.png'))
+        .writeAsBytes(png);
+    final stream = await oversized.open(mode: FileMode.append);
+    await stream.truncate(32 * 1024 * 1024 + 1);
+    await stream.close();
+    await expectLater(
+      phone.sendFile('big', oversized.path, burnSeconds: 10),
+      blocked,
+    );
+    final private = Directory(p.join(root.path, 'pc', 'burn'));
+    beforeSave = (_) async {
+      throw const FileSystemException('接收记录保存失败');
+    };
+    await expectLater(
+      phone.sendFile('private', source.path, burnSeconds: 10),
+      blocked,
+    );
+    expect(await private.list().length, 0);
+    beforeSave = null;
+    sentProgress = (id, bytes, total) {
+      if (id == 'cancel' && bytes == 0) desktop.cancel(id);
+    };
+    await expectLater(
+      phone.sendFile('cancel', source.path, burnSeconds: 60),
+      blocked,
+    );
+    await phone.sendText('flush', '后续消息');
+    expect(await private.list().length, 0);
+    expect(receivedDesktop.single.text, '后续消息');
+    expect(await desktop.inbox.exists(), isFalse);
   });
 
   test('ACK 等待接收回调，失败可重试，重复消息不再次落库', () async {

@@ -56,10 +56,9 @@ class LanLink {
     required this.onProgress,
     this.hasMessage,
     this.loopbackOnly = false,
-    int port = 47871,
+    this._port = 47871,
   }) : _name = _displayName(name),
-       _store = _Store(Directory(p.join(home.path, 'link'))),
-       _port = port;
+       _store = _Store(Directory(p.join(home.path, 'link')));
 
   final bool host;
   final bool loopbackOnly;

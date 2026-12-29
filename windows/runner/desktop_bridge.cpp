@@ -17,9 +17,37 @@ using Microsoft::WRL::ComPtr;
 using Value = flutter::EncodableValue;
 constexpr UINT kTrayCallback = WM_APP + 0x422;
 constexpr UINT kCopyFinished = WM_APP + 0x423;
+constexpr UINT kCheckForeground = WM_APP + 0x424;
 constexpr int kMenuShow = 1;
 constexpr int kMenuQuit = 2;
 constexpr DWORD kDarkTitleBar = 20;
+
+std::string DeviceName() {
+  // The DNS hostname is not subject to the legacy 15-character NetBIOS limit.
+  DWORD size = 0;
+  GetComputerNameExW(ComputerNamePhysicalDnsHostname, nullptr, &size);
+  if (size) {
+    std::wstring name(size, L'\0');
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.data(), &size) &&
+        size) {
+      return Utf8FromUtf16(name.c_str());
+    }
+  }
+  wchar_t fallback[MAX_COMPUTERNAME_LENGTH + 1]{};
+  size = MAX_COMPUTERNAME_LENGTH + 1;
+  return GetComputerNameW(fallback, &size) ? Utf8FromUtf16(fallback) : "";
+}
+
+bool CanExcludeFromCapture() {
+  // Older versions silently interpret WDA_EXCLUDEFROMCAPTURE as WDA_MONITOR.
+  OSVERSIONINFOEXW version{};
+  version.dwOSVersionInfoSize = sizeof(version);
+  version.dwBuildNumber = 19041;  // Windows 10, version 2004.
+  const auto condition = VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL);
+  BOOL enabled = FALSE;
+  return VerifyVersionInfoW(&version, VER_BUILDNUMBER, condition) &&
+         SUCCEEDED(DwmIsCompositionEnabled(&enabled)) && enabled;
+}
 
 std::wstring Wide(const std::string& text) {
   const int n = static_cast<int>(text.size());
@@ -135,12 +163,55 @@ DesktopBridge::DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* m
 }
 
 DesktopBridge::~DesktopBridge() {
+  SetSecureViewer(false);
   channel_.SetMethodCallHandler(nullptr);
   if (tray_visible_) {
     auto data = TrayData(window_);
     Shell_NotifyIconW(NIM_DELETE, &data);
   }
   if (copy_worker_.joinable()) copy_worker_.join();
+}
+
+bool DesktopBridge::IsForeground() const {
+  // The tray icon also exists while the window is shown. Its presence is
+  // independent of visibility. Reject disabled owners of modal file dialogs.
+  if (quitting_ || tray_menu_open_ || !IsWindowVisible(window_) ||
+      IsIconic(window_) || !IsWindowEnabled(window_)) {
+    return false;
+  }
+  const HWND active = GetForegroundWindow();
+  // GA_ROOT follows child windows only, not owned top-level dialogs.
+  if (!active || GetAncestor(active, GA_ROOT) != window_) return false;
+  DWORD cloaked = 0;
+  return FAILED(DwmGetWindowAttribute(window_, DWMWA_CLOAKED, &cloaked,
+                                      sizeof(cloaked))) || !cloaked;
+}
+
+void DesktopBridge::ReportForeground(bool active) {
+  if (foreground_ == active) return;
+  foreground_ = active;
+  channel_.InvokeMethod("foregroundChanged", std::make_unique<Value>(active));
+}
+
+bool DesktopBridge::SetSecureViewer(bool enabled) {
+  if (!enabled) {
+    if (!saved_affinity_) return true;
+    if (!SetWindowDisplayAffinity(window_, *saved_affinity_)) return false;
+    saved_affinity_.reset();
+    return true;
+  }
+  if (saved_affinity_) return true;
+  if (!CanExcludeFromCapture()) return false;
+  DWORD previous = WDA_NONE;
+  // GetWindowDisplayAffinity can fail on a non-layered window. This runner
+  // creates an ordinary overlapped window with no initial display affinity.
+  if (!GetWindowDisplayAffinity(window_, &previous) &&
+      (GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_LAYERED)) {
+    return false;
+  }
+  if (!SetWindowDisplayAffinity(window_, WDA_EXCLUDEFROMCAPTURE)) return false;
+  saved_affinity_ = previous;
+  return true;
 }
 
 bool DesktopBridge::AddTrayIcon() {
@@ -197,14 +268,18 @@ void DesktopBridge::ShowTrayMenu() {
   AppendMenuW(menu, MF_STRING, kMenuQuit, L"退出");
   POINT cursor{};
   GetCursorPos(&cursor);
+  tray_menu_open_ = true;
+  ReportForeground(false);
   SetForegroundWindow(window_);
   const int selection = TrackPopupMenu(
       menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
       cursor.x, cursor.y, 0, window_, nullptr);
   DestroyMenu(menu);
+  tray_menu_open_ = false;
   PostMessageW(window_, WM_NULL, 0, 0);
   if (selection == kMenuShow) ShowWindowAgain();
   if (selection == kMenuQuit) Quit();
+  PostMessageW(window_, kCheckForeground, 0, 0);
 }
 
 void DesktopBridge::DropFiles(HDROP payload) {
@@ -280,7 +355,13 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
   const auto text = [args](const char* key) {
     return Wide(Field<std::string>(args, key));
   };
-  if (method == "dataDir" || method == "downloads") {
+  if (method == "deviceName") {
+    reply->Success(Value(DeviceName()));
+  } else if (method == "isForeground") {
+    reply->Success(Value(IsForeground()));
+  } else if (method == "secureViewer") {
+    reply->Success(Value(SetSecureViewer(Field<bool>(args, "enabled"))));
+  } else if (method == "dataDir" || method == "downloads") {
     const auto dir = AppFolder(method == "downloads" ? FOLDERID_Downloads
                                                      : FOLDERID_LocalAppData);
     if (dir.empty()) {
@@ -361,6 +442,23 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
     return 0;
   }
   switch (message) {
+    case kCheckForeground:
+      ReportForeground(IsForeground());
+      return 0;
+    case WM_ACTIVATE:
+    case WM_SHOWWINDOW:
+    case WM_ENABLE:
+    case WM_SIZE:
+      // WM_SHOWWINDOW and WM_ACTIVATE can precede the final visibility and
+      // focus state. Drop foreground immediately, recheck gains next turn.
+      if ((message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) ||
+          (message == WM_SIZE && wparam == SIZE_MINIMIZED) ||
+          ((message == WM_SHOWWINDOW || message == WM_ENABLE) && !wparam)) {
+        ReportForeground(false);
+      } else if (!foreground_) {
+        PostMessageW(window_, kCheckForeground, 0, 0);
+      }
+      break;
     case WM_CLOSE:
       if (!quitting_ && HideToTray()) return 0;
       break;

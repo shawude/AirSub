@@ -26,6 +26,9 @@ class DesktopBridge {
   using Reply = std::unique_ptr<flutter::MethodResult<Value>>;
 
   void Dispatch(const flutter::MethodCall<Value>& call, Reply reply);
+  bool IsForeground() const;
+  void ReportForeground(bool active);
+  bool SetSecureViewer(bool enabled);
   bool AddTrayIcon();
   bool Notify(const std::wstring& title, const std::wstring& body);
   bool HideToTray();
@@ -39,6 +42,9 @@ class DesktopBridge {
   flutter::MethodChannel<Value> channel_;
   WindowChrome chrome_;
   UINT taskbar_created_;
+  std::optional<DWORD> saved_affinity_;
+  bool foreground_ = false;
+  bool tray_menu_open_ = false;
   bool tray_visible_ = false;
   bool explained_close_ = false;
   bool quitting_ = false;

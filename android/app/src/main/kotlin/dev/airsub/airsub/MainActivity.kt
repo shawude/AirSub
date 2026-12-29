@@ -17,7 +17,9 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Surface
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -31,6 +33,8 @@ class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val storage by lazy { AirSubStorage(applicationContext) }
     private var channel: MethodChannel? = null
+    private var hostResumed = false
+    private var viewerAddedSecure = false
     private val tilt = TiltEvents()
     private var tiltChannel: EventChannel? = null
     private var permissionResult: MethodChannel.Result? = null
@@ -66,11 +70,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        tilt.setResumed(true)
+        hostResumed = true
+        tilt.updateSampling()
     }
 
     override fun onPause() {
-        tilt.setResumed(false)
+        hostResumed = false
+        tilt.updateSampling()
         super.onPause()
     }
 
@@ -78,7 +84,6 @@ class MainActivity : FlutterActivity() {
     private inner class TiltEvents : EventChannel.StreamHandler, SensorEventListener {
         private val manager by lazy { getSystemService(Context.SENSOR_SERVICE) as? SensorManager }
         private var sink: EventChannel.EventSink? = null
-        private var resumed = false
         private var sensor: Sensor? = null
         private var lastTime = 0L
         private var x = 0.0
@@ -94,13 +99,8 @@ class MainActivity : FlutterActivity() {
             updateSampling()
         }
 
-        fun setResumed(value: Boolean) {
-            resumed = value
-            updateSampling()
-        }
-
-        private fun updateSampling() {
-            if (!resumed || sink == null) {
+        fun updateSampling() {
+            if (!hostResumed || sink == null) {
                 if (sensor != null) manager?.unregisterListener(this)
                 sensor = null
                 lastTime = 0L
@@ -120,7 +120,7 @@ class MainActivity : FlutterActivity() {
         }
 
         override fun onSensorChanged(event: SensorEvent) {
-            if (event.sensor != sensor || !resumed || sink == null) return
+            if (event.sensor != sensor || !hostResumed || sink == null) return
             if (lastTime != 0L && event.timestamp - lastTime < 33_000_000L) return
             val gx = event.values[0].toDouble() / SensorManager.GRAVITY_EARTH
             val gy = event.values[1].toDouble() / SensorManager.GRAVITY_EARTH
@@ -143,6 +143,12 @@ class MainActivity : FlutterActivity() {
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "deviceName" -> result.success(deviceName())
+            "isForeground" -> result.success(
+                hostResumed && hasWindowFocus() && !isFinishing && !isDestroyed &&
+                    pickerResult == null && permissionResult == null
+            )
+            "secureViewer" -> result.success(setSecureViewer(call.argument<Boolean>("enabled") == true))
             "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
             "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
             "requestPermission" -> {
@@ -197,6 +203,29 @@ class MainActivity : FlutterActivity() {
             }
             else -> result.notImplemented()
         }
+    }
+
+    private fun deviceName(): String {
+        val name = if (Build.VERSION.SDK_INT >= 25) {
+            runCatching {
+                Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+            }.getOrNull()
+        } else null
+        return name?.trim()?.takeIf { it.isNotEmpty() } ?: Build.MODEL.orEmpty().trim()
+    }
+
+    private fun setSecureViewer(enabled: Boolean): Boolean {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val wasSecure = (window.attributes.flags and flag) != 0
+        if (enabled && !wasSecure) {
+            window.addFlags(flag)
+            viewerAddedSecure = true
+        } else if (!enabled && viewerAddedSecure) {
+            // Do not remove protection that predated this viewer.
+            window.clearFlags(flag)
+            viewerAddedSecure = false
+        } else return true
+        return ((window.attributes.flags and flag) != 0) == enabled
     }
 
     private fun request(permission: String, result: MethodChannel.Result) {
@@ -371,6 +400,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (viewerAddedSecure) setSecureViewer(false)
         tilt.onCancel(null)
         tiltChannel?.setStreamHandler(null)
         tiltChannel = null

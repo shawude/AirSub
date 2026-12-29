@@ -36,4 +36,66 @@ void main() {
       expect(calls, 0);
     },
   );
+
+  testWidgets(
+    'Long press and drag keep all glyphs above one clipped backdrop',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            extendBody: true,
+            body: const Center(child: Text('周末出行清单')),
+            bottomNavigationBar: GlassBar(
+              index: 0,
+              select: (_) {},
+              blur: true,
+              liquid: true,
+              tilt: false,
+            ),
+          ),
+        ),
+      );
+      void checkOrder() {
+        final track = find
+            .descendant(of: find.byType(GlassBar), matching: find.byType(Stack))
+            .first;
+        final layers = tester.widget<Stack>(track).children;
+        expect(layers.last, isA<Padding>());
+        final foreground = find.byWidget(layers.last);
+        for (final name in ['互传', '文件', '剪贴板', '收藏']) {
+          expect(
+            find.descendant(of: foreground, matching: find.text(name)),
+            findsOneWidget,
+          );
+        }
+        final filter = find.descendant(
+          of: track,
+          matching: find.byType(BackdropFilter),
+        );
+        expect(filter, findsOneWidget);
+        expect(
+          find.ancestor(of: filter, matching: find.byType(ClipRRect)),
+          findsWidgets,
+        );
+        expect(tester.widget<BackdropFilter>(filter).filterConfig, isNotNull);
+      }
+
+      final touch = await tester.startGesture(
+        tester.getCenter(find.text('互传')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      checkOrder();
+      await touch.moveTo(tester.getCenter(find.text('剪贴板')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
+      checkOrder();
+      await touch.up();
+      await tester.pumpAndSettle();
+      checkOrder();
+    },
+  );
 }

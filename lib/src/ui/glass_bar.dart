@@ -1,7 +1,7 @@
 part of 'app.dart';
 
-/// Android's floating navigation surface. The outer filter samples the page,
-/// the moving lens samples the already composited tab icons and type.
+/// A single, clipped backdrop samples only the glass track. The pill itself
+/// paints reflections; glyphs are scaled locally and painted last.
 class GlassBar extends StatefulWidget {
   const GlassBar({
     super.key,
@@ -53,7 +53,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     _glint,
   ]);
   StreamSubscription<dynamic>? _motion;
-  ui.FragmentShader? _background, _lens;
+  ui.FragmentShader? _background;
   Offset _tilt = Offset.zero;
   Timer? _release;
   int? _pointer;
@@ -115,7 +115,6 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
       if (mounted) {
         setState(() {
           _background = program.fragmentShader();
-          _lens = program.fragmentShader();
         });
       }
     } catch (_) {
@@ -131,7 +130,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
       c.dispose();
     }
     _background?.dispose();
-    _lens?.dispose();
+
     super.dispose();
   }
 
@@ -244,27 +243,23 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     _select(_indexAt(e.localPosition.dx, step), velocity: speed);
   }
 
-  ui.ImageFilter _surfaceFilter(
-    ui.FragmentShader? shader,
-    double press,
-    bool thumb,
-  ) {
-    final blur = ui.ImageFilter.blur(
-      sigmaX: 4,
-      sigmaY: 4,
-      tileMode: TileMode.clamp,
-    );
+  ImageFilterConfig _surfaceFilter(double lift, double center, double width) {
+    const blur = ImageFilterConfig.blur(sigmaX: 4, sigmaY: 4, bounded: true);
+    final shader = _background;
     if (shader == null || !_liquid) return blur;
+    // The displacement uses fractions of the track, never the screen.
     shader
       ..setFloat(2, _tilt.dx)
       ..setFloat(3, _tilt.dy)
-      ..setFloat(4, press)
-      ..setFloat(5, thumb ? 1 : 0);
-    final bend = ui.ImageFilter.shader(
-      shader,
-      filterQuality: ui.FilterQuality.low,
+      ..setFloat(4, lift)
+      ..setFloat(5, center)
+      ..setFloat(6, width);
+    return ImageFilterConfig.compose(
+      outer: ImageFilterConfig(
+        ui.ImageFilter.shader(shader, filterQuality: ui.FilterQuality.low),
+      ),
+      inner: blur,
     );
-    return thumb ? bend : ui.ImageFilter.compose(outer: bend, inner: blur);
   }
 
   Widget _tabsRow(double pos, double touch) {
@@ -287,7 +282,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                       1 +
                       (1 - (pos - i).abs()).clamp(0.0, 1.0) *
                           touch *
-                          (_lens == null ? 0.20 : .11),
+                          (_liquid ? .20 : .11),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -405,10 +400,10 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                                 borderRadius: shape,
                                 child: BackdropFilter(
                                   enabled: widget.blur,
-                                  filter: _surfaceFilter(
-                                    _background,
+                                  filterConfig: _surfaceFilter(
                                     lift,
-                                    false,
+                                    center / b.maxWidth,
+                                    thickness / b.maxWidth,
                                   ),
                                   child: ColoredBox(
                                     color: track.withValues(
@@ -436,15 +431,13 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                                 child: DecoratedBox(
                                   decoration: BoxDecoration(
                                     color: pill.withValues(
-                                      alpha: (dark ? 0.145 : .10) * (1 - lift),
+                                      alpha:
+                                          (dark ? 0.145 : .10) *
+                                          (1 - .76 * lift),
                                     ),
                                     borderRadius: shape,
                                   ),
                                 ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: _tabsRow(pos, touch),
                               ),
                               if (_liquid)
                                 Positioned(
@@ -467,18 +460,6 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                                             shadow: true,
                                           ),
                                         ),
-                                        if (_lens != null && lift > .002)
-                                          ClipRRect(
-                                            borderRadius: shape,
-                                            child: BackdropFilter(
-                                              filter: _surfaceFilter(
-                                                _lens,
-                                                lift,
-                                                true,
-                                              ),
-                                              child: const SizedBox.expand(),
-                                            ),
-                                          ),
                                         CustomPaint(
                                           painter: _GlassPaint(
                                             dark,
@@ -492,6 +473,10 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                                     ),
                                   ),
                                 ),
+                              Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: _tabsRow(pos, touch),
+                              ),
                             ],
                           ),
                         ),

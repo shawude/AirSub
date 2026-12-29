@@ -16,6 +16,7 @@ Windows 和 Android 之间的个人局域网聊天与文件互传工具。目前
 
 - Windows 可用 `Ctrl+K` 或 `Ctrl+F` 搜索，`Ctrl+B` 收起侧栏。默认 Enter 发送、Shift+Enter 换行，可在设置改为 Ctrl+Enter 发送。
 - 点击主题按钮在跟随系统、月之亮面、月之暗面之间切换。会保留上次选择，并响应系统减少动画偏好。
+- 点击耳机少女打开「其他」菜单，可发送图片或文件、切换主题、查看设备连接或打开设置。Windows 也支持右键点击插画。
 - 安卓端默认开启悬浮底栏、背景模糊、液态玻璃和动态高光。点击切页，横向拖动可以移动指示器。支持 Impeller 着色器过滤的设备启用实时折射，其他设备使用模糊和边缘高光。动态反光需要设备传感器。
 - 悬浮底栏参考 [KernelSU Manager](https://github.com/tiann/KernelSU/blob/main/manager/app/src/main/java/me/weishu/kernelsu/ui/component/FloatingBottomBar.kt) 的交互表现，使用 Flutter 绘制和独立的片段着色器实现。
 

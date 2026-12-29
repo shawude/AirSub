@@ -559,7 +559,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         Expanded(
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: c.art ? listener() : null,
+            child: c.art
+                ? AspectRatio(aspectRatio: 330 / 344, child: listener())
+                : null,
           ),
         ),
         Divider(height: 1, color: context.line),
@@ -615,22 +617,126 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     );
   }
 
-  Widget listener() => GestureDetector(
-    onTap: devices,
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: context.dark
-            ? const RadialGradient(
-                radius: .68,
-                colors: [Color(0xff555555), Color(0x001e1e1e)],
-              )
-            : null,
-      ),
-      child: Image.asset(
-        'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
-        fit: BoxFit.contain,
-        alignment: Alignment.bottomCenter,
-        gaplessPlayback: true,
+  Future<void> illustrationMenu(BuildContext anchor) async {
+    final options = <(String, IconData, String)>[
+      ('image', Icons.image_outlined, '发送图片'),
+      ('file', Icons.folder_outlined, '发送文件'),
+      ('theme', Icons.contrast_rounded, '切换主题'),
+      ('device', Icons.devices_outlined, '设备连接'),
+      ('settings', Icons.settings_outlined, '设置'),
+    ];
+    String? choice;
+    if (c.desktop) {
+      final window =
+          Overlay.of(anchor).context.findRenderObject()! as RenderBox;
+      final rect = anchor.findRenderObject()! as RenderBox;
+      final right = rect.localToGlobal(
+        rect.size.centerRight(Offset.zero),
+        ancestor: window,
+      );
+      final origin = Offset(
+        right.dx - 16,
+        (right.dy - 128).clamp(8.0, math.max(8.0, window.size.height - 292)),
+      );
+      choice = await showMenu<String>(
+        context: context,
+        semanticLabel: '其他',
+        position: RelativeRect.fromRect(
+          origin & const Size(1, 1),
+          Offset.zero & window.size,
+        ),
+        items: [
+          const PopupMenuItem<String>(
+            enabled: false,
+            height: 32,
+            child: Text('其他', style: TextStyle(fontSize: 12)),
+          ),
+          for (final item in options) ...[
+            if (item.$1 == 'theme') const PopupMenuDivider(),
+            PopupMenuItem<String>(
+              value: item.$1,
+              height: 41,
+              child: Row(
+                children: [
+                  Icon(item.$2, size: 19),
+                  const SizedBox(width: 13),
+                  Text(item.$3),
+                ],
+              ),
+            ),
+          ],
+        ],
+      );
+    } else {
+      choice = await showModalBottomSheet<String>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '其他',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 17),
+                ),
+                const SizedBox(height: 10),
+                for (final item in options)
+                  ListTile(
+                    leading: Icon(item.$2),
+                    title: Text(item.$3),
+                    onTap: () => Navigator.pop(ctx, item.$1),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'image':
+        await pick(true);
+      case 'file':
+        await pick(false);
+      case 'theme':
+        if (anchor.mounted) {
+          await anchor.findAncestorStateOfType<_AirSubAppState>()?.switchMode(
+            anchor,
+          );
+        }
+      case 'device':
+        await devices();
+      case 'settings':
+        await settings();
+    }
+  }
+
+  Widget listener() => Builder(
+    builder: (anchor) => Tooltip(
+      message: '其他',
+      child: InkWell(
+        onTap: () => illustrationMenu(anchor),
+        onSecondaryTap: c.desktop ? () => illustrationMenu(anchor) : null,
+        hoverColor: Colors.transparent,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: context.dark
+                ? const RadialGradient(
+                    radius: .68,
+                    colors: [Color(0xff555555), Color(0x001e1e1e)],
+                  )
+                : null,
+          ),
+          child: Image.asset(
+            'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
+            fit: BoxFit.contain,
+            alignment: Alignment.bottomCenter,
+            gaplessPlayback: true,
+          ),
+        ),
       ),
     ),
   );

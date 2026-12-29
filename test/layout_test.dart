@@ -34,6 +34,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text(desktop ? '连接手机' : '连接电脑'), findsOneWidget);
+        await tester.tap(find.byTooltip('其他'));
+        await tester.pumpAndSettle();
+        for (final action in ['发送图片', '发送文件', '切换主题', '设备连接', '设置']) {
+          expect(find.text(action), findsOneWidget);
+        }
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(find.text('本机名称'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(find.text('本机名称'), findsNothing);
         await tester.tap(find.text(desktop ? '全部文件' : '文件'));
         await tester.pumpAndSettle();
         expect(find.text('还没有传输文件'), findsOneWidget);

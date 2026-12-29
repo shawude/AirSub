@@ -1,0 +1,25 @@
+name: airsub
+description: 同频 · 个人局域网消息与文件互传
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ">=3.11.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  path: ^1.9.1
+  crypto: ^3.0.7
+  pointycastle: ^4.0.0
+  basic_utils: ^5.8.2
+  sembast: ^3.10.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+

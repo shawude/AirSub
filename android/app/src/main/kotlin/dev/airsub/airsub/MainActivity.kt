@@ -144,6 +144,14 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "deviceName" -> result.success(deviceName())
+            "lanInterfaces" -> io(result) { lanInterfaces(applicationContext) }
+            "scanPairingCode" -> {
+                if (permissionResult != null) {
+                    result.error("busy", "请先完成权限确认", null)
+                } else {
+                    launchPicker(Intent(this, PairingScannerActivity::class.java), SCAN, result)
+                }
+            }
             "isForeground" -> result.success(
                 hostResumed && hasWindowFocus() && !isFinishing && !isDestroyed &&
                     pickerResult == null && permissionResult == null
@@ -156,9 +164,20 @@ class MainActivity : FlutterActivity() {
                 else result.success(getSystemService(NotificationManager::class.java).areNotificationsEnabled())
             }
             "requestNetworkPermission" -> {
-                if (Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37) {
-                    request(LOCAL_NETWORK, result)
-                } else result.success(true)
+                if (Build.VERSION.SDK_INT >= 37) request(LOCAL_NETWORK, result)
+                else result.success(true)
+            }
+            "networkAllowed" -> result.success(
+                Build.VERSION.SDK_INT < 37 ||
+                    checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+            )
+            "appPermissions" -> {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(true)
+                } catch (_: ActivityNotFoundException) {
+                    result.success(false)
+                }
             }
             "notify" -> {
                 notifyMessage(call.argument<String>("title") ?: "同频", call.argument<String>("body").orEmpty())
@@ -234,8 +253,13 @@ class MainActivity : FlutterActivity() {
         } else if (permissionResult != null) {
             result.error("busy", "正在请求另一项权限", null)
         } else {
-            requestPermissions(arrayOf(permission), PERMISSION)
             permissionResult = result
+            try {
+                requestPermissions(arrayOf(permission), PERMISSION)
+            } catch (_: RuntimeException) {
+                permissionResult = null
+                result.success(false)
+            }
         }
     }
 
@@ -320,7 +344,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != PICK && requestCode != SAVE) {
+        if (requestCode != PICK && requestCode != SAVE && requestCode != SCAN) {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
@@ -328,6 +352,16 @@ class MainActivity : FlutterActivity() {
         val source = pendingSave
         pickerResult = null
         pendingSave = null
+        if (requestCode == SCAN) {
+            when (resultCode) {
+                Activity.RESULT_OK -> result.success(data?.getStringExtra(PairingScannerActivity.CODE))
+                Activity.RESULT_CANCELED -> result.success(null)
+                else -> result.error(
+                    "camera", data?.getStringExtra(PairingScannerActivity.ERROR) ?: "相机不可用", null
+                )
+            }
+            return
+        }
         if (resultCode != Activity.RESULT_OK || data == null) {
             result.success(if (requestCode == PICK) emptyList<String>() else false)
             return
@@ -417,6 +451,7 @@ class MainActivity : FlutterActivity() {
         private const val PERMISSION = 4190
         private const val PICK = 4191
         private const val SAVE = 4192
+        private const val SCAN = 4193
         private const val MESSAGES = "airsub.messages"
         private const val MESSAGE_ID = 100
     }

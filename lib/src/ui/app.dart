@@ -17,6 +17,7 @@ import '../data/window_frame.dart';
 
 part 'glass_bar.dart';
 part 'home.dart';
+part 'motion.dart';
 part 'window_strip.dart';
 part 'device.dart';
 part 'messages.dart';
@@ -217,17 +218,20 @@ class _AirSubAppState extends State<AirSubApp>
         children: [
           RepaintBoundary(
             key: shot,
-            child: widget.controller.frame.available
-                ? Overlay.wrap(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        WindowStrip(frame: widget.controller.frame),
-                        Expanded(child: child!),
-                      ],
-                    ),
-                  )
-                : child,
+            child: _RailMotion(
+              frame: widget.controller.frame,
+              child: widget.controller.frame.available
+                  ? Overlay.wrap(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          WindowStrip(frame: widget.controller.frame),
+                          Expanded(child: child!),
+                        ],
+                      ),
+                    )
+                  : child!,
+            ),
           ),
           if (previous != null)
             IgnorePointer(

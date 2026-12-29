@@ -1,0 +1,213 @@
+part of 'app.dart';
+
+Duration _duration(BuildContext context, int ms) =>
+    MediaQuery.disableAnimationsOf(context)
+    ? Duration.zero
+    : Duration(milliseconds: ms);
+
+/// One progress value drives the client area and the custom frame. The
+/// sidebar always lays out at its final width, then slides under the clip.
+class _RailMotion extends StatelessWidget {
+  const _RailMotion({required this.frame, required this.child});
+  final WindowFrame frame;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: frame,
+      child: child,
+      builder: (context, body) {
+        final end = frame.collapsed ? 0.0 : 1.0;
+        return TweenAnimationBuilder<double>(
+          tween: Tween(begin: end, end: end),
+          duration: _duration(context, 235),
+          curve: Curves.easeInOutCubic,
+          child: body,
+          builder: (ctx, value, content) =>
+              _RailScope(value: value, child: content!),
+        );
+      },
+    );
+  }
+}
+
+class _RailScope extends InheritedWidget {
+  const _RailScope({required this.value, required super.child});
+  final double value;
+  static double of(BuildContext context) {
+    final stage = context.dependOnInheritedWidgetOfExactType<_RailScope>();
+    return context.compact ? 0.0 : stage?.value ?? 1.0;
+  }
+
+  @override
+  bool updateShouldNotify(_RailScope oldWidget) => oldWidget.value != value;
+}
+
+/// Single live subtree. A second copy of an editor, global key or scroll
+/// controller during a route change would retarget focus and keyboard input.
+class _Arrival extends StatefulWidget {
+  const _Arrival({
+    super.key,
+    required this.phase,
+    required this.child,
+    this.enter = false,
+    this.offset = const Offset(0, 7),
+    this.grow = false,
+    this.millis = 175,
+  });
+  final Object phase;
+  final Widget child;
+  final bool enter, grow;
+  final Offset offset;
+  final int millis;
+  @override
+  State<_Arrival> createState() => _ArrivalState();
+}
+
+class _ArrivalState extends State<_Arrival>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(vsync: this, value: 1);
+  late final _ease = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+  );
+  bool _first = true;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1;
+    } else if (_first && widget.enter) {
+      _play();
+    }
+    _first = false;
+  }
+
+  void _play() {
+    _controller.duration = Duration(milliseconds: widget.millis);
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(_Arrival oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.phase != oldWidget.phase &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _play();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ease.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget result = AnimatedBuilder(
+      animation: _ease,
+      child: widget.child,
+      builder: (ctx, child) {
+        return Transform.translate(
+          offset: widget.offset * (1 - _ease.value),
+          child: Opacity(opacity: .20 + .8 * _ease.value, child: child),
+        );
+      },
+    );
+    if (widget.grow) {
+      result = SizeTransition(
+        sizeFactor: _ease,
+        alignment: Alignment.bottomCenter,
+        child: result,
+      );
+    }
+    return result;
+  }
+}
+
+/// Optional rows slide closed with their previous content. Never animate the
+/// identity of a file by its percentage or recreate an input while hiding it.
+class _Band extends StatefulWidget {
+  const _Band({required this.child, this.fromTop = true});
+  final Widget? child;
+  final bool fromTop;
+  @override
+  State<_Band> createState() => _BandState();
+}
+
+class _BandState extends State<_Band> {
+  Widget? _last;
+  @override
+  Widget build(BuildContext context) {
+    final open = widget.child != null;
+    final end = open ? 1.0 : 0.0;
+    if (open) _last = widget.child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: end, end: end),
+      curve: Curves.easeOutCubic,
+      duration: _duration(context, 180),
+      child: _last,
+      onEnd: () {
+        if (mounted && widget.child == null && _last != null) {
+          setState(() => _last = null);
+        }
+      },
+      builder: (ctx, t, child) {
+        if (child == null || t == 0 && !open) return const SizedBox.shrink();
+        return IgnorePointer(
+          ignoring: !open,
+          child: ExcludeFocus(
+            excluding: !open,
+            child: ClipRect(
+              child: Align(
+                heightFactor: t,
+                alignment: widget.fromTop
+                    ? Alignment.bottomCenter
+                    : Alignment.topCenter,
+                child: Opacity(opacity: t, child: child),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Meter extends StatelessWidget {
+  const _Meter({super.key, required this.bytes, required this.total});
+  final int bytes, total;
+  @override
+  Widget build(BuildContext context) {
+    if (total == 0) return const LinearProgressIndicator();
+    final target = (bytes / total).clamp(0.0, 1.0);
+    return TweenAnimationBuilder<double>(
+      duration: _duration(context, 105),
+      curve: Curves.easeOut,
+      tween: Tween(begin: target, end: target),
+      builder: (_, value, _) => LinearProgressIndicator(value: value),
+    );
+  }
+}
+
+class _ImeBar extends StatelessWidget {
+  const _ImeBar({required this.fraction, required this.child});
+  final double fraction;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    if (fraction == 0) return const SizedBox.shrink();
+    return IgnorePointer(
+      ignoring: fraction < 1,
+      child: ClipRect(
+        child: Align(
+          heightFactor: fraction,
+          alignment: Alignment.topCenter,
+          child: Opacity(opacity: fraction, child: child),
+        ),
+      ),
+    );
+  }
+}

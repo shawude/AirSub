@@ -218,32 +218,41 @@ extension _Devices on _Home {
           ),
         ],
       ),
-      if (c.link.devices.isEmpty)
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(17),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            color: context.surface,
-          ),
-          child: Text(
-            '正在查找，也可以输入电脑地址。',
-            style: TextStyle(color: context.muted, fontSize: 13),
-          ),
-        )
-      else
-        for (final device in c.link.devices)
-          ListTile(
-            leading: const Icon(Icons.laptop_windows_outlined),
-            contentPadding: EdgeInsets.zero,
-            title: Text(device.name),
-            subtitle: Text(device.ip),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              FocusManager.instance.primaryFocus?.unfocus();
-              unawaited(c.link.connect(device.ip));
-            },
-          ),
+      AnimatedSize(
+        duration: _duration(context, 185),
+        alignment: Alignment.topCenter,
+        curve: Curves.easeOutCubic,
+        child: Column(
+          children: [
+            if (c.link.devices.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(17),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  color: context.surface,
+                ),
+                child: Text(
+                  '正在查找，也可以输入电脑地址。',
+                  style: TextStyle(color: context.muted, fontSize: 13),
+                ),
+              )
+            else
+              for (final device in c.link.devices)
+                ListTile(
+                  leading: const Icon(Icons.laptop_windows_outlined),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(device.name),
+                  subtitle: Text(device.ip),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    unawaited(c.link.connect(device.ip));
+                  },
+                ),
+          ],
+        ),
+      ),
       const SizedBox(height: 22),
       Row(
         children: [

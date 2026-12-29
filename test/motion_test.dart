@@ -1,0 +1,215 @@
+import 'package:airsub/src/network/lan_link.dart';
+
+import 'dart:io';
+
+import 'package:airsub/src/controller.dart';
+import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/ui/app.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _PairedLink extends Fake implements LanLink {
+  @override
+  bool get paired => true;
+  @override
+  bool get online => true;
+  @override
+  String get peerName => '我的手机';
+  @override
+  String get peerIp => '127.0.0.1';
+  @override
+  List<String> get localIps => ['127.0.0.1'];
+  @override
+  String? get code => null;
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> sendText(String id, String text) async {}
+}
+
+class _Memory extends Fake implements Library {
+  @override
+  Future<void> save(Entry e) async {}
+
+  @override
+  Future<Map<String, Object?>> prefs() async => {};
+  @override
+  Future<List<Entry>> read() async => [];
+  @override
+  Future<void> writePrefs(Map<String, Object?> settings) async {}
+  @override
+  Future<void> close() async {}
+}
+
+Future<TransferController> _show(WidgetTester t, {bool desktop = true}) async {
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = desktop ? const Size(1200, 760) : const Size(390, 844);
+  addTearDown(t.view.reset);
+  final c = TransferController(
+    desktop: desktop,
+    home: Directory.systemTemp,
+    inbox: Directory.systemTemp,
+    library: _Memory(),
+    loopback: true,
+  );
+  await c.init();
+  await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+  await t.pumpAndSettle();
+  addTearDown(c.shutdown);
+  return c;
+}
+
+void main() {
+  const rail = ValueKey('rail-slide');
+  testWidgets(
+    'Sidebar and title move together, including a mid-slide reversal',
+    (t) async {
+      final c = await _show(t);
+      double width() => t.getSize(find.byKey(rail)).width;
+      void checkSeam() {
+        if (!c.frame.available) return;
+        final panel = find
+            .descendant(
+              of: find.byType(WindowStrip),
+              matching: find.byType(Container),
+            )
+            .first;
+        expect(t.getSize(panel).width, closeTo(width(), .1));
+      }
+
+      final full = width();
+      await t.tap(find.byTooltip('收起侧栏'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 95));
+      final halfway = width();
+      expect(halfway, inExclusiveRange(0, full));
+      checkSeam();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect(width(), closeTo(halfway, .1));
+      await t.pump(const Duration(milliseconds: 105));
+      expect(width(), inExclusiveRange(halfway, full));
+      checkSeam();
+      await t.pumpAndSettle();
+      expect(width(), full);
+      await t.tap(find.byTooltip('收起侧栏'));
+      await t.pumpAndSettle();
+      expect(find.byKey(rail), findsNothing);
+      await t.tap(find.byTooltip('展开侧栏'));
+      await t.pumpAndSettle();
+      expect(width(), full);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets('Reduced motion snaps sidebar immediately', (t) async {
+    final platform = t.binding.platformDispatcher;
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    await _show(t);
+    await t.tap(find.byTooltip('收起侧栏'));
+    await t.pump();
+    await t.pump();
+    expect(find.byKey(rail), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+  testWidgets(
+    'Search reverses without duplicate editors, navigation stays tappable',
+    (t) async {
+      await _show(t);
+      for (final ms in [45, 50, 40]) {
+        await t.tap(find.byTooltip('搜索 (Ctrl+K)'));
+        await t.pump();
+        await t.pump(Duration(milliseconds: ms));
+        expect(find.byType(TextField), findsOneWidget);
+      }
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), '相机');
+      await t.tap(find.text('我的收藏'));
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tap(find.text('全部文件'));
+      await t.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('还没有传输文件'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'Android keyboard insets reveal and restore the suspended bottom bar',
+    (t) async {
+      await _show(t, desktop: false);
+      expect(find.byType(GlassBar), findsOneWidget);
+      for (final px in [30.0, 62.0, 125.0, 310.0, 170.0, 46.0, 0.0]) {
+        t.view.viewInsets = FakeViewPadding(bottom: px);
+        await t.pump(const Duration(milliseconds: 20));
+        expect(
+          find.byType(GlassBar),
+          px >= 125 ? findsNothing : findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      }
+      await t.pumpAndSettle();
+      await t.tap(find.text('收藏'));
+      await t.pumpAndSettle();
+      expect(find.text('还没有收藏消息'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Messages animate once and the editor survives resizing and keyboard reversal',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1200, 800);
+      addTearDown(t.view.reset);
+      final c = TransferController(
+        desktop: true,
+        home: Directory.systemTemp,
+        inbox: Directory.systemTemp,
+        library: _Memory(),
+        loopback: true,
+      );
+      c.link = _PairedLink();
+      c.ready = true;
+      for (var i = 0; i < 24; i++) {
+        c.messages.add(
+          Entry(id: 'old-$i', text: '消息 $i', mine: false, date: DateTime.now()),
+        );
+      }
+      await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+      await t.pumpAndSettle();
+      final field = find.byType(TextField);
+      await t.enterText(field, '保留编辑中的草稿');
+      await t.pump();
+      final node = t.widget<TextField>(field).focusNode!;
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(node.hasFocus, isTrue);
+      expect(c.draft, '保留编辑中的草稿');
+      await c.enqueueText('这是新消息');
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 55));
+      final key = ValueKey(c.messages.last.id);
+      final during = t.getSize(find.byKey(key)).height;
+      await t.pump(const Duration(milliseconds: 300));
+      expect(t.getSize(find.byKey(key)).height, greaterThan(during));
+      final chat = find.byKey(const PageStorageKey('conversation'));
+      final ctrl = t.widget<ListView>(chat).controller!;
+      ctrl.jumpTo(370);
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('搜索 (Ctrl+K)'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('搜索 (Ctrl+K)'));
+      await t.pumpAndSettle();
+      expect(ctrl.offset, closeTo(370, 1));
+      expect(t.widget<TextField>(field).controller!.text, '保留编辑中的草稿');
+      await t.pumpWidget(const SizedBox());
+      await c.shutdown();
+    },
+  );
+}

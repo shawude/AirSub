@@ -40,7 +40,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   bool get collapsed => c.frame.collapsed;
   set collapsed(bool value) => c.frame.setCollapsed(value);
-  int page = 0, filter = 0;
+  final _freshIds = <String>{};
+  int page = 0, filter = 0, _direction = 1;
   bool searching = false, receivingShare = false, choosing = false;
   Timer? draftSave;
   final sharedFiles = <String>[];
@@ -59,10 +60,12 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       if (page == 0 &&
           !searching &&
           (!scroll.hasClients || scroll.offset < 130)) {
+        _freshIds.add(c.messages.last.id);
         toLatest();
       }
     };
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_globalKeys);
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
         if (call.method == 'frameState') c.frame.update(call.arguments);
@@ -157,6 +160,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_globalKeys);
     WidgetsBinding.instance.removeObserver(this);
     if (widget.autoStart) PlatformBridge.channel.setMethodCallHandler(null);
     c.onNotice = null;
@@ -232,6 +236,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   void navigate(int index) {
     if (!mounted) return;
     setState(() {
+      if (index != page) {
+        _direction = index > page ? 1 : -1;
+        _freshIds.clear();
+      }
       page = index;
       searching = false;
       filter = 0;
@@ -243,6 +251,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void toggleSearch() {
+    _freshIds.clear();
     searching = !searching;
     query.clear();
     filter = 0;
@@ -275,6 +284,44 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
   }
 
+  // The previously focused sidebar button is removed while sliding. Keep
+  // shortcuts available between focus targets, but never behind a dialog.
+  bool _globalKeys(KeyEvent event) {
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isShiftPressed ||
+        keyboard.isMetaPressed) {
+      return false;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyB) {
+      if (context.compact) {
+        final shell = scaffold.currentState;
+        if (shell == null) return false;
+        if (shell.isDrawerOpen) {
+          shell.closeDrawer();
+        } else {
+          shell.openDrawer();
+        }
+      } else {
+        setState(() => collapsed = !collapsed);
+      }
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyK ||
+        event.logicalKey == LogicalKeyboardKey.keyF) {
+      scaffold.currentState?.closeDrawer();
+      toggleSearch();
+      return true;
+    }
+    return false;
+  }
+
   void closePanel() {
     if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState!.closeDrawer();
@@ -295,9 +342,22 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final rail = !narrow && !collapsed;
       final phone = !c.desktop && narrow;
       final overGlass = phone && c.floating && c.link.paired;
-      final navigationSpace = MediaQuery.viewInsetsOf(context).bottom == 0
+      final railAmount = _RailScope.of(context);
+      final ime = MediaQuery.viewInsetsOf(context).bottom;
+      final barHeight = c.floating
           ? GlassBar.floor(context) + 75
-          : 0.0;
+          : 66 + MediaQuery.viewPaddingOf(context).bottom;
+      final fraction = MediaQuery.disableAnimationsOf(context)
+          ? (ime == 0 ? 1.0 : 0.0)
+          : (1 - ime / barHeight).clamp(0.0, 1.0);
+      final navigationSpace = barHeight * fraction;
+      final isChat = page == 0 && !searching;
+      final phase = (
+        page,
+        searching,
+        isChat && c.link.paired,
+        isChat && !c.link.paired && c.link.code != null,
+      );
       if (overGlass) measureEditor();
       final body = Scaffold(
         key: scaffold,
@@ -315,139 +375,173 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           bottom: !phone,
           child: Row(
             children: [
-              if (rail)
-                SizedBox(width: _railWidth(context), child: side(false)),
+              if (railAmount > 0)
+                ClipRect(
+                  child: Align(
+                    key: const ValueKey('rail-slide'),
+                    widthFactor: railAmount,
+                    alignment: Alignment.centerRight,
+                    child: IgnorePointer(
+                      ignoring: !rail,
+                      child: ExcludeFocus(
+                        excluding: !rail,
+                        child: SizedBox(
+                          width: _railWidth(context),
+                          child: side(false),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Expanded(
                 child: Column(
                   children: [
-                    top(!rail, phone),
+                    top(phone, railAmount),
                     if (c.link.code != null && (page != 0 || searching))
                       TextButton.icon(
                         onPressed: () => navigate(0),
                         icon: const Icon(Icons.link),
                         label: const Text('收到配对请求，核对配对码'),
                       ),
-                    if (searching)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-                        child: TextField(
-                          controller: query,
-                          focusNode: searchFocus,
-                          textInputAction: TextInputAction.search,
-                          decoration: InputDecoration(
-                            hintText: '搜索消息或文件名',
-                            prefixIcon: const Icon(Icons.search),
-                            suffixIcon: IconButton(
-                              onPressed: toggleSearch,
-                              icon: const Icon(Icons.close),
-                            ),
-                          ),
+                    _Band(
+                      child: searching
+                          ? Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+                              child: TextField(
+                                controller: query,
+                                focusNode: searchFocus,
+                                textInputAction: TextInputAction.search,
+                                decoration: InputDecoration(
+                                  hintText: '搜索消息或文件名',
+                                  prefixIcon: const Icon(Icons.search),
+                                  suffixIcon: IconButton(
+                                    onPressed: toggleSearch,
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
+                    Expanded(
+                      child: _Arrival(
+                        phase: phase,
+                        offset: phone
+                            ? Offset(_direction * 14.0, 0)
+                            : const Offset(0, 7),
+                        child: Column(
+                          children: [
+                            if (isChat) ...[
+                              _Band(
+                                child: c.incoming.isNotEmpty
+                                    ? incomingBar()
+                                    : null,
+                              ),
+                              if (overGlass)
+                                Expanded(
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      conversation(
+                                        reserve:
+                                            navigationSpace + composeHeight,
+                                      ),
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: navigationSpace,
+                                        child:
+                                            NotificationListener<
+                                              SizeChangedLayoutNotification
+                                            >(
+                                              onNotification: (_) {
+                                                measureEditor();
+                                                return true;
+                                              },
+                                              child: SizeChangedLayoutNotifier(
+                                                key: composeKey,
+                                                child: Column(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    _Band(
+                                                      fromTop: false,
+                                                      child:
+                                                          sharedFiles.isNotEmpty
+                                                          ? pendingFiles()
+                                                          : null,
+                                                    ),
+                                                    composer(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else ...[
+                                Expanded(
+                                  child: !c.link.paired
+                                      ? connectPanel()
+                                      : conversation(),
+                                ),
+                                _Band(
+                                  fromTop: false,
+                                  child: sharedFiles.isNotEmpty
+                                      ? pendingFiles()
+                                      : null,
+                                ),
+                                if (c.link.paired) composer(),
+                              ],
+                            ] else
+                              Expanded(child: collection()),
+                          ],
                         ),
                       ),
-                    if (page == 0 && !searching) ...[
-                      if (c.incoming.isNotEmpty) incomingBar(),
-                      if (overGlass)
-                        Expanded(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              conversation(
-                                reserve: navigationSpace + composeHeight,
-                              ),
-                              Positioned(
-                                left: 0,
-                                right: 0,
-                                bottom: navigationSpace,
-                                child:
-                                    NotificationListener<
-                                      SizeChangedLayoutNotification
-                                    >(
-                                      onNotification: (_) {
-                                        measureEditor();
-                                        return true;
-                                      },
-                                      child: SizeChangedLayoutNotifier(
-                                        key: composeKey,
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (sharedFiles.isNotEmpty)
-                                              pendingFiles(),
-                                            composer(),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else ...[
-                        Expanded(
-                          child: !c.link.paired
-                              ? connectPanel()
-                              : conversation(),
-                        ),
-                        if (sharedFiles.isNotEmpty) pendingFiles(),
-                        if (c.link.paired) composer(),
-                      ],
-                    ] else
-                      Expanded(child: collection()),
+                    ),
                   ],
                 ),
               ),
             ],
           ),
         ),
-        bottomNavigationBar:
-            phone && MediaQuery.viewInsetsOf(context).bottom == 0
-            ? c.floating
-                  ? GlassBar(
-                      index: page,
-                      select: navigate,
-                      blur: c.blur,
-                      liquid: c.liquid,
-                      tilt: c.tilt,
-                    )
-                  : NavigationBar(
-                      height: 66,
-                      backgroundColor: context.panel,
-                      indicatorColor: context.ink,
-                      elevation: 0,
-                      selectedIndex: page,
-                      onDestinationSelected: navigate,
-                      destinations: [
-                        for (int i = 0; i < _tabs.length; i++)
-                          NavigationDestination(
-                            icon: Icon(_tabs[i].$2, color: context.muted),
-                            selectedIcon: Icon(
-                              _tabs[i].$2,
-                              color: context.contrasting,
+        bottomNavigationBar: phone
+            ? _ImeBar(
+                fraction: fraction,
+                child: c.floating
+                    ? GlassBar(
+                        index: page,
+                        select: navigate,
+                        blur: c.blur,
+                        liquid: c.liquid,
+                        tilt: c.tilt,
+                      )
+                    : NavigationBar(
+                        height: 66,
+                        backgroundColor: context.panel,
+                        indicatorColor: context.ink,
+                        elevation: 0,
+                        selectedIndex: page,
+                        onDestinationSelected: navigate,
+                        destinations: [
+                          for (int i = 0; i < _tabs.length; i++)
+                            NavigationDestination(
+                              icon: Icon(_tabs[i].$2, color: context.muted),
+                              selectedIcon: Icon(
+                                _tabs[i].$2,
+                                color: context.contrasting,
+                              ),
+                              label: ['互传', '文件', '剪贴板', '收藏'][i],
                             ),
-                            label: ['互传', '文件', '剪贴板', '收藏'][i],
-                          ),
-                      ],
-                    )
+                        ],
+                      ),
+              )
             : null,
       );
       return CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-              toggleSearch,
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-              toggleSearch,
           const SingleActivator(LogicalKeyboardKey.escape): closePanel,
-          const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
-            if (narrow) {
-              if (scaffold.currentState!.isDrawerOpen) {
-                scaffold.currentState!.closeDrawer();
-              } else {
-                scaffold.currentState!.openDrawer();
-              }
-            } else {
-              setState(() => collapsed = !collapsed);
-            }
-          },
         },
         child: PopScope(
           canPop: page == 0 && !searching,
@@ -501,6 +595,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 15),
               child: Material(
+                animationDuration: _duration(context, 155),
                 color: page == i ? context.ink : Colors.transparent,
                 borderRadius: BorderRadius.circular(10),
                 child: InkWell(
@@ -727,17 +822,21 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                   )
                 : null,
           ),
-          child: Image.asset(
-            'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
-            fit: BoxFit.contain,
-            alignment: Alignment.bottomCenter,
-            gaplessPlayback: true,
+          child: AnimatedSwitcher(
+            duration: _duration(context, 160),
+            child: Image.asset(
+              'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
+              fit: BoxFit.contain,
+              alignment: Alignment.bottomCenter,
+              gaplessPlayback: true,
+              key: ValueKey(c.link.online),
+            ),
           ),
         ),
       ),
     ),
   );
-  Widget top(bool menu, bool phone) {
+  Widget top(bool phone, double railAmount) {
     final compact = context.compact;
     final chat = page == 0;
     return Container(
@@ -747,7 +846,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           ? 68
           : 84,
       padding: EdgeInsets.only(
-        left: menu ? 6 : 30,
+        left: 6 + 24 * railAmount,
         right: compact ? 4 : 21,
         bottom: c.frame.custom ? 13 : 0,
       ),
@@ -756,71 +855,92 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       ),
       child: Row(
         children: [
-          if (menu)
-            IconButton(
-              tooltip: '展开侧栏',
-              onPressed: () => compact
-                  ? scaffold.currentState?.openDrawer()
-                  : setState(() => collapsed = false),
-              icon: const Icon(Icons.menu_rounded),
+          if (railAmount < 1)
+            ClipRect(
+              child: Align(
+                widthFactor: 1 - railAmount,
+                alignment: Alignment.centerRight,
+                child: Opacity(
+                  opacity: 1 - railAmount,
+                  child: IconButton(
+                    tooltip: '展开侧栏',
+                    onPressed: () => compact
+                        ? scaffold.currentState?.openDrawer()
+                        : setState(() => collapsed = false),
+                    icon: const Icon(Icons.menu_rounded),
+                  ),
+                ),
+              ),
             ),
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: chat ? devices : null,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          chat ? c.peer : _tabs[page].$1,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: compact ? 18 : 20,
+              child: _Arrival(
+                phase: (page, c.stateLabel, c.peer),
+                offset: const Offset(0, 3),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            chat ? c.peer : _tabs[page].$1,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: compact ? 18 : 20,
+                            ),
                           ),
                         ),
-                      ),
-                      if (chat)
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4),
-                          child: Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 18,
+                        if (chat)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                            ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      if (chat) ...[
-                        Icon(
-                          c.link.online
-                              ? Icons.wifi_rounded
-                              : Icons.wifi_find_rounded,
-                          size: 15,
-                          color: context.muted,
-                        ),
-                        const SizedBox(width: 6),
                       ],
-                      Flexible(
-                        child: Text(
-                          chat
-                              ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
-                              : ['', '本机收发的文件', '互传过的文字与链接', '已收藏的消息和文件'][page],
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: context.muted, fontSize: 12),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        if (chat) ...[
+                          Icon(
+                            c.link.online
+                                ? Icons.wifi_rounded
+                                : Icons.wifi_find_rounded,
+                            size: 15,
+                            color: context.muted,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            chat
+                                ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
+                                : [
+                                    '',
+                                    '本机收发的文件',
+                                    '互传过的文字与链接',
+                                    '已收藏的消息和文件',
+                                  ][page],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: context.muted,
+                              fontSize: 12,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

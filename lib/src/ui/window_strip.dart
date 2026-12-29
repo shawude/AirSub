@@ -16,30 +16,33 @@ class WindowStrip extends StatelessWidget {
       listenable: frame,
       builder: (context, _) {
         if (!frame.custom) return const SizedBox.shrink();
-        final rail = !context.compact && !frame.collapsed;
+        final amount = _RailScope.of(context);
         return Material(
           color: context.paper,
           child: SizedBox(
             height: WindowFrame.height.toDouble(),
             child: Row(
               children: [
-                if (rail)
+                if (amount > 0)
                   Container(
-                    width: _railWidth(context),
+                    width: _railWidth(context) * amount,
                     decoration: BoxDecoration(
                       color: context.panel,
                       border: Border(right: BorderSide(color: context.line)),
                     ),
                   ),
-                if (!rail)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 18),
-                    child: Text(
-                      '同频',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: context.muted,
+                if (amount < .3)
+                  Opacity(
+                    opacity: (1 - amount / .3).clamp(0.0, 1.0),
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 18),
+                      child: Text(
+                        '同频',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: context.muted,
+                        ),
                       ),
                     ),
                   ),

@@ -64,9 +64,7 @@ extension _Messages on _Home {
                   style: const TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 5),
-                LinearProgressIndicator(
-                  value: total == 0 ? null : (received / total).clamp(0, 1),
-                ),
+                _Meter(key: ValueKey(job.key), bytes: received, total: total),
               ],
             ),
           ),
@@ -132,6 +130,7 @@ extension _Messages on _Home {
     return Stack(
       children: [
         ListView.builder(
+          key: const PageStorageKey('conversation'),
           controller: scroll,
           reverse: true,
           padding: EdgeInsets.fromLTRB(
@@ -142,42 +141,66 @@ extension _Messages on _Home {
           ),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           itemCount: c.messages.length,
+          findChildIndexCallback: (key) {
+            if (key is! ValueKey<String>) return null;
+            final idx = c.messages.lastIndexWhere((e) => e.id == key.value);
+            return idx == -1 ? null : c.messages.length - idx - 1;
+          },
           itemBuilder: (ctx, i) {
             final index = c.messages.length - i - 1;
             final m = c.messages[index];
             final day =
                 index == 0 ||
                 !DateUtils.isSameDay(m.date, c.messages[index - 1].date);
-            return Column(
+            return _Arrival(
               key: ValueKey(m.id),
-              children: [
-                if (day)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 21),
-                    child: Text(
-                      _date(m.date),
-                      style: TextStyle(color: ctx.muted, fontSize: 12),
+              phase: m.id,
+              enter: _freshIds.remove(m.id),
+              offset: Offset(m.mine ? 8 : -8, 8),
+              grow: true,
+              millis: 210,
+              child: Column(
+                children: [
+                  if (day)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 21),
+                      child: Text(
+                        _date(m.date),
+                        style: TextStyle(color: ctx.muted, fontSize: 12),
+                      ),
                     ),
-                  ),
-                _message(m),
-                const SizedBox(height: 21),
-              ],
+                  _message(m),
+                  const SizedBox(height: 21),
+                ],
+              ),
             );
           },
         ),
         ListenableBuilder(
           listenable: scroll,
-          builder: (ctx, _) => !scroll.hasClients || scroll.offset < 300
-              ? const SizedBox.shrink()
-              : Positioned(
-                  bottom: 12 + reserve,
-                  right: 20,
-                  child: IconButton.filled(
-                    onPressed: toLatest,
-                    tooltip: '回到底部',
-                    icon: const Icon(Icons.arrow_downward_rounded),
+          builder: (ctx, _) {
+            final visible = scroll.hasClients && scroll.offset >= 300;
+            return Positioned(
+              bottom: 12 + reserve,
+              right: 20,
+              child: IgnorePointer(
+                ignoring: !visible,
+                child: ExcludeFocus(
+                  excluding: !visible,
+                  child: AnimatedScale(
+                    scale: visible ? 1 : 0,
+                    duration: _duration(ctx, 160),
+                    curve: Curves.easeOutCubic,
+                    child: IconButton.filled(
+                      onPressed: toLatest,
+                      tooltip: '回到底部',
+                      icon: const Icon(Icons.arrow_downward_rounded),
+                    ),
                   ),
                 ),
+              ),
+            );
+          },
         ),
       ],
     );
@@ -224,24 +247,33 @@ extension _Messages on _Home {
                   Text(_time(m.date), style: caption),
                   if (m.mine) ...[
                     const SizedBox(width: 5),
-                    if (m.delivery == Delivery.sent)
-                      Icon(
-                        Icons.done_all_rounded,
-                        size: 16,
-                        color: context.muted,
-                      )
-                    else
-                      Text(m.status, style: caption),
-                  ],
-                  if (m.star)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Icon(
-                        Icons.star_rounded,
-                        size: 15,
-                        color: context.muted,
-                      ),
+                    _Arrival(
+                      phase: m.delivery,
+                      offset: const Offset(0, 3),
+                      child: m.delivery == Delivery.sent
+                          ? Icon(
+                              Icons.done_all_rounded,
+                              size: 16,
+                              color: context.muted,
+                            )
+                          : Text(m.status, style: caption),
                     ),
+                  ],
+                  AnimatedSwitcher(
+                    duration: _duration(context, 150),
+                    transitionBuilder: (child, a) =>
+                        ScaleTransition(scale: a, child: child),
+                    child: m.star
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Icon(
+                              Icons.star_rounded,
+                              size: 15,
+                              color: context.muted,
+                            ),
+                          )
+                        : null,
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -255,7 +287,16 @@ extension _Messages on _Home {
                       onLongPressStart: (d) => actions(m, d.globalPosition),
                       child: ConstrainedBox(
                         constraints: BoxConstraints(maxWidth: width),
-                        child: _content(m),
+                        child: m.text != null
+                            ? _content(m)
+                            : AnimatedSize(
+                                alignment: m.mine
+                                    ? Alignment.topRight
+                                    : Alignment.topLeft,
+                                duration: _duration(context, 180),
+                                curve: Curves.easeOutCubic,
+                                child: _content(m),
+                              ),
                       ),
                     ),
                   ),
@@ -412,12 +453,11 @@ extension _Messages on _Home {
                     '${formatSize(m.size)} · ${m.status}',
                     style: TextStyle(fontSize: 12, color: context.muted),
                   ),
-                  if (m.delivery == Delivery.sending)
-                    LinearProgressIndicator(
-                      value: m.size == 0
-                          ? null
-                          : (m.transferred / m.size).clamp(0, 1),
-                    ),
+                  _Band(
+                    child: m.delivery == Delivery.sending
+                        ? _Meter(bytes: m.transferred, total: m.size)
+                        : null,
+                  ),
                 ],
               ),
             ),
@@ -701,6 +741,7 @@ extension _Messages on _Home {
                   ),
                 )
               : ListView.separated(
+                  key: PageStorageKey((page, filter, searching)),
                   padding: EdgeInsets.fromLTRB(
                     context.compact ? 5 : 20,
                     8,
@@ -760,8 +801,14 @@ extension _Messages on _Home {
                               IconButton(
                                 tooltip: m.star ? '取消收藏' : '收藏',
                                 onPressed: () => c.favorite(m),
-                                icon: Icon(
-                                  m.star ? Icons.star : Icons.star_outline,
+                                icon: AnimatedSwitcher(
+                                  duration: _duration(context, 140),
+                                  transitionBuilder: (child, a) =>
+                                      ScaleTransition(scale: a, child: child),
+                                  child: Icon(
+                                    m.star ? Icons.star : Icons.star_outline,
+                                    key: ValueKey(m.star),
+                                  ),
                                 ),
                               ),
                             IconButton(

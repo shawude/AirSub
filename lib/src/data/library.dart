@@ -27,6 +27,29 @@ String formatSize(int n) {
   return '${value.toStringAsFixed(i < 2 ? 0 : 1)} ${units[i]}';
 }
 
+String fullTimestamp(DateTime instant) {
+  final v = instant.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${v.year.toString().padLeft(4, '0')}-${two(v.month)}-${two(v.day)} ${two(v.hour)}:${two(v.minute)}:${two(v.second)}';
+}
+
+class Receipt {
+  const Receipt(this.id, this.peer, this.type, this.at);
+  final String id, peer, type;
+  final DateTime at;
+  Map<String, Object?> toMap() => {
+    'peer': peer,
+    'type': type,
+    'at': at.millisecondsSinceEpoch,
+  };
+  factory Receipt.from(String id, Map<String, Object?> map) => Receipt(
+    id,
+    map['peer'] as String,
+    map['type'] as String,
+    DateTime.fromMillisecondsSinceEpoch(map['at'] as int),
+  );
+}
+
 class Entry {
   Entry({
     required this.id,
@@ -39,11 +62,26 @@ class Entry {
     this.star = false,
     this.delivery = Delivery.sent,
     this.note,
-  });
+    this.peerKey,
+    this.burnSeconds = 0,
+    this.imageOnly = false,
+    this.readAt,
+    this.canReceipt = false,
+    DateTime? storedAt,
+  }) : storedAt = storedAt ?? date;
   final String id;
   final bool mine;
   final DateTime date;
-  final String? text, path, fileName;
+  final DateTime storedAt;
+  final String? text, fileName, peerKey;
+  String? path;
+  final int burnSeconds;
+  final bool imageOnly, canReceipt;
+  DateTime? readAt;
+  bool get ephemeral => burnSeconds > 0;
+  bool get unread => !mine && !ephemeral && readAt == null && canReceipt;
+  DateTime? get expiresAt =>
+      ephemeral ? readAt?.add(Duration(seconds: burnSeconds)) : null;
   final int size;
   bool star;
   Delivery delivery;
@@ -59,21 +97,27 @@ class Entry {
   }.contains(p.extension(fileName ?? '').toLowerCase());
   bool get active =>
       delivery == Delivery.sending || delivery == Delivery.queued;
-  String get preview => text ?? fileName ?? '文件';
+  String get preview => ephemeral ? '阅后即焚' : text ?? fileName ?? '文件';
   String get status => switch (delivery) {
     Delivery.queued => '等待连接',
     Delivery.sending =>
       size > 0
           ? '已传 ${(transferred * 100 / size).clamp(0, 100).round()}%'
           : '发送中',
-    Delivery.sent => mine ? '已发送' : '已接收',
+    Delivery.sent => mine ? (readAt == null ? '已送达' : '已读') : '已接收',
     Delivery.failed => note ?? '传输失败',
     Delivery.cancelled => '已取消',
   };
   Map<String, Object?> toMap() => {
     'mine': mine,
     'date': date.millisecondsSinceEpoch,
-    'text': text,
+    'text': ephemeral ? null : text,
+    'storedAt': storedAt.microsecondsSinceEpoch,
+    'peer': peerKey,
+    'burn': burnSeconds,
+    'imageOnly': imageOnly,
+    'readAt': readAt?.millisecondsSinceEpoch,
+    'canReceipt': canReceipt,
     'path': path,
     'fileName': fileName,
     'size': size,
@@ -88,6 +132,16 @@ class Entry {
       mine: v['mine'] as bool,
       date: DateTime.fromMillisecondsSinceEpoch(v['date'] as int),
       text: v['text'] as String?,
+      peerKey: v['peer'] as String?,
+      burnSeconds: (v['burn'] as int?) ?? 0,
+      imageOnly: v['imageOnly'] == true,
+      canReceipt: v['canReceipt'] == true,
+      readAt: v['readAt'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(v['readAt'] as int),
+      storedAt: v['storedAt'] == null
+          ? null
+          : DateTime.fromMicrosecondsSinceEpoch(v['storedAt'] as int),
       path: v['path'] as String?,
       fileName: v['fileName'] as String?,
       size: v['size'] as int,
@@ -112,11 +166,10 @@ class Library {
   }
 
   Future<List<Entry>> read() async {
-    final rows = await _entries.find(
-      db,
-      finder: Finder(sortOrders: [SortOrder('date')]),
-    );
-    return rows.map((r) => Entry.from(r.key, r.value)).toList();
+    final rows = await _entries.find(db);
+    // Append offline messages where received, display when originally sent.
+    return rows.map((r) => Entry.from(r.key, r.value)).toList()
+      ..sort((a, b) => a.storedAt.compareTo(b.storedAt));
   }
 
   Future<Map<String, Object?>> prefs() async => await _prefs.get(db) ?? {};
@@ -130,6 +183,45 @@ class Library {
 
   Future<void> remove(Entry e) async {
     await _entries.record(e.id).delete(db);
+  }
+
+  final _receipts = stringMapStoreFactory.store('receipt_outbox');
+  Future<List<Receipt>> pendingReceipts() async =>
+      (await _receipts.find(db))
+          .map((r) => Receipt.from(r.key, r.value))
+          .toList();
+
+  // The local state and its outgoing receipt must survive a restart together.
+  // Only the latest receipt for each message is needed: burned supersedes opened.
+  Future<void> changeWithReceipt(
+    Entry e,
+    Receipt r, {
+    bool remove = false,
+  }) async {
+    await db.transaction((tx) async {
+      if (remove) {
+        await _entries.record(e.id).delete(tx);
+      } else {
+        await _entries.record(e.id).put(tx, e.toMap());
+      }
+      await _receipts.record(e.id).put(tx, r.toMap());
+    });
+  }
+
+  Future<void> completeReceipt(Receipt r) async {
+    await db.transaction((tx) async {
+      final row = _receipts.record(r.id);
+      final current = await row.get(tx);
+      if (current?['type'] == r.type &&
+          current?['peer'] == r.peer &&
+          current?['at'] == r.at.millisecondsSinceEpoch) {
+        await row.delete(tx);
+      }
+    });
+  }
+
+  Future<void> clearReceipts() async {
+    await _receipts.delete(db);
   }
 
   Future<void> close() => db.close();

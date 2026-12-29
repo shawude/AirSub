@@ -112,7 +112,18 @@ class _ArrivalState extends State<_Arrival>
       builder: (ctx, child) {
         return Transform.translate(
           offset: widget.offset * (1 - _ease.value),
-          child: Opacity(opacity: .20 + .8 * _ease.value, child: child),
+          child: Opacity(
+            opacity: .20 + .8 * _ease.value,
+            child: widget.grow
+                ? Transform.scale(
+                    scale: .93 + .07 * _ease.value,
+                    alignment: widget.offset.dx > 0
+                        ? Alignment.bottomRight
+                        : Alignment.bottomLeft,
+                    child: child,
+                  )
+                : child,
+          ),
         );
       },
     );

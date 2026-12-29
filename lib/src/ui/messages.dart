@@ -1,8 +1,6 @@
 part of 'app.dart';
 
 extension _Messages on _Home {
-  String _time(DateTime t) =>
-      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   String _date(DateTime t) {
     final now = DateTime.now();
     if (DateUtils.isSameDay(t, now)) return '今天';
@@ -79,7 +77,11 @@ extension _Messages on _Home {
   }
 
   Widget conversation({double reserve = 0}) {
-    if (c.messages.isEmpty) {
+    final entries = _leaving.isEmpty ? c.messages : List<Entry>.of(c.messages);
+    for (final exit in _leaving.values) {
+      entries.insert(exit.index.clamp(0, entries.length), exit.entry);
+    }
+    if (entries.isEmpty) {
       return Padding(
         padding: EdgeInsets.only(bottom: reserve),
         child: Center(
@@ -140,39 +142,41 @@ extension _Messages on _Home {
             18 + reserve,
           ),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          itemCount: c.messages.length,
+          itemCount: entries.length,
           findChildIndexCallback: (key) {
             if (key is! ValueKey<String>) return null;
-            final idx = c.messages.lastIndexWhere((e) => e.id == key.value);
-            return idx == -1 ? null : c.messages.length - idx - 1;
+            final idx = entries.lastIndexWhere((e) => e.id == key.value);
+            return idx == -1 ? null : entries.length - idx - 1;
           },
           itemBuilder: (ctx, i) {
-            final index = c.messages.length - i - 1;
-            final m = c.messages[index];
+            final index = entries.length - i - 1;
+            final m = entries[index];
             final day =
                 index == 0 ||
-                !DateUtils.isSameDay(m.date, c.messages[index - 1].date);
+                !DateUtils.isSameDay(m.date, entries[index - 1].date);
+            final row = Column(
+              children: [
+                if (day)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 21),
+                    child: Text(
+                      _date(m.date),
+                      style: TextStyle(color: ctx.muted, fontSize: 12),
+                    ),
+                  ),
+                _message(m, reserve),
+                const SizedBox(height: 21),
+              ],
+            );
+            if (_leaving.containsKey(m.id)) return closingRow(m, row);
             return _Arrival(
               key: ValueKey(m.id),
               phase: m.id,
               enter: _freshIds.remove(m.id),
-              offset: Offset(m.mine ? 8 : -8, 8),
+              offset: Offset(m.mine ? 14 : -8, m.mine ? 21 : 9),
               grow: true,
-              millis: 210,
-              child: Column(
-                children: [
-                  if (day)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, bottom: 21),
-                      child: Text(
-                        _date(m.date),
-                        style: TextStyle(color: ctx.muted, fontSize: 12),
-                      ),
-                    ),
-                  _message(m),
-                  const SizedBox(height: 21),
-                ],
-              ),
+              millis: m.mine ? 270 : 210,
+              child: row,
             );
           },
         ),
@@ -206,61 +210,10 @@ extension _Messages on _Home {
     );
   }
 
-  Widget _avatar() {
-    final diameter = context.compact ? 34.0 : 40.0;
-    // Fit the lettering and hand within a circle. Keep the source PNG intact
-    // and compensate for the thin line work only at chat size.
-    final contrast = (4.8 / MediaQuery.devicePixelRatioOf(context)).clamp(
-      1.0,
-      4.5,
-    );
-    final bias = 255 * (1 - contrast);
-    return Container(
-      width: diameter,
-      height: diameter,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: Colors.white,
-        border: Border.all(color: context.line, width: .6),
-      ),
-      alignment: Alignment.center,
-      child: ColorFiltered(
-        colorFilter: ColorFilter.matrix(<double>[
-          contrast,
-          0,
-          0,
-          0,
-          bias,
-          0,
-          contrast,
-          0,
-          0,
-          bias,
-          0,
-          0,
-          contrast,
-          0,
-          bias,
-          0,
-          0,
-          0,
-          1,
-          0,
-        ]),
-        child: Image.asset(
-          'assets/avatar.png',
-          width: diameter * .86,
-          height: diameter * .86,
-          filterQuality: FilterQuality.medium,
-          excludeFromSemantics: true,
-        ),
-      ),
-    );
-  }
-
-  Widget _message(Entry m) {
+  Widget _message(Entry m, double reserve) {
     final narrow = context.compact;
+    final historical =
+        !m.mine && m.peerKey != null && m.peerKey != c.link.peerKey;
     final dir = m.mine ? TextDirection.rtl : TextDirection.ltr;
     final width = math.max(
       110.0,
@@ -274,7 +227,21 @@ extension _Messages on _Home {
       textDirection: dir,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        GestureDetector(onTap: devices, child: _avatar()),
+        GestureDetector(
+          onTap: m.mine
+              ? settings
+              : historical
+              ? null
+              : devices,
+          child: ProfileAvatar(
+            bytes: m.mine
+                ? c.avatar
+                : historical
+                ? null
+                : c.peerAvatar,
+            diameter: narrow ? 34 : 40,
+          ),
+        ),
         SizedBox(width: narrow ? 9 : 13),
         Flexible(
           child: Column(
@@ -282,25 +249,60 @@ extension _Messages on _Home {
                 ? CrossAxisAlignment.end
                 : CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 textDirection: dir,
-                mainAxisSize: MainAxisSize.min,
+                spacing: 6,
+                runSpacing: 2,
                 children: [
-                  Text(_time(m.date), style: caption),
-                  if (m.mine) ...[
-                    const SizedBox(width: 5),
-                    _Arrival(
-                      phase: m.delivery,
-                      offset: const Offset(0, 3),
-                      child: m.delivery == Delivery.sent
-                          ? Icon(
-                              Icons.done_all_rounded,
-                              size: 16,
-                              color: context.muted,
-                            )
-                          : Text(m.status, style: caption),
+                  if (!narrow)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 154),
+                      child: Text(
+                        m.mine
+                            ? c.name
+                            : historical
+                            ? '历史设备'
+                            : c.peer,
+                        style: caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ],
+                  Text(fullTimestamp(m.date), style: caption),
+                  if (m.mine)
+                    _Arrival(
+                      phase: (m.delivery, m.readAt != null),
+                      offset: const Offset(0, 3),
+                      child: Tooltip(
+                        message: m.readAt == null
+                            ? m.status
+                            : '已读  ${fullTimestamp(m.readAt!)}',
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (m.delivery == Delivery.sent) ...[
+                              Icon(
+                                m.readAt == null
+                                    ? Icons.check_rounded
+                                    : Icons.done_all_rounded,
+                                size: 15,
+                                color: context.muted,
+                              ),
+                              const SizedBox(width: 2),
+                            ],
+                            Flexible(
+                              child: Text(
+                                m.status,
+                                style: caption,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   AnimatedSwitcher(
                     duration: _duration(context, 150),
                     transitionBuilder: (child, a) =>
@@ -327,18 +329,22 @@ extension _Messages on _Home {
                     child: GestureDetector(
                       onSecondaryTapUp: (d) => actions(m, d.globalPosition),
                       onLongPressStart: (d) => actions(m, d.globalPosition),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: width),
-                        child: m.text != null
-                            ? _content(m)
-                            : AnimatedSize(
-                                alignment: m.mine
-                                    ? Alignment.topRight
-                                    : Alignment.topLeft,
-                                duration: _duration(context, 180),
-                                curve: Curves.easeOutCubic,
-                                child: _content(m),
-                              ),
+                      child: _visibleMessageHost(
+                        m,
+                        reserve,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: width),
+                          child: m.text != null
+                              ? _content(m)
+                              : AnimatedSize(
+                                  alignment: m.mine
+                                      ? Alignment.topRight
+                                      : Alignment.topLeft,
+                                  duration: _duration(context, 180),
+                                  curve: Curves.easeOutCubic,
+                                  child: _content(m),
+                                ),
+                        ),
                       ),
                     ),
                   ),
@@ -389,7 +395,22 @@ extension _Messages on _Home {
     );
   }
 
+  Widget _visibleMessageHost(Entry m, double reserve, Widget child) {
+    if (_leaving.containsKey(m.id)) {
+      return RemovalEffect(
+        burn: m.ephemeral,
+        mine: m.mine,
+        onFinished: () => finishRemoval(m.id),
+        child: child,
+      );
+    }
+    return m.unread && m.peerKey != null && m.peerKey == c.link.peerKey
+        ? _VisibleMessage(home: this, entry: m, reserve: reserve, child: child)
+        : child;
+  }
+
   Widget _content(Entry m) {
+    if (m.ephemeral) return burnCover(m);
     if (m.text != null) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
@@ -517,6 +538,7 @@ extension _Messages on _Home {
   }
 
   Future<void> save(Entry m) async {
+    if (m.ephemeral) return;
     try {
       if (await PlatformBridge.accepted('saveAs', {
         'path': m.path!,
@@ -530,6 +552,12 @@ extension _Messages on _Home {
   }
 
   Future<void> view(Entry m) async {
+    if (m.ephemeral) {
+      await reveal(m);
+      return;
+    }
+    if (m.unread && c.foreground) await c.markVisible(m);
+    if (!mounted) return;
     if (m.text != null) {
       await showDialog<void>(
         context: context,
@@ -633,15 +661,22 @@ extension _Messages on _Home {
   }
 
   Future<void> actions(Entry m, [Offset? position]) async {
-    final items = <String, String>{
-      'view': m.text != null ? '查看文字' : '打开文件',
-      if (m.text != null) 'copy': '复制文字' else 'save': '另存为',
-      'favorite': m.star ? '取消收藏' : '收藏',
-      if (m.active) 'cancel': '取消发送',
-      if (m.delivery == Delivery.failed || m.delivery == Delivery.cancelled)
-        'retry': '重试',
-      'delete': '删除记录',
-    };
+    final items = m.ephemeral
+        ? <String, String>{
+            if (!m.mine && m.readAt == null) 'view': '查看一次',
+            if (m.delivery == Delivery.failed) 'retry': '重试',
+            'destroy': '立即销毁',
+          }
+        : <String, String>{
+            'view': m.text != null ? '查看文字' : '打开文件',
+            if (m.text != null) 'copy': '复制文字' else 'save': '另存为',
+            'favorite': m.star ? '取消收藏' : '收藏',
+            if (m.active) 'cancel': '取消发送',
+            if (m.delivery == Delivery.failed ||
+                m.delivery == Delivery.cancelled)
+              'retry': '重试',
+            'delete': '删除记录',
+          };
     String? result;
     if (position != null && !context.compact) {
       final size = MediaQuery.sizeOf(context);
@@ -707,6 +742,10 @@ extension _Messages on _Home {
         if (m.active) await c.cancel(m);
       case 'retry':
         await c.retry(m);
+      case 'destroy':
+        if (await confirm('立即销毁？', '两端都将移除这条消息。离线时会在重连后同步。', '销毁')) {
+          await c.destroy(m);
+        }
       case 'delete':
         if (await confirm(
           '删除本机记录？',
@@ -723,6 +762,7 @@ extension _Messages on _Home {
   Widget collection() {
     final text = query.text.trim().toLowerCase();
     final available = c.messages.reversed.where((m) {
+      if (m.ephemeral) return false;
       if (page == 1 && m.text != null ||
           page == 2 && m.text == null ||
           page == 3 && !m.star) {
@@ -797,6 +837,10 @@ extension _Messages on _Home {
                       Divider(height: 1, color: context.line),
                   itemBuilder: (ctx, i) {
                     final m = available[i];
+                    _collectionKeys.removeWhere(
+                      (_, element) => !element.mounted,
+                    );
+                    _collectionKeys[m.id] = ctx;
                     return GestureDetector(
                       onSecondaryTapUp: (d) => actions(m, d.globalPosition),
                       child: ListTile(
@@ -829,8 +873,8 @@ extension _Messages on _Home {
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          '${_date(m.date)} ${_time(m.date)} · ${m.status}${m.fileName == null ? '' : ' · ${formatSize(m.size)}'}',
-                          maxLines: 1,
+                          '${fullTimestamp(m.date)} · ${m.status}${m.fileName == null ? '' : ' · ${formatSize(m.size)}'}',
+                          maxLines: ctx.compact ? 3 : 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: ctx.muted, fontSize: 12),
                         ),
@@ -959,12 +1003,33 @@ extension _Messages on _Home {
           },
           icon: const Icon(Icons.content_paste_rounded),
         ),
+        if (narrow)
+          IconButton(
+            key: const ValueKey('compose-burn'),
+            onPressed: composeBurn,
+            tooltip: '阅后即焚',
+            icon: const Icon(Icons.local_fire_department_outlined),
+          )
+        else
+          TextButton.icon(
+            key: const ValueKey('compose-burn'),
+            onPressed: composeBurn,
+            icon: const Icon(Icons.local_fire_department_outlined, size: 20),
+            label: const Text('阅后即焚'),
+          ),
         const Spacer(),
-        FilledButton.icon(
-          onPressed: submit,
-          icon: const Icon(Icons.send_outlined, size: 17),
-          label: const Text('发送'),
-        ),
+        if (narrow && MediaQuery.sizeOf(context).width < 365)
+          IconButton.filled(
+            tooltip: '发送',
+            onPressed: submit,
+            icon: const Icon(Icons.send_outlined, size: 18),
+          )
+        else
+          FilledButton.icon(
+            onPressed: submit,
+            icon: const Icon(Icons.send_outlined, size: 17),
+            label: const Text('发送'),
+          ),
       ],
     );
     return Container(

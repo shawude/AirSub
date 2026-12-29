@@ -1,0 +1,195 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:airsub/src/controller.dart';
+import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/data/platform_bridge.dart';
+import 'package:airsub/src/ui/app.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _ProfileStore extends Fake implements Library {
+  Map<String, Object?> values = {};
+
+  @override
+  Future<Map<String, Object?>> prefs() async => Map.of(values);
+  @override
+  Future<void> writePrefs(Map<String, Object?> settings) async {
+    values = Map.of(settings);
+  }
+
+  @override
+  Future<List<Entry>> read() async => [];
+  @override
+  Future<List<Receipt>> pendingReceipts() async => [];
+  @override
+  Future<void> close() async {}
+}
+
+void main() {
+  for (final desktop in [true, false]) {
+    final platform = desktop ? TargetPlatform.windows : TargetPlatform.android;
+    testWidgets(
+      '${platform.name} profile previews, cancels, persists and resets to the device',
+      (tester) async {
+        final store = _ProfileStore();
+        final source = File('assets/avatar.png').absolute;
+        final original = source.readAsBytesSync();
+        final home = Directory.systemTemp.createTempSync('airsub-profile-');
+        addTearDown(home.deleteSync);
+        var device = desktop ? 'AirSub PC' : 'AirSub Phone';
+        var pickerCancelled = false;
+        final picked = <MethodCall>[];
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, (
+          call,
+        ) async {
+          if (call.method == 'deviceName') return device;
+          if (call.method == 'pickFiles') {
+            picked.add(call);
+            return pickerCancelled ? <String>[] : [source.path];
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+        );
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = desktop
+            ? const Size(1180, 800)
+            : const Size(360, 640);
+        addTearDown(tester.view.reset);
+
+        Future<TransferController> launch() async {
+          final controller = TransferController(
+            desktop: desktop,
+            home: home,
+            inbox: home,
+            library: store,
+          );
+          await tester.runAsync(controller.init);
+          await tester.pumpWidget(
+            AirSubApp(controller: controller, autoStart: false),
+          );
+          await tester.pumpAndSettle();
+          return controller;
+        }
+
+        Future<void> close(TransferController controller) async {
+          await tester.pumpWidget(const SizedBox());
+          await controller.shutdown();
+          controller.dispose();
+        }
+
+        final nickname = find.byKey(const ValueKey('profile-nickname'));
+        final avatar = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(ProfileAvatar),
+        );
+        Uint8List? preview() => tester.widget<ProfileAvatar>(avatar).bytes;
+        TextField field() => tester.widget<TextField>(
+          find.descendant(of: nickname, matching: find.byType(TextField)),
+        );
+        Future<void> tap(Finder control) async {
+          await tester.tap(control);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> settings() async {
+          await tap(find.byTooltip('更多'));
+          await tap(find.text('设置'));
+          expect(field().decoration!.hintText, device);
+        }
+
+        Future<void> choose() async {
+          final count = picked.length;
+          await tester.tap(find.byKey(const ValueKey('profile-pick')));
+          await tester.pump();
+          // Filesystem reads and the engine PNG codec use real asynchronous
+          // tasks. Let them run, flushing the fake clock between completions.
+          for (
+            var i = 0;
+            i < 200 && find.text('正在处理…').evaluate().isNotEmpty;
+            i++
+          ) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(picked, hasLength(count + 1));
+          expect(picked.last.arguments['images'], isTrue);
+          expect(find.text('正在处理…'), findsNothing);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> reset() async {
+          await tap(find.text('恢复默认'));
+          await tap(find.byTooltip('恢复设备名'));
+          expect(field().controller!.text, isEmpty);
+          expect(preview(), isNull);
+        }
+
+        final controller = await launch();
+        expect(controller.name, device);
+        await settings();
+        expect(preview(), isNull);
+        expect(field().controller!.text, isEmpty);
+        await tester.enterText(nickname, '1234567890123456789012345');
+        expect(field().controller!.text.length, 24);
+        await choose();
+        expect(preview(), isNotNull);
+        expect(controller.avatar, isNull);
+        expect(controller.nickname, isEmpty);
+        await tap(find.text('取消'));
+        expect(controller.name, device);
+        expect(store.values['avatar'], isNull);
+
+        await settings();
+        expect(preview(), isNull);
+        await tester.enterText(nickname, '  小城记  ');
+        await choose();
+        final png = preview()!;
+        final header = ByteData.sublistView(png);
+        expect(header.getUint32(0), 0x89504e47);
+        expect(header.getUint32(16), 192);
+        expect(header.getUint32(20), 192);
+        expect(png, isNot(orderedEquals(original)));
+        await tap(find.text('保存'));
+        expect(controller.name, '小城记');
+        expect(controller.avatar, orderedEquals(png));
+        expect(store.values['nickname'], '小城记');
+        expect(store.values['avatar'], base64Encode(png));
+        await close(controller);
+
+        device = '新设备名';
+        final reopened = await launch();
+        expect(reopened.name, '小城记');
+        await settings();
+        expect(field().controller!.text, '小城记');
+        expect(preview(), orderedEquals(png));
+        pickerCancelled = true;
+        await choose();
+        expect(preview(), orderedEquals(png));
+        await reset();
+        await tap(find.text('取消'));
+        expect(reopened.avatar, orderedEquals(png));
+        expect(reopened.name, '小城记');
+
+        await settings();
+        await reset();
+        await tap(find.text('保存'));
+        expect(reopened.avatar, isNull);
+        expect(reopened.name, device);
+        expect(store.values['nickname'], isEmpty);
+        expect(store.values, isNot(contains('avatar')));
+        expect(source.readAsBytesSync(), orderedEquals(original));
+        await close(reopened);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
+}

@@ -41,10 +41,10 @@ void main() {
         }
         await tester.tap(find.text('设置'));
         await tester.pumpAndSettle();
-        expect(find.text('本机名称'), findsOneWidget);
+        expect(find.text('昵称'), findsOneWidget);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
-        expect(find.text('本机名称'), findsNothing);
+        expect(find.text('昵称'), findsNothing);
         await tester.tap(find.text(desktop ? '全部文件' : '文件'));
         await tester.pumpAndSettle();
         expect(find.text('还没有传输文件'), findsOneWidget);

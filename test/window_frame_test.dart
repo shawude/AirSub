@@ -12,6 +12,8 @@ import 'package:material_ui/material_ui.dart';
 // Widget tests use a fake clock. Keep the store in memory while a route
 // is closing. The controller tests exercise persistence on real files.
 class _SettingsStore extends Fake implements Library {
+  @override
+  Future<List<Receipt>> pendingReceipts() async => [];
   Map<String, Object?> values = {};
   @override
   Future<Map<String, Object?>> prefs() async => Map.of(values);
@@ -70,7 +72,8 @@ void main() {
   testWidgets(
     'Title bar change applies on save, cancel preserves it, setting survives reopening',
     (tester) async {
-      final dir = Directory.systemTemp;
+      final dir = Directory.systemTemp.createTempSync('airsub-frame-');
+      addTearDown(() => dir.deleteSync(recursive: true));
       final store = _SettingsStore();
       Future<TransferController> open() async {
         final c = TransferController(
@@ -80,7 +83,7 @@ void main() {
           library: store,
           loopback: true,
         );
-        await c.init();
+        await tester.runAsync(c.init);
         return c;
       }
 

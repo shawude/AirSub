@@ -43,7 +43,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   final _freshIds = <String>{};
   int page = 0, filter = 0, _direction = 1;
   bool searching = false, receivingShare = false, choosing = false;
-  Timer? draftSave;
+  Timer? draftSave, _readTimer;
+  bool _sampling = false, _viewerActive = false;
+  VoidCallback? _closeViewer;
+  final _watches = <_VisibleMessageState>{};
+  final _leaving = <String, _ExitRow>{};
+  final _exitTimers = <String, Timer>{};
+  final _collectionKeys = <String, BuildContext>{};
   final sharedFiles = <String>[];
   @override
   void initState() {
@@ -56,10 +62,15 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     });
     query.addListener(refresh);
     c.onNotice = notice;
+    c.onRemoving = stageRemoval;
+    if (widget.autoStart) {
+      c.foreground =
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    }
     c.onNewEntry = () {
       if (page == 0 &&
           !searching &&
-          (!scroll.hasClients || scroll.offset < 130)) {
+          (c.messages.last.mine || !scroll.hasClients || scroll.offset < 130)) {
         _freshIds.add(c.messages.last.id);
         toLatest();
       }
@@ -69,7 +80,15 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
         if (call.method == 'frameState') c.frame.update(call.arguments);
+        if (call.method == 'foregroundChanged') {
+          c.foreground = call.arguments == true;
+          if (!c.foreground) {
+            resetReadTimers();
+            _closeViewer?.call();
+          }
+        }
         if (call.method == 'dropFiles') {
+          if (_viewerActive) return null;
           await receiveFiles(List<String>.from(call.arguments as List));
         }
         if (call.method == 'sharedReady') await shared();
@@ -149,6 +168,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     c.foreground = state == AppLifecycleState.resumed;
+    if (!c.foreground) {
+      resetReadTimers();
+      _closeViewer?.call();
+    }
     if (!widget.autoStart) return;
     if (c.foreground) {
       if (Platform.isAndroid) unawaited(shared());
@@ -165,6 +188,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     if (widget.autoStart) PlatformBridge.channel.setMethodCallHandler(null);
     c.onNotice = null;
     c.onNewEntry = null;
+    c.onRemoving = null;
+    _readTimer?.cancel();
+    for (final timer in _exitTimers.values) {
+      timer.cancel();
+    }
     draftSave?.cancel();
     editor.dispose();
     query.dispose();
@@ -234,6 +262,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void navigate(int index) {
+    resetReadTimers();
     if (!mounted) return;
     setState(() {
       if (index != page) {
@@ -251,6 +280,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void toggleSearch() {
+    resetReadTimers();
     _freshIds.clear();
     searching = !searching;
     query.clear();
@@ -667,10 +697,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
               Expanded(
                 child: ListTile(
                   contentPadding: const EdgeInsets.only(left: 8),
-                  leading: Icon(
-                    c.desktop
-                        ? Icons.laptop_windows_rounded
-                        : Icons.phone_android_outlined,
+                  leading: GestureDetector(
+                    onTap: settings,
+                    child: ProfileAvatar(bytes: c.avatar, diameter: 36),
                   ),
                   title: Text(
                     c.name,

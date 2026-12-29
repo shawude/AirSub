@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -14,12 +15,17 @@ import '../controller.dart';
 import '../data/library.dart';
 import '../data/platform_bridge.dart';
 import '../data/window_frame.dart';
+import '../network/lan_link.dart' show LanException;
 
 part 'glass_bar.dart';
 part 'home.dart';
 part 'motion.dart';
 part 'window_strip.dart';
 part 'device.dart';
+part 'profile.dart';
+part 'read_visibility.dart';
+part 'burn.dart';
+part 'expiry_motion.dart';
 part 'messages.dart';
 
 Color gray(int level) => Color.fromARGB(255, level, level, level);

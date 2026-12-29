@@ -1,15 +1,22 @@
-import 'package:airsub/src/network/lan_link.dart';
-
 import 'dart:io';
 
 import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/network/lan_link.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _PairedLink extends Fake implements LanLink {
+  @override
+  bool get supportsBurn => true;
+  @override
+  bool get supportsReceipts => false;
+  @override
+  String? get peerKey => 'pair';
+  @override
+  Uint8List? get peerAvatar => null;
   @override
   bool get paired => true;
   @override
@@ -25,12 +32,27 @@ class _PairedLink extends Fake implements LanLink {
   @override
   Future<void> stop() async {}
   @override
-  Future<void> sendText(String id, String text) async {}
+  Future<void> sendText(
+    String id,
+    String text, {
+    DateTime? sentAt,
+    int burnSeconds = 0,
+  }) async {}
 }
 
 class _Memory extends Fake implements Library {
   @override
+  Future<List<Receipt>> pendingReceipts() async => [];
+  @override
   Future<void> save(Entry e) async {}
+  @override
+  Future<void> remove(Entry e) async {}
+  @override
+  Future<void> changeWithReceipt(
+    Entry e,
+    Receipt r, {
+    bool remove = false,
+  }) async {}
 
   @override
   Future<Map<String, Object?>> prefs() async => {};
@@ -46,14 +68,16 @@ Future<TransferController> _show(WidgetTester t, {bool desktop = true}) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = desktop ? const Size(1200, 760) : const Size(390, 844);
   addTearDown(t.view.reset);
+  final dir = Directory.systemTemp.createTempSync('airsub-motion-');
+  addTearDown(() => dir.deleteSync(recursive: true));
   final c = TransferController(
     desktop: desktop,
-    home: Directory.systemTemp,
-    inbox: Directory.systemTemp,
+    home: dir,
+    inbox: dir,
     library: _Memory(),
     loopback: true,
   );
-  await c.init();
+  await t.runAsync(c.init);
   await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
   await t.pumpAndSettle();
   addTearDown(c.shutdown);
@@ -259,4 +283,85 @@ void main() {
       }
     },
   );
+
+  for (final desktop in [true, false]) {
+    testWidgets(
+      'Composer duration and in-place exit motion on desktop=$desktop',
+      (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = desktop
+            ? const Size(1460, 900)
+            : const Size(360, 740);
+        addTearDown(t.view.reset);
+        final c =
+            TransferController(
+                desktop: desktop,
+                home: Directory.systemTemp,
+                inbox: Directory.systemTemp,
+                library: _Memory(),
+                loopback: true,
+              )
+              ..link = _PairedLink()
+              ..ready = true
+              ..draft = '普通消息草稿';
+        final normal = Entry(
+          id: 'local',
+          mine: true,
+          text: '普通消息',
+          date: DateTime.now(),
+        );
+        final secret = Entry(
+          id: 'once',
+          mine: false,
+          peerKey: 'pair',
+          burnSeconds: 60,
+          date: DateTime.now(),
+        );
+        c.messages.addAll([normal, secret]);
+        await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('compose-burn')));
+        await t.pumpAndSettle();
+        expect(find.byType(DurationSelector), findsOneWidget);
+        expect(find.text('10'), findsOneWidget);
+        await t.tap(find.byTooltip('增加 1 秒'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 50));
+        expect(find.text('10'), findsOneWidget);
+        expect(find.text('11'), findsOneWidget);
+        await t.pumpAndSettle();
+        expect(find.text('10'), findsNothing);
+        await t.enterText(find.byKey(const ValueKey('burn-input')), '未发的阅后消息');
+        await t.pump();
+        await t.tap(find.text('取消'));
+        await t.pumpAndSettle();
+        expect(c.draft, '普通消息草稿');
+        expect(c.burnDuration, 10);
+        expect(find.text('未发的阅后消息'), findsNothing);
+        for (final e in [normal, secret]) {
+          final target = e.ephemeral
+              ? find.byKey(const ValueKey('sealed-once'))
+              : find.text('普通消息');
+          final rect = t.getRect(target);
+          await c.delete(e);
+          await t.pump();
+          expect(c.messages.contains(e), isFalse);
+          expect(t.getRect(target), rect);
+          expect(
+            t.widget<RemovalEffect>(find.byType(RemovalEffect)).burn,
+            e.ephemeral,
+          );
+          await t.pump(const Duration(milliseconds: 120));
+          expect(target, findsOneWidget);
+          await t.pumpAndSettle();
+          expect(target, findsNothing);
+          expect(find.byType(RemovalEffect), findsNothing);
+        }
+        expect(c.messages, isEmpty);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox.shrink());
+        await c.shutdown();
+      },
+    );
+  }
 }

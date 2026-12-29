@@ -307,17 +307,15 @@ extension _Devices on _Home {
                   children: [
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        c.desktop ? Icons.laptop_windows : Icons.phone_android,
-                      ),
+                      leading: ProfileAvatar(bytes: c.avatar, diameter: 40),
                       title: Text(c.name),
-                      subtitle: SelectableText(ips.isEmpty ? '本机' : ips),
+                      subtitle: SelectableText(
+                        ips.isEmpty ? '本机' : '本机 · $ips',
+                      ),
                     ),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        !c.desktop ? Icons.laptop_windows : Icons.phone_android,
-                      ),
+                      leading: ProfileAvatar(bytes: c.peerAvatar, diameter: 40),
                       title: Text(c.peer),
                       subtitle: Text(
                         [c.stateLabel, ?c.link.peerIp].join(' · '),
@@ -398,7 +396,9 @@ extension _Devices on _Home {
     if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState?.closeDrawer();
     }
-    var localName = c.name,
+    var localName = c.nickname,
+        localAvatar = c.avatar,
+        choosingAvatar = false,
         art = c.art,
         ctrl = c.ctrlEnter,
         notify = c.notifications,
@@ -426,15 +426,12 @@ extension _Devices on _Home {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const SizedBox(height: 9),
-                    TextFormField(
-                      initialValue: localName,
-                      onChanged: (v) => setLocal(() => localName = v),
-                      maxLength: 24,
-                      decoration: const InputDecoration(
-                        labelText: '本机名称',
-                        counterText: '',
-                      ),
+                    _ProfileEditor(
+                      controller: c,
+                      onNickname: (value) => localName = value,
+                      onAvatar: (value) => localAvatar = value,
+                      onPicking: (busy) =>
+                          setLocal(() => choosingAvatar = busy),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -538,7 +535,7 @@ extension _Devices on _Home {
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: localName.trim().isEmpty
+                onPressed: choosingAvatar
                     ? null
                     : () => Navigator.pop(ctx, true),
                 child: const Text('保存'),
@@ -550,7 +547,8 @@ extension _Devices on _Home {
     );
     if (saved == true && mounted) {
       await c.configure(
-        deviceName: localName,
+        deviceName: localName.trim(),
+        avatarBytes: localAvatar,
         picture: art,
         useCtrl: ctrl,
         notify: notify,

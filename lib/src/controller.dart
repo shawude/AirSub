@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +10,8 @@ import 'data/library.dart';
 import 'data/platform_bridge.dart';
 import 'data/window_frame.dart';
 import 'network/lan_link.dart';
+
+part 'ephemeral.dart';
 
 class TransferController extends ChangeNotifier {
   TransferController({
@@ -28,6 +30,43 @@ class TransferController extends ChangeNotifier {
   late final frame = WindowFrame(desktop: desktop);
   final messages = <Entry>[];
   final _seen = <String>{};
+  final _pending = <String, Receipt>{};
+  final _opening = <String>{};
+  final _removals = <String, Future<void>>{};
+
+  // Mark synchronously, before any file or database operation can yield.
+  bool _live(Entry e) => !_removals.containsKey(e.id) && messages.contains(e);
+
+  Future<void> _removeOnce(Entry e, Future<void> Function() remove) {
+    return _removals.putIfAbsent(
+      e.id,
+      () => Future<void>.microtask(remove).whenComplete(() {
+        _removals.remove(e.id);
+      }),
+    );
+  }
+
+  final _expiry = <String, Timer>{};
+  Timer? _retryReceipt;
+  bool _flushing = false;
+  int burnDuration = 10;
+  String deviceName = '', nickname = '';
+  Uint8List? avatar;
+  Uint8List? get peerAvatar => link.peerAvatar;
+  void Function(Entry entry, int index)? onRemoving;
+
+  void _refresh() {
+    if (!_closed) notifyListeners();
+  }
+
+  bool _remove(Entry e) {
+    final idx = messages.indexOf(e);
+    if (idx < 0) return false;
+    messages.removeAt(idx);
+    if (!_closed) onRemoving?.call(e, idx);
+    return true;
+  }
+
   final incoming = <String, (int, int)>{};
   bool ready = false,
       starting = false,
@@ -63,7 +102,27 @@ class TransferController extends ChangeNotifier {
 
   Future<void> init() async {
     final profile = await library.prefs();
-    name = profile['name'] as String? ?? (desktop ? '我的电脑' : '我的手机');
+    deviceName = await PlatformBridge.deviceName(
+      desktop: desktop,
+      localOnly: loopback,
+    );
+    final oldName = profile['name'] as String?;
+    nickname =
+        profile['nickname'] as String? ??
+        ((oldName == null || oldName == (desktop ? '我的电脑' : '我的手机'))
+            ? ''
+            : oldName);
+    name = nickname.trim().isEmpty ? deviceName : nickname;
+    final photo = profile['avatar'];
+    if (photo is String && photo.isNotEmpty && photo.length < 350000) {
+      try {
+        avatar = base64Decode(photo);
+      } on FormatException {
+        avatar = null;
+      }
+    }
+    final seconds = profile['burnDuration'];
+    if (seconds is int && seconds >= 5 && seconds <= 60) burnDuration = seconds;
     appearance = Appearance.values.byName(
       profile['theme'] as String? ?? 'system',
     );
@@ -80,6 +139,8 @@ class TransferController extends ChangeNotifier {
     _seen.addAll(messages.map((e) => e.id));
     link = LanLink(
       host: desktop,
+      avatar: avatar,
+      onReceipt: _handleReceipt,
       name: name,
       home: home,
       inbox: inbox,
@@ -90,6 +151,7 @@ class TransferController extends ChangeNotifier {
       onProgress: _progress,
       hasMessage: _seen.contains,
     );
+    await _restoreLifecycle();
     ready = true;
   }
 
@@ -127,10 +189,15 @@ class TransferController extends ChangeNotifier {
 
   Future<void> forget() async {
     await pause();
-    for (final e in messages.where((m) => m.active)) {
+    for (final e in messages.where((m) => m.active && !m.ephemeral).toList()) {
       e.delivery = Delivery.cancelled;
       await library.save(e);
     }
+    for (final m in messages.where((e) => e.ephemeral).toList()) {
+      await destroy(m, inform: false);
+    }
+    _pending.clear();
+    await library.clearReceipts();
     await link.forget();
     await start();
   }
@@ -146,7 +213,9 @@ class TransferController extends ChangeNotifier {
       'tilt': tilt,
       'ctrlEnter': ctrlEnter,
       'notifications': notifications,
-      'name': name,
+      'nickname': nickname,
+      'burnDuration': burnDuration,
+      if (avatar != null) 'avatar': base64Encode(avatar!),
       'draft': draft,
     });
   }
@@ -159,6 +228,7 @@ class TransferController extends ChangeNotifier {
 
   Future<void> configure({
     required String deviceName,
+    required Uint8List? avatarBytes,
     required bool picture,
     required bool useCtrl,
     required bool notify,
@@ -168,7 +238,6 @@ class TransferController extends ChangeNotifier {
     required bool useTilt,
     bool? customTitleBar,
   }) async {
-    if (deviceName.trim().isEmpty) return;
     if (notify && !notifications && Platform.isAndroid) {
       notify = await PlatformBridge.accepted('requestPermission');
       if (!notify) onNotice?.call('请先在系统设置中允许通知');
@@ -180,7 +249,9 @@ class TransferController extends ChangeNotifier {
         onNotice?.call('标题栏切换失败，已保留之前的样式');
       }
     }
-    name = deviceName.trim();
+    nickname = deviceName.trim();
+    name = nickname.isEmpty ? this.deviceName : nickname;
+    avatar = avatarBytes;
     art = picture;
     ctrlEnter = useCtrl;
     floating = useFloating;
@@ -188,7 +259,7 @@ class TransferController extends ChangeNotifier {
     liquid = useGlass;
     tilt = useTilt;
     notifications = notify;
-    link.rename(name);
+    link.updateProfile(name, avatar);
     notifyListeners();
     await savePrefs();
   }
@@ -203,7 +274,10 @@ class TransferController extends ChangeNotifier {
     final shouldDrain = link.online && !_wasOnline;
     _wasOnline = link.online;
     notifyListeners();
-    if (shouldDrain) unawaited(_drain());
+    if (shouldDrain) {
+      unawaited(_flushReceipts());
+      unawaited(_drain());
+    }
   }
 
   Future<void> _notify(String title, String text) async {
@@ -217,16 +291,40 @@ class TransferController extends ChangeNotifier {
 
   Future<void> _receive(LanMessage raw) async {
     if (_seen.contains(raw.id)) return;
+    final now = DateTime.now();
+    final burn = raw.burnSeconds > 0;
+    final image = raw.path != null;
+    String? local = raw.path;
+    if (burn && !image) {
+      final file = await _privateFile('.txt');
+      try {
+        await file.writeAsString(raw.text!, flush: true);
+      } catch (_) {
+        await file.delete();
+        rethrow;
+      }
+      local = file.path;
+    }
     final m = Entry(
       id: raw.id,
       mine: false,
-      date: DateTime.now(),
-      text: raw.text,
-      path: raw.path,
-      fileName: raw.name,
+      date: raw.sentAt ?? now,
+      storedAt: now,
+      peerKey: link.peerKey,
+      canReceipt: link.supportsReceipts,
+      burnSeconds: raw.burnSeconds,
+      imageOnly: burn && image,
+      text: burn ? null : raw.text,
+      path: local,
+      fileName: burn ? null : raw.name,
       size: raw.size,
     );
-    await library.save(m);
+    try {
+      await library.save(m);
+    } catch (_) {
+      if (burn && !image) await _discardPayload(m);
+      rethrow;
+    }
     _seen.add(m.id);
     messages.add(m);
     incoming.remove(m.id);
@@ -234,7 +332,14 @@ class TransferController extends ChangeNotifier {
     onNewEntry?.call();
     if (desktop || !foreground) {
       unawaited(
-        _notify(peer, m.fileName == null ? '收到一条新消息' : '收到文件  ${m.fileName}'),
+        _notify(
+          peer,
+          burn
+              ? '收到一条阅后即焚消息'
+              : m.fileName == null
+              ? '收到一条新消息'
+              : '收到文件  ${m.fileName}',
+        ),
       );
     }
   }
@@ -268,6 +373,7 @@ class TransferController extends ChangeNotifier {
         mine: true,
         date: DateTime.now(),
         text: v,
+        peerKey: link.peerKey,
         delivery: Delivery.queued,
       ),
     );
@@ -300,6 +406,7 @@ class TransferController extends ChangeNotifier {
         mine: true,
         date: DateTime.now(),
         path: sendPath,
+        peerKey: link.peerKey,
         fileName: name,
         size: await File(sendPath).length(),
         delivery: Delivery.queued,
@@ -308,7 +415,9 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> _queue(Entry m) async {
-    if (!link.paired) throw const LanException('请先配对设备');
+    if (!link.paired || m.peerKey != link.peerKey) {
+      throw const LanException('请先配对设备');
+    }
     await library.save(m);
     _seen.add(m.id);
     messages.add(m);
@@ -323,7 +432,12 @@ class TransferController extends ChangeNotifier {
     try {
       while (link.online && !_closed) {
         final e = messages
-            .where((m) => m.mine && m.delivery == Delivery.queued)
+            .where(
+              (m) =>
+                  m.mine &&
+                  m.delivery == Delivery.queued &&
+                  !_removals.containsKey(m.id),
+            )
             .firstOrNull;
         if (e == null) break;
         e.delivery = Delivery.sending;
@@ -331,23 +445,57 @@ class TransferController extends ChangeNotifier {
         e.note = null;
         notifyListeners();
         try {
-          if (e.text != null) {
-            await link.sendText(e.id, e.text!);
+          if (e.peerKey != null && e.peerKey != link.peerKey) {
+            throw const LanException('配对已变更，未发送');
+          }
+          if (e.ephemeral && !link.supportsBurn) {
+            throw const LanException('请先更新对方的同频');
+          }
+          if (e.text != null || e.ephemeral && !e.imageOnly) {
+            final value = e.text ?? await File(e.path!).readAsString();
+            if (!_live(e) || e.delivery == Delivery.cancelled) {
+              continue;
+            }
+            await link.sendText(
+              e.id,
+              value,
+              sentAt: e.date,
+              burnSeconds: e.burnSeconds,
+            );
           } else {
             if (!await File(e.path!).exists()) {
               throw const FileSystemException();
             }
-            if (e.delivery == Delivery.cancelled) continue;
-            await link.sendFile(e.id, e.path!, name: e.fileName);
+            if (!_live(e) || e.delivery == Delivery.cancelled) {
+              continue;
+            }
+            await link.sendFile(
+              e.id,
+              e.path!,
+              name: e.ephemeral ? 'image.png' : e.fileName,
+              sentAt: e.date,
+              burnSeconds: e.burnSeconds,
+            );
           }
           e.delivery = Delivery.sent;
+          if (e.ephemeral) {
+            try {
+              await _discardPayload(e);
+            } on FileSystemException {
+              onNotice?.call('待发副本将在重启时清理');
+            }
+          }
         } catch (err) {
-          if (e.delivery != Delivery.cancelled) {
+          if (e.delivery != Delivery.cancelled && e.readAt == null) {
             e.delivery = link.online ? Delivery.failed : Delivery.queued;
-            e.note = err is FileSystemException ? '文件不可用' : '发送未完成';
+            e.note = err is FileSystemException
+                ? '文件不可用'
+                : err is LanException
+                ? err.message
+                : '发送未完成';
           }
         } finally {
-          if (messages.contains(e)) await library.save(e);
+          if (_live(e)) await library.save(e);
           if (!_closed) notifyListeners();
         }
       }
@@ -357,6 +505,10 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> cancel(Entry e) async {
+    if (e.ephemeral) {
+      await destroy(e);
+      return;
+    }
     e.delivery = Delivery.cancelled;
     link.cancel(e.id);
     notifyListeners();
@@ -364,7 +516,11 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> retry(Entry e) async {
-    if (!link.paired) return;
+    if (!link.paired || !_live(e)) return;
+    if (e.peerKey != null && e.peerKey != link.peerKey) {
+      onNotice?.call('配对已变更，请重新发送。');
+      return;
+    }
     e.delivery = Delivery.queued;
     e.note = null;
     notifyListeners();
@@ -373,15 +529,25 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> favorite(Entry e) async {
+    if (e.ephemeral || !_live(e)) return;
     e.star = !e.star;
     notifyListeners();
     await library.save(e);
   }
 
-  Future<void> delete(Entry e) async {
-    if (e.active) await cancel(e);
+  Future<void> delete(Entry e) {
+    if (e.ephemeral) return destroy(e);
+    if (!messages.contains(e)) return Future.value();
+    return _removeOnce(e, () => _deleteLocal(e));
+  }
+
+  Future<void> _deleteLocal(Entry e) async {
+    if (e.active) {
+      e.delivery = Delivery.cancelled;
+      link.cancel(e.id);
+    }
     await library.remove(e);
-    messages.remove(e);
+    _remove(e);
     notifyListeners();
     if (!desktop &&
         e.mine &&
@@ -396,7 +562,18 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    for (final e
+        in messages
+            .where((e) => e.ephemeral && !e.mine && e.readAt != null)
+            .toList()) {
+      await destroy(e);
+    }
+    await Future.wait(_removals.values.toList());
     _closed = true;
+    _retryReceipt?.cancel();
+    for (final t in _expiry.values) {
+      t.cancel();
+    }
     await savePrefs();
     await link.stop();
     await library.close();

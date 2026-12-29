@@ -1,0 +1,315 @@
+part of 'lan_link.dart';
+
+typedef _Json = Map<String, dynamic>;
+const _chunk = 128 * 1024;
+const _maxText = 1024 * 1024;
+const _invalid = LanException('设备发送的数据格式异常');
+const _credentialError = LanException('配对信息不匹配，请先在两端解除配对');
+const _tooSlow = '等待对方响应超时';
+
+String _field(_Json json, String key, {int max = 256}) {
+  final value = json[key];
+  if (value is! String || value.isEmpty || value.length > max) throw _invalid;
+  return value;
+}
+
+/// Every frame has a 32-bit length prefix (high bit selects file data).
+/// Reject oversized frames before allocating. Awaiting the handler keeps
+/// socket reads back-pressured if the disk is slower than the network.
+Stream<({bool binary, Uint8List data})> _decode(
+  Stream<Uint8List> socket,
+) async* {
+  var buffer = Uint8List(4);
+  var header = true;
+  var binary = false;
+  var used = 0;
+  await for (final part in socket) {
+    var offset = 0;
+    while (offset < part.length) {
+      final length = min(part.length - offset, buffer.length - used);
+      buffer.setRange(used, used + length, part, offset);
+      used += length;
+      offset += length;
+      if (used < buffer.length) continue;
+      used = 0;
+      if (header) {
+        final prefix = ByteData.sublistView(buffer).getUint32(0);
+        binary = (prefix & 0x80000000) != 0;
+        final size = prefix & 0x7fffffff;
+        if (size < 1 || size > (binary ? _chunk : _maxText + 1024)) {
+          throw _invalid;
+        }
+        buffer = Uint8List(size);
+        header = false;
+      } else {
+        yield (binary: binary, data: buffer);
+        buffer = Uint8List(4);
+        header = true;
+      }
+    }
+  }
+}
+
+enum _Stage { welcome, hello, reveal, waiting, saving, issued, live }
+
+class _Session {
+  _Session(this.owner, this.socket, this.pin)
+    : ip = socket.remoteAddress.address,
+      _stage = owner.host ? _Stage.hello : _Stage.welcome;
+  final LanLink owner;
+  final SecureSocket socket;
+  final String ip, pin;
+  _Stage _stage;
+  bool _closed = false;
+  bool _localOk = false, _remoteOk = false;
+  final _hostRandom = _random();
+  String? _commitment;
+  String? code, peerName;
+  _Outbound? _out;
+  _Incoming? _in;
+  Future<void> _writes = Future.value();
+  Timer? _deadline, _heartbeat;
+  final _activity = Stopwatch()..start();
+  bool get online => _stage == _Stage.live && !_closed;
+
+  Future<void> _write(Uint8List bytes, {bool binary = false}) {
+    if (_closed) return Future.value();
+    return _writes = _writes
+        .then((_) async {
+          if (_closed) return;
+          final head = ByteData(4)
+            ..setUint32(0, bytes.length | (binary ? 0x80000000 : 0));
+          socket.add(head.buffer.asUint8List());
+          socket.add(bytes);
+          await socket.flush().timeout(const Duration(seconds: 25));
+        })
+        .catchError((Object _) {
+          close('网络连接中断');
+        });
+  }
+
+  Future<void> send(_Json message) => _write(utf8.encode(jsonEncode(message)));
+
+  void _timeout(int seconds) {
+    _deadline?.cancel();
+    _deadline = Timer(Duration(seconds: seconds), () => close(_tooSlow));
+  }
+
+  Future<void> run() async {
+    try {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+      unawaited(
+        socket.done.then<void>(
+          (_) {},
+          onError: (Object _) {
+            close('网络连接中断');
+          },
+        ),
+      );
+      _timeout(12);
+      if (owner.host) {
+        await send({
+          'op': 'welcome',
+          'version': 1,
+          'name': owner._name,
+          'paired': owner.paired,
+          if (owner.paired)
+            'challenge': _hostRandom
+          else
+            'commit': _hash('airsub/1/commit|$pin|$_hostRandom'),
+        });
+      }
+      await for (final frame in _decode(socket)) {
+        if (_closed) break;
+        _activity.reset();
+        if (frame.binary) {
+          if (!online) throw _invalid;
+          await _receiveBytes(frame.data);
+          continue;
+        }
+        final item = jsonDecode(utf8.decode(frame.data));
+        if (item is! _Json) throw _invalid;
+        final op = _field(item, 'op', max: 18);
+        if (online) {
+          if (op == 'ping') {
+            await send({'op': 'pong'});
+          } else if (op == 'name') {
+            peerName = _displayName(_field(item, 'name'));
+            owner.onChanged();
+          } else if (op != 'pong') {
+            await _receive(op, item);
+          }
+        } else {
+          await _handshake(op, item);
+        }
+      }
+    } on LanException catch (e) {
+      close(e.message);
+    } on FileSystemException {
+      close('保存配对信息或文件失败');
+    } on Object {
+      close('连接中断，请检查设备是否在线');
+    } finally {
+      close();
+      final current = _in;
+      _in = null;
+      await current?.discard();
+    }
+  }
+
+  Future<void> _handshake(String op, _Json item) async {
+    if (op == 'reject') throw const LanException('对方取消了配对');
+    if (op == 'mismatch') throw _credentialError;
+    final pairing = owner._peer;
+    switch (_stage) {
+      case _Stage.welcome:
+        if (op != 'welcome' || item['version'] != 1) throw _invalid;
+        if (item['paired'] != owner.paired) {
+          await send({'op': 'mismatch'});
+          throw _credentialError;
+        }
+        peerName = _displayName(_field(item, 'name'));
+        if (pairing != null) {
+          if (pin != pairing.pin) throw _credentialError;
+          _stage = _Stage.issued;
+          await send({
+            'op': 'hello',
+            'name': owner._name,
+            'proof': _proof(pairing.key, pin, _field(item, 'challenge')),
+          });
+        } else {
+          _stage = _Stage.reveal;
+          _commitment = _field(item, 'commit');
+          await send({
+            'op': 'hello',
+            'name': owner._name,
+            'nonce': _hostRandom,
+          });
+        }
+      case _Stage.hello:
+        if (op != 'hello') throw _invalid;
+        peerName = _displayName(_field(item, 'name'));
+        if (pairing != null) {
+          if (!_match(
+            _proof(pairing.key, pin, _hostRandom),
+            _field(item, 'proof'),
+          )) {
+            await send({'op': 'mismatch'});
+            throw _credentialError;
+          }
+          await send({'op': 'ok'});
+          await _connected();
+        } else {
+          final clientNonce = _field(item, 'nonce');
+          await send({'op': 'reveal', 'nonce': _hostRandom});
+          _showCode(_hostRandom, clientNonce);
+        }
+      case _Stage.reveal:
+        if (op != 'reveal') throw _invalid;
+        final nonce = _field(item, 'nonce');
+        if (_commitment != _hash('airsub/1/commit|$pin|$nonce')) throw _invalid;
+        _showCode(nonce, _hostRandom);
+      case _Stage.waiting:
+        if (owner.host && op == 'confirm') {
+          _remoteOk = true;
+          await _issueIfReady();
+        } else if (!owner.host && _localOk && op == 'paired') {
+          _stage = _Stage.saving;
+          final secret = _field(item, 'key');
+          if (base64Url.decode(secret).length != 32) throw _invalid;
+          await _remember(secret);
+          await send({'op': 'ok'});
+          await _connected();
+        } else {
+          throw _invalid;
+        }
+      case _Stage.issued:
+        if (op != 'ok' || pairing == null) throw _invalid;
+        await _connected();
+      default:
+        throw _invalid;
+    }
+  }
+
+  // The short authentication string binds a fresh nonce from each side
+  // to the actual TLS certificate. The desktop commits before the phone
+  // contributes its nonce, and the user must compare both screens.
+  void _showCode(String server, String client) {
+    if (_closed) return;
+    _timeout(120);
+    _stage = _Stage.waiting;
+    final digest = _hash('airsub/1/code|$pin|$server|$client');
+    code = (int.parse(digest.substring(0, 12), radix: 16) % 1000000)
+        .toString()
+        .padLeft(6, '0');
+    owner.onChanged();
+  }
+
+  Future<void> confirm() async {
+    if (_stage != _Stage.waiting || _localOk || _closed) return;
+    _localOk = true;
+    code = null;
+    owner.onChanged();
+    if (owner.host) {
+      await _issueIfReady();
+    } else {
+      await send({'op': 'confirm'});
+    }
+  }
+
+  Future<void> reject() async {
+    if (online || _closed) return;
+    await send({'op': 'reject'});
+    close();
+  }
+
+  Future<void> _issueIfReady() async {
+    if (!_localOk || !_remoteOk || _closed || _stage != _Stage.waiting) return;
+    _stage = _Stage.saving;
+    final key = _random();
+    try {
+      await _remember(key);
+      if (_closed) return;
+      _stage = _Stage.issued;
+      await send({'op': 'paired', 'key': key});
+    } on FileSystemException {
+      close('配对信息保存失败，请确认本机有可用空间');
+    }
+  }
+
+  Future<void> _remember(String key) async {
+    if (_closed) return;
+    final peer = _Peer(peerName!, ip, pin, key);
+    await owner._store.savePeer(peer);
+    if (!_closed) owner._peer = peer;
+  }
+
+  Future<void> _connected() async {
+    if (_closed) return;
+    final peer = owner._peer;
+    if (peer == null) throw _credentialError;
+    if (peer.name != peerName || peer.ip != ip) await _remember(peer.key);
+    if (_closed) return;
+    _deadline?.cancel();
+    _stage = _Stage.live;
+    _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_activity.elapsed.inSeconds > 42) {
+        close('设备连接超时');
+      } else {
+        unawaited(send({'op': 'ping'}));
+      }
+    });
+    _activity.reset();
+    owner.onChanged();
+  }
+
+  void close([String? reason]) {
+    if (_closed) return;
+    _closed = true;
+    _deadline?.cancel();
+    _heartbeat?.cancel();
+    _out?.finish(reason ?? '连接已断开');
+    socket.destroy();
+    owner._detach(this, reason);
+  }
+}

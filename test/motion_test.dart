@@ -212,4 +212,51 @@ void main() {
       await c.shutdown();
     },
   );
+
+  testWidgets(
+    'Sent and received messages use the same default avatar on desktop and phone',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      for (final desktop in [true, false]) {
+        t.view.physicalSize = desktop
+            ? const Size(1460, 900)
+            : const Size(390, 844);
+        final c = TransferController(
+          desktop: desktop,
+          home: Directory.systemTemp,
+          inbox: Directory.systemTemp,
+          library: _Memory(),
+          loopback: true,
+        );
+        c.link = _PairedLink();
+        c.ready = true;
+        for (final mine in [true, false]) {
+          c.messages.add(
+            Entry(
+              id: mine.toString(),
+              mine: mine,
+              date: DateTime.now(),
+              text: mine ? '发出' : '收到',
+            ),
+          );
+        }
+        await t.pumpWidget(
+          AirSubApp(key: UniqueKey(), controller: c, autoStart: false),
+        );
+        await t.pumpAndSettle();
+        final portraits = find.descendant(
+          of: find.byKey(const PageStorageKey('conversation')),
+          matching: find.byType(Image),
+        );
+        expect(portraits, findsNWidgets(2));
+        for (final img in t.widgetList<Image>(portraits)) {
+          expect(img.image, const AssetImage('assets/avatar.png'));
+        }
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+        await c.shutdown();
+      }
+    },
+  );
 }

@@ -206,13 +206,55 @@ extension _Messages on _Home {
     );
   }
 
-  Widget _avatar(Entry m) {
-    final computer = c.desktop == m.mine;
-    return CircleAvatar(
-      radius: context.compact ? 17 : 20,
-      backgroundColor: gray(context.dark ? 176 : 234),
-      backgroundImage: AssetImage(
-        computer ? 'assets/avatar.png' : 'assets/cat.png',
+  Widget _avatar() {
+    final diameter = context.compact ? 34.0 : 40.0;
+    // Fit the lettering and hand within a circle. Keep the source PNG intact
+    // and compensate for the thin line work only at chat size.
+    final contrast = (4.8 / MediaQuery.devicePixelRatioOf(context)).clamp(
+      1.0,
+      4.5,
+    );
+    final bias = 255 * (1 - contrast);
+    return Container(
+      width: diameter,
+      height: diameter,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        border: Border.all(color: context.line, width: .6),
+      ),
+      alignment: Alignment.center,
+      child: ColorFiltered(
+        colorFilter: ColorFilter.matrix(<double>[
+          contrast,
+          0,
+          0,
+          0,
+          bias,
+          0,
+          contrast,
+          0,
+          0,
+          bias,
+          0,
+          0,
+          contrast,
+          0,
+          bias,
+          0,
+          0,
+          0,
+          1,
+          0,
+        ]),
+        child: Image.asset(
+          'assets/avatar.png',
+          width: diameter * .86,
+          height: diameter * .86,
+          filterQuality: FilterQuality.medium,
+          excludeFromSemantics: true,
+        ),
       ),
     );
   }
@@ -232,7 +274,7 @@ extension _Messages on _Home {
       textDirection: dir,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        GestureDetector(onTap: devices, child: _avatar(m)),
+        GestureDetector(onTap: devices, child: _avatar()),
         SizedBox(width: narrow ? 9 : 13),
         Flexible(
           child: Column(

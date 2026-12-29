@@ -9,13 +9,19 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Surface
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -25,6 +31,8 @@ class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val storage by lazy { AirSubStorage(applicationContext) }
     private var channel: MethodChannel? = null
+    private val tilt = TiltEvents()
+    private var tiltChannel: EventChannel? = null
     private var permissionResult: MethodChannel.Result? = null
     private var pickerResult: MethodChannel.Result? = null
     private var pendingSave: File? = null
@@ -44,6 +52,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        tiltChannel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "airsub/tilt")
+        tiltChannel?.setStreamHandler(tilt)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "airsub/platform")
         channel?.setMethodCallHandler { call, result ->
             try {
@@ -52,6 +62,83 @@ class MainActivity : FlutterActivity() {
                 result.error("android", error.message ?: "操作失败", null)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        tilt.setResumed(true)
+    }
+
+    override fun onPause() {
+        tilt.setResumed(false)
+        super.onPause()
+    }
+
+    /** Screen-relative gravity, with +x right and +y down. No samples are persisted. */
+    private inner class TiltEvents : EventChannel.StreamHandler, SensorEventListener {
+        private val manager by lazy { getSystemService(Context.SENSOR_SERVICE) as? SensorManager }
+        private var sink: EventChannel.EventSink? = null
+        private var resumed = false
+        private var sensor: Sensor? = null
+        private var lastTime = 0L
+        private var x = 0.0
+        private var y = 0.0
+
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+            sink = events
+            updateSampling()
+        }
+
+        override fun onCancel(arguments: Any?) {
+            sink = null
+            updateSampling()
+        }
+
+        fun setResumed(value: Boolean) {
+            resumed = value
+            updateSampling()
+        }
+
+        private fun updateSampling() {
+            if (!resumed || sink == null) {
+                if (sensor != null) manager?.unregisterListener(this)
+                sensor = null
+                lastTime = 0L
+                x = 0.0
+                y = 0.0
+                return
+            }
+            if (sensor != null) return
+            for (type in intArrayOf(Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER)) {
+                val candidate = manager?.getDefaultSensor(type) ?: continue
+                if (runCatching { manager?.registerListener(this, candidate, 40_000) }.getOrNull() == true) {
+                    sensor = candidate
+                    return
+                }
+            }
+            sink?.success(listOf(0.0, 0.0))
+        }
+
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor != sensor || !resumed || sink == null) return
+            if (lastTime != 0L && event.timestamp - lastTime < 33_000_000L) return
+            val gx = event.values[0].toDouble() / SensorManager.GRAVITY_EARTH
+            val gy = event.values[1].toDouble() / SensorManager.GRAVITY_EARTH
+            if (!gx.isFinite() || !gy.isFinite()) return
+            val weight = if (lastTime == 0L || event.sensor.type == Sensor.TYPE_GRAVITY) 1.0 else 0.18
+            x += (gx - x) * weight
+            y += (gy - y) * weight
+            lastTime = event.timestamp
+            val (dx, dy) = when (window.decorView.display?.rotation) {
+                Surface.ROTATION_90 -> y to x
+                Surface.ROTATION_180 -> x to -y
+                Surface.ROTATION_270 -> -y to -x
+                else -> -x to y
+            }
+            sink?.success(listOf(dx.coerceIn(-1.0, 1.0), dy.coerceIn(-1.0, 1.0)))
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
@@ -284,6 +371,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        tilt.onCancel(null)
+        tiltChannel?.setStreamHandler(null)
+        tiltChannel = null
         setMulticast(false)
         channel?.setMethodCallHandler(null)
         channel = null

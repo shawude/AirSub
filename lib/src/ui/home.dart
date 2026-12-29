@@ -285,6 +285,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final phone = !c.desktop && narrow;
       final body = Scaffold(
         key: scaffold,
+        extendBody: phone && c.floating && (page != 0 || searching),
         drawer: !rail
             ? Drawer(
                 backgroundColor: context.panel,
@@ -349,25 +350,33 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         ),
         bottomNavigationBar:
             phone && MediaQuery.viewInsetsOf(context).bottom == 0
-            ? NavigationBar(
-                height: 66,
-                backgroundColor: context.panel,
-                indicatorColor: context.ink,
-                elevation: 0,
-                selectedIndex: page,
-                onDestinationSelected: navigate,
-                destinations: [
-                  for (int i = 0; i < _tabs.length; i++)
-                    NavigationDestination(
-                      icon: Icon(_tabs[i].$2, color: context.muted),
-                      selectedIcon: Icon(
-                        _tabs[i].$2,
-                        color: context.contrasting,
-                      ),
-                      label: ['互传', '文件', '剪贴板', '收藏'][i],
-                    ),
-                ],
-              )
+            ? c.floating
+                  ? GlassBar(
+                      index: page,
+                      select: navigate,
+                      blur: c.blur,
+                      liquid: c.liquid,
+                      tilt: c.tilt,
+                    )
+                  : NavigationBar(
+                      height: 66,
+                      backgroundColor: context.panel,
+                      indicatorColor: context.ink,
+                      elevation: 0,
+                      selectedIndex: page,
+                      onDestinationSelected: navigate,
+                      destinations: [
+                        for (int i = 0; i < _tabs.length; i++)
+                          NavigationDestination(
+                            icon: Icon(_tabs[i].$2, color: context.muted),
+                            selectedIcon: Icon(
+                              _tabs[i].$2,
+                              color: context.contrasting,
+                            ),
+                            label: ['互传', '文件', '剪贴板', '收藏'][i],
+                          ),
+                      ],
+                    )
             : null,
       );
       return CallbackShortcuts(

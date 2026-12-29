@@ -392,7 +392,11 @@ extension _Devices on _Home {
     var localName = c.name,
         art = c.art,
         ctrl = c.ctrlEnter,
-        notify = c.notifications;
+        notify = c.notifications,
+        useFloating = c.floating,
+        useBlur = c.blur,
+        useGlass = c.liquid,
+        useTilt = c.tilt;
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -447,6 +451,40 @@ extension _Devices on _Home {
                       value: art,
                       onChanged: (v) => setLocal(() => art = v),
                     ),
+                    if (!c.desktop) ...[
+                      const Divider(),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('悬浮底栏'),
+                        value: useFloating,
+                        onChanged: (v) => setLocal(() => useFloating = v),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('背景模糊'),
+                        value: useBlur,
+                        onChanged: useFloating
+                            ? (v) => setLocal(() => useBlur = v)
+                            : null,
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('液态玻璃'),
+                        value: useGlass,
+                        onChanged: useFloating && useBlur
+                            ? (v) => setLocal(() => useGlass = v)
+                            : null,
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('动态高光'),
+                        subtitle: const Text('随手机倾斜调整玻璃反光'),
+                        value: useTilt,
+                        onChanged: useFloating && useBlur && useGlass
+                            ? (v) => setLocal(() => useTilt = v)
+                            : null,
+                      ),
+                    ],
                     if (c.desktop)
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
@@ -497,6 +535,10 @@ extension _Devices on _Home {
         picture: art,
         useCtrl: ctrl,
         notify: notify,
+        useFloating: useFloating,
+        useBlur: useBlur,
+        useGlass: useGlass,
+        useTilt: useTilt,
       );
     }
   }

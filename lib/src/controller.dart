@@ -33,6 +33,7 @@ class TransferController extends ChangeNotifier {
       notifications = true,
       art = true,
       ctrlEnter = false;
+  bool floating = true, blur = true, liquid = true, tilt = true;
   bool _draining = false, _wasOnline = false, _closed = false;
   int lastProgress = 0;
   String name = '', draft = '', issue = '';
@@ -65,6 +66,10 @@ class TransferController extends ChangeNotifier {
       profile['theme'] as String? ?? 'system',
     );
     art = profile['art'] != false;
+    floating = profile['floating'] != false;
+    blur = profile['blur'] != false;
+    liquid = profile['liquid'] != false;
+    tilt = profile['tilt'] != false;
     notifications = profile['notifications'] != false;
     ctrlEnter = profile['ctrlEnter'] == true;
     draft = profile['draft'] as String? ?? '';
@@ -131,6 +136,10 @@ class TransferController extends ChangeNotifier {
     await library.writePrefs({
       'theme': appearance.name,
       'art': art,
+      'floating': floating,
+      'blur': blur,
+      'liquid': liquid,
+      'tilt': tilt,
       'ctrlEnter': ctrlEnter,
       'notifications': notifications,
       'name': name,
@@ -149,6 +158,10 @@ class TransferController extends ChangeNotifier {
     required bool picture,
     required bool useCtrl,
     required bool notify,
+    required bool useFloating,
+    required bool useBlur,
+    required bool useGlass,
+    required bool useTilt,
   }) async {
     if (deviceName.trim().isEmpty) return;
     if (notify && !notifications && Platform.isAndroid) {
@@ -158,6 +171,10 @@ class TransferController extends ChangeNotifier {
     name = deviceName.trim();
     art = picture;
     ctrlEnter = useCtrl;
+    floating = useFloating;
+    blur = useBlur;
+    liquid = useGlass;
+    tilt = useTilt;
     notifications = notify;
     link.rename(name);
     notifyListeners();

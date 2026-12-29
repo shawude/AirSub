@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
@@ -13,6 +14,7 @@ import '../controller.dart';
 import '../data/library.dart';
 import '../data/platform_bridge.dart';
 
+part 'glass_bar.dart';
 part 'home.dart';
 part 'device.dart';
 part 'messages.dart';

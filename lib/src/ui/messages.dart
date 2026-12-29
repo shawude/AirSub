@@ -696,9 +696,13 @@ extension _Messages on _Home {
                   ),
                 )
               : ListView.separated(
-                  padding: EdgeInsets.symmetric(
-                    vertical: 8,
-                    horizontal: context.compact ? 5 : 20,
+                  padding: EdgeInsets.fromLTRB(
+                    context.compact ? 5 : 20,
+                    8,
+                    context.compact ? 5 : 20,
+                    !c.desktop && context.compact && c.floating
+                        ? 86 + GlassBar.floor(context)
+                        : 8,
                   ),
                   itemCount: available.length,
                   separatorBuilder: (_, _) =>

@@ -80,47 +80,50 @@ extension _Messages on _Home {
     );
   }
 
-  Widget conversation() {
+  Widget conversation({double reserve = 0}) {
     if (c.messages.isEmpty) {
-      return Center(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(26),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!c.desktop &&
-                    c.art &&
-                    MediaQuery.viewInsetsOf(context).bottom == 0)
-                  SizedBox(height: 152, child: listener())
-                else
-                  _pairSymbol(),
-                const SizedBox(height: 19),
-                Text(
-                  c.link.online ? '已连接到${c.peer}' : '等待${c.peer}上线',
-                  style: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w600,
+      return Padding(
+        padding: EdgeInsets.only(bottom: reserve),
+        child: Center(
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(26),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!c.desktop &&
+                      c.art &&
+                      MediaQuery.viewInsetsOf(context).bottom == 0)
+                    SizedBox(height: 152, child: listener())
+                  else
+                    _pairSymbol(),
+                  const SizedBox(height: 19),
+                  Text(
+                    c.link.online ? '已连接到${c.peer}' : '等待${c.peer}上线',
+                    style: const TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    textAlign: TextAlign.center,
                   ),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  c.link.online
-                      ? (c.desktop
-                            ? '在下方输入文字，或把文件拖进窗口。'
-                            : '输入消息，或通过系统分享发送照片和文件。')
-                      : '可以先写下消息，连接恢复后会自动发送。',
-                  style: TextStyle(color: context.muted),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 18),
-                OutlinedButton.icon(
-                  onPressed: () => pick(false),
-                  icon: const Icon(Icons.folder_open),
-                  label: const Text('选择文件'),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    c.link.online
+                        ? (c.desktop
+                              ? '在下方输入文字，或把文件拖进窗口。'
+                              : '输入消息，或通过系统分享发送照片和文件。')
+                        : '可以先写下消息，连接恢复后会自动发送。',
+                    style: TextStyle(color: context.muted),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 18),
+                  OutlinedButton.icon(
+                    onPressed: () => pick(false),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('选择文件'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -131,9 +134,11 @@ extension _Messages on _Home {
         ListView.builder(
           controller: scroll,
           reverse: true,
-          padding: EdgeInsets.symmetric(
-            horizontal: context.compact ? 14 : 32,
-            vertical: 18,
+          padding: EdgeInsets.fromLTRB(
+            context.compact ? 14 : 32,
+            18,
+            context.compact ? 14 : 32,
+            18 + reserve,
           ),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           itemCount: c.messages.length,
@@ -165,7 +170,7 @@ extension _Messages on _Home {
           builder: (ctx, _) => !scroll.hasClients || scroll.offset < 300
               ? const SizedBox.shrink()
               : Positioned(
-                  bottom: 12,
+                  bottom: 12 + reserve,
                   right: 20,
                   child: IconButton.filled(
                     onPressed: toLatest,

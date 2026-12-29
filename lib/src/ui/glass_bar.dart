@@ -1,7 +1,7 @@
 part of 'app.dart';
 
-/// A floating four-way selector for the handset. No screen captures: the
-/// surface below the bar is filtered in place, including while scrolling.
+/// Android's floating navigation surface. The outer filter samples the page,
+/// the moving lens samples the already composited tab icons and type.
 class GlassBar extends StatefulWidget {
   const GlassBar({
     super.key,
@@ -24,29 +24,44 @@ class GlassBar extends StatefulWidget {
 }
 
 class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
-  static const _channel = EventChannel('airsub/tilt');
+  static const _motionChannel = EventChannel('airsub/tilt');
   static final _program = ui.FragmentProgram.fromAsset('shaders/glass.frag');
-  final _icons = const [
+  static const _icons = [
     Icons.chat_bubble_rounded,
     Icons.folder_rounded,
     Icons.content_paste_rounded,
     Icons.star_rounded,
   ];
-  final _titles = const ['互传', '文件', '剪贴板', '收藏'];
-  late final _slot = AnimationController.unbounded(
+  static const _labels = ['互传', '文件', '剪贴板', '收藏'];
+  late final _position = AnimationController.unbounded(
     vsync: this,
     value: widget.index.toDouble(),
   );
-  late final _press = AnimationController(
+  late final _width = AnimationController.unbounded(vsync: this);
+  late final _height = AnimationController.unbounded(vsync: this);
+  late final _offset = AnimationController.unbounded(vsync: this);
+  late final _glint = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 135),
-    reverseDuration: const Duration(milliseconds: 210),
+    duration: const Duration(milliseconds: 650),
+    value: 1,
   );
+  late final _changes = Listenable.merge([
+    _position,
+    _width,
+    _height,
+    _offset,
+    _glint,
+  ]);
   StreamSubscription<dynamic>? _motion;
-  ui.FragmentShader? _shader;
+  ui.FragmentShader? _background, _lens;
   Offset _tilt = Offset.zero;
-  double _bend = 0;
-  bool _drag = false, _still = false, _loading = false;
+  Timer? _release;
+  int? _pointer;
+  late int _destination = widget.index;
+  double _anchor = 0, _lastX = 0, _speed = 0, _touchY = 0;
+  Duration _lastTime = Duration.zero;
+  bool _still = false, _loading = false, _drag = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -57,7 +72,12 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(GlassBar old) {
     super.didUpdateWidget(old);
-    if (old.index != widget.index && !_drag) _settle(widget.index);
+    if (widget.index != old.index &&
+        widget.index != _destination &&
+        _pointer == null) {
+      _destination = widget.index;
+      _spring(_position, widget.index.toDouble(), 450, 26);
+    }
     if (old.tilt != widget.tilt ||
         old.liquid != widget.liquid ||
         old.blur != widget.blur) {
@@ -65,23 +85,22 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     }
   }
 
+  bool get _liquid => widget.blur && widget.liquid;
   void _setup() {
-    final active = widget.liquid && widget.blur;
-    if (active &&
+    if (_liquid &&
         ui.ImageFilter.isShaderFilterSupported &&
-        _shader == null &&
+        _background == null &&
         !_loading) {
       _loading = true;
-      _initShader();
+      _load();
     }
-    if (Platform.isAndroid && active && widget.tilt && !_still) {
-      _motion ??= _channel.receiveBroadcastStream().listen((value) {
-        if (!mounted || value is! List || value.length < 2) return;
-        final point = Offset(
-          (value[0] as num).toDouble(),
-          (value[1] as num).toDouble(),
-        );
-        if ((_tilt - point).distance > .018) setState(() => _tilt = point);
+    if (Platform.isAndroid && _liquid && widget.tilt && !_still) {
+      _motion ??= _motionChannel.receiveBroadcastStream().listen((v) {
+        if (!mounted || v is! List || v.length < 2) return;
+        final tilt = Offset((v[0] as num).toDouble(), (v[1] as num).toDouble());
+        if ((_tilt - tilt).distance > .014) {
+          setState(() => _tilt = Offset.lerp(_tilt, tilt, .42)!);
+        }
       }, onError: (_) {});
     } else {
       _motion?.cancel();
@@ -90,77 +109,222 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _initShader() async {
+  Future<void> _load() async {
     try {
       final program = await _program;
-      if (mounted) setState(() => _shader = program.fragmentShader());
+      if (mounted) {
+        setState(() {
+          _background = program.fragmentShader();
+          _lens = program.fragmentShader();
+        });
+      }
     } catch (_) {
-      /* The platform blur and bevel also work without Impeller. */
+      /* Glass highlights and drag still work on the blur-only backend. */
     }
   }
 
   @override
   void dispose() {
+    _release?.cancel();
     _motion?.cancel();
-    _slot.dispose();
-    _press.dispose();
-    _shader?.dispose();
+    for (final c in [_position, _width, _height, _offset, _glint]) {
+      c.dispose();
+    }
+    _background?.dispose();
+    _lens?.dispose();
     super.dispose();
   }
 
-  void _settle(int i, [double speed = 0]) {
+  void _spring(
+    AnimationController control,
+    double end,
+    double stiffness,
+    double damping, [
+    double? velocity,
+  ]) {
     if (_still) {
-      _slot.value = i.toDouble();
+      control.value = end;
       return;
     }
-    _slot.animateWith(
+    control.animateWith(
       SpringSimulation(
-        const SpringDescription(mass: 1, stiffness: 415, damping: 32),
-        _slot.value,
-        i.toDouble(),
-        speed.clamp(-6, 6),
-        tolerance: const Tolerance(distance: .001, velocity: .006),
+        SpringDescription(mass: 1, stiffness: stiffness, damping: damping),
+        control.value,
+        end,
+        velocity ?? control.velocity,
+        tolerance: const Tolerance(distance: .0008, velocity: .009),
+        snapToEnd: true,
       ),
     );
   }
 
-  void _choose(int i, [double speed = 0]) {
-    _drag = false;
-    _press.reverse();
-    _settle(i, speed);
-    if (widget.index != i) {
-      HapticFeedback.selectionClick();
-      widget.select(i);
+  void _lift() {
+    _release?.cancel();
+    if (_still) return;
+    _spring(_width, 1, 365, 21);
+    _spring(_height, 1, 310, 20);
+    _glint.forward(from: 0);
+  }
+
+  void _land() {
+    if (!mounted || _pointer != null) return;
+    _spring(_width, 0, 370, 17);
+    _spring(_height, 0, 315, 17.5);
+    _spring(_offset, 0, 310, 20);
+  }
+
+  void _select(int index, {double velocity = 0, bool commit = true}) {
+    _pointer = null;
+    _destination = index;
+    final dx = index - _position.value;
+    _spring(
+      _position,
+      index.toDouble(),
+      465,
+      dx.abs() > 1.3 ? 29 : 24,
+      velocity.clamp(-7.5, 7.5),
+    );
+    _release?.cancel();
+    if (_still) {
+      _land();
+    } else {
+      // Keep the press legible even for a quick tap down/up within one frame.
+      final held = (_glint.value * 650).round();
+      final delay = _drag ? 0 : math.max(0, 142 - held);
+      if (delay == 0) {
+        _land();
+      } else {
+        _release = Timer(Duration(milliseconds: delay), _land);
+      }
     }
+    if (commit && index != widget.index) {
+      HapticFeedback.selectionClick();
+      widget.select(index);
+    }
+    _drag = false;
   }
 
-  void _down() {
-    if (!_still) _press.forward();
+  int _indexAt(double x, double step) => ((x - 4) / step).floor().clamp(0, 3);
+  void _down(PointerDownEvent e, double step) {
+    if (_pointer != null) return;
+    _pointer = e.pointer;
+    _drag = false;
+    _lastTime = e.timeStamp;
+    _anchor = _lastX = e.localPosition.dx;
+    _speed = 0;
+    _touchY = (e.localPosition.dy - 32) / 32;
+    _lift();
+    final destination = _indexAt(_anchor, step);
+    _spring(_position, destination.toDouble(), 545, 30);
   }
 
-  void _pan(double x, double tab) {
-    final raw = (x - 4) / tab - .5;
-    final locked = raw.clamp(0.0, 3.0);
-    _bend = ((raw - locked) * tab * .18).clamp(-4.0, 4.0);
-    _slot.value = locked + _bend / tab;
+  void _move(PointerMoveEvent e, double step) {
+    if (e.pointer != _pointer) return;
+    final x = e.localPosition.dx;
+    if (!_drag && (x - _anchor).abs() < 3) return;
+    _drag = true;
+    final dt = (e.timeStamp - _lastTime).inMicroseconds / 1000000;
+    if (dt > 0) {
+      _speed = .6 * _speed + .4 * ((x - _lastX) / step / dt).clamp(-15, 15);
+    }
+    _lastTime = e.timeStamp;
+    _lastX = x;
+    _touchY = ((e.localPosition.dy - 32) / 32).clamp(-1, 1);
+    final raw = (x - 4) / step - .5;
+    final pos = raw.clamp(0.0, 3.0);
+    _offset.value = (math.atan((raw - pos) * 1.5) * 5).clamp(-6, 6);
+    _spring(_position, pos, 1380, 55, _position.velocity.clamp(-15, 15));
   }
 
-  ui.ImageFilter _filter(double pos, double press) {
+  void _up(PointerUpEvent e, double step) {
+    if (_pointer != e.pointer) return;
+    final speed = _drag && (e.timeStamp - _lastTime).inMilliseconds < 80
+        ? _speed
+        : 0.0;
+    _select(_indexAt(e.localPosition.dx, step), velocity: speed);
+  }
+
+  ui.ImageFilter _surfaceFilter(
+    ui.FragmentShader? shader,
+    double press,
+    bool thumb,
+  ) {
     final blur = ui.ImageFilter.blur(
       sigmaX: 4,
       sigmaY: 4,
       tileMode: TileMode.clamp,
     );
-    final shader = _shader;
-    if (shader == null || !widget.liquid) return blur;
+    if (shader == null || !_liquid) return blur;
     shader
       ..setFloat(2, _tilt.dx)
       ..setFloat(3, _tilt.dy)
-      ..setFloat(4, (pos + .5) / 4)
-      ..setFloat(5, press);
-    return ui.ImageFilter.compose(
-      outer: ui.ImageFilter.shader(shader, filterQuality: ui.FilterQuality.low),
-      inner: blur,
+      ..setFloat(4, press)
+      ..setFloat(5, thumb ? 1 : 0);
+    final bend = ui.ImageFilter.shader(
+      shader,
+      filterQuality: ui.FilterQuality.low,
+    );
+    return thumb ? bend : ui.ImageFilter.compose(outer: bend, inner: blur);
+  }
+
+  Widget _tabsRow(double pos, double touch) {
+    final chosen = pos.round().clamp(0, 3);
+    return Row(
+      children: [
+        for (int i = 0; i < 4; i++)
+          Expanded(
+            child: Semantics(
+              button: true,
+              selected: i == chosen,
+              label: _labels[i],
+              onTap: () {
+                _lift();
+                _select(i);
+              },
+              child: ExcludeSemantics(
+                child: Transform.scale(
+                  scale:
+                      1 +
+                      (1 - (pos - i).abs()).clamp(0.0, 1.0) *
+                          touch *
+                          (_lens == null ? 0.20 : .11),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        i == chosen ? _icons[i] : _tabs[i].$2,
+                        color: chosen == i
+                            ? context.ink
+                            : gray(context.dark ? 191 : 79),
+                        size: 23,
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        _labels[i],
+                        maxLines: 1,
+                        textScaler: TextScaler.linear(
+                          MediaQuery.textScalerOf(context)
+                              .scale(1)
+                              .clamp(1.0, 1.25),
+                        ),
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.28,
+                          fontWeight: i == chosen
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: chosen == i
+                              ? context.ink
+                              : gray(context.dark ? 191 : 79),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -168,11 +332,9 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     final dark = context.dark;
     final margin = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 28.0;
-    final liquid = widget.liquid && widget.blur;
-    final track = dark ? const Color(0xff272729) : const Color(0xfff3f3f5);
-    final light = Alignment(-.55 + _tilt.dx * .8, -.95 + _tilt.dy * .38);
+    const shape = BorderRadius.all(Radius.circular(60));
     return Padding(
-      padding: EdgeInsets.fromLTRB(margin, 10, margin, GlassBar.floor(context)),
+      padding: EdgeInsets.fromLTRB(margin, 11, margin, GlassBar.floor(context)),
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
@@ -182,243 +344,154 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
             child: LayoutBuilder(
               builder: (ctx, b) {
                 final tab = (b.maxWidth - 8) / 4;
-                int indexAt(double x) => ((x - 4) / tab).floor().clamp(0, 3);
-                return GestureDetector(
+                return Listener(
                   behavior: HitTestBehavior.opaque,
-                  excludeFromSemantics: true,
-                  onTapDown: (_) => _down(),
-                  onTapUp: (d) => _choose(indexAt(d.localPosition.dx)),
-                  onTapCancel: () {
-                    if (!_drag) _press.reverse();
+                  onPointerDown: (event) => _down(event, tab),
+                  onPointerMove: (event) => _move(event, tab),
+                  onPointerCancel: (event) {
+                    if (_pointer == event.pointer) {
+                      _select(widget.index, commit: false);
+                    }
                   },
-                  onHorizontalDragStart: (d) {
-                    _drag = true;
-                    _down();
-                    _pan(d.localPosition.dx, tab);
-                  },
-                  onHorizontalDragUpdate: (d) => _pan(d.localPosition.dx, tab),
-                  onHorizontalDragCancel: () => _choose(widget.index),
-                  onHorizontalDragEnd: (d) => _choose(
-                    _slot.value.round().clamp(0, 3),
-                    d.velocity.pixelsPerSecond.dx / tab,
-                  ),
+                  onPointerUp: (event) => _up(event, tab),
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([_slot, _press]),
+                    animation: _changes,
                     builder: (ctx, _) {
-                      final pos = _slot.value;
-                      final press = Curves.easeOut.transform(_press.value);
-                      final stretch = liquid ? press : 0.0;
-                      final chosen = pos.round().clamp(0, 3);
-                      final shine = dark ? 0.38 : .96;
-                      final pillColor = dark
-                          ? const Color(0xffe8e8ee)
-                          : const Color(0xff15151a);
-                      const capsule = BorderRadius.all(Radius.circular(48));
+                      final pos = _position.value.clamp(-.09, 3.09);
+                      final touch = _height.value.clamp(-.25, 1.0);
+                      final velocity = (_position.velocity / 10).clamp(
+                        -1.0,
+                        1.0,
+                      );
+                      final lift = _liquid ? math.max(0.0, touch) : 0.0;
+                      final scaleX =
+                          1 +
+                          _width.value * (_liquid ? 0.285 : .08) +
+                          .16 * velocity.abs();
+                      final scaleY =
+                          1 +
+                          _height.value * (_liquid ? 0.38 : .1) -
+                          .065 * velocity.abs();
+                      final point = Offset(
+                        _tilt.dx + .42 * (pos / 1.5 - 1) + velocity * .48,
+                        _tilt.dy + _touchY * lift,
+                      );
+                      final sweep = _still ? 1.0 : _glint.value;
+                      final track = dark
+                          ? const Color(0xff303033)
+                          : const Color(0xfff2f2f4);
+                      final pill = dark ? Colors.white : Colors.black;
+                      final thickness = tab * scaleX;
+                      final displacement = (_position.value - pos) * tab * .12;
+                      final center = 4 + tab * (pos + .5) + displacement;
                       return Transform.translate(
-                        offset: Offset(_bend * press, 0),
+                        offset: Offset(_offset.value, -lift * 1.5),
                         child: Transform.scale(
-                          scale: 1 + stretch * .019,
+                          scale: 1 + (_liquid ? touch : 0.0) * 14 / b.maxWidth,
                           child: Stack(
                             clipBehavior: Clip.none,
                             fit: StackFit.expand,
                             children: [
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  borderRadius: capsule,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: dark ? 0.31 : .115,
-                                      ),
-                                      blurRadius: 19,
-                                      offset: const Offset(0, 5),
-                                      spreadRadius: -2,
-                                    ),
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: dark ? 0.23 : .08,
-                                      ),
-                                      blurRadius: 3,
-                                      offset: const Offset(0, 1),
-                                    ),
-                                  ],
+                              CustomPaint(
+                                painter: _GlassPaint(
+                                  dark,
+                                  point,
+                                  lift,
+                                  sweep,
+                                  shadow: true,
                                 ),
                               ),
                               ClipRRect(
-                                borderRadius: capsule,
+                                borderRadius: shape,
                                 child: BackdropFilter(
                                   enabled: widget.blur,
-                                  filter: _filter(pos, stretch),
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      borderRadius: capsule,
-                                      color: track.withValues(
-                                        alpha: widget.blur
-                                            ? (dark ? 0.56 : .59)
-                                            : 1,
-                                      ),
-                                      border: Border.all(
-                                        width: 1,
-                                        color: Colors.white.withValues(
-                                          alpha: liquid ? shine * .55 : .08,
-                                        ),
-                                      ),
-                                      gradient: liquid
-                                          ? LinearGradient(
-                                              begin: light,
-                                              end: -light,
-                                              colors: [
-                                                Colors.white.withValues(
-                                                  alpha: dark ? 0.14 : .51,
-                                                ),
-                                                Colors.white.withValues(
-                                                  alpha: dark ? 0.02 : .08,
-                                                ),
-                                                Colors.black.withValues(
-                                                  alpha: dark ? 0.07 : .027,
-                                                ),
-                                                Colors.white.withValues(
-                                                  alpha: dark ? 0.07 : .25,
-                                                ),
-                                              ],
-                                              stops: const [0, .36, .78, 1],
-                                            )
-                                          : null,
+                                  filter: _surfaceFilter(
+                                    _background,
+                                    lift,
+                                    false,
+                                  ),
+                                  child: ColoredBox(
+                                    color: track.withValues(
+                                      alpha: widget.blur
+                                          ? (dark ? 0.49 : .54)
+                                          : 1,
                                     ),
                                   ),
                                 ),
                               ),
-                              if (liquid)
-                                IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _Rim(_tilt, dark, stretch),
+                              if (_liquid)
+                                CustomPaint(
+                                  painter: _GlassPaint(
+                                    dark,
+                                    point,
+                                    lift,
+                                    sweep,
                                   ),
                                 ),
                               Positioned(
-                                left: 4 + tab * pos,
-                                top: 4,
-                                width: tab,
-                                height: 56,
-                                child: Transform.scale(
-                                  scaleX: 1 + stretch * .11,
-                                  scaleY: 1 + stretch * .19,
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      borderRadius: capsule,
-                                      color: pillColor.withValues(
-                                        alpha:
-                                            (dark ? 0.139 : .088) *
-                                            (1 - .45 * stretch),
-                                      ),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(
-                                          alpha: liquid
-                                              ? (.12 + stretch * .53)
-                                              : 0,
-                                        ),
-                                        width: 1,
-                                      ),
-                                      gradient: stretch > .01
-                                          ? RadialGradient(
-                                              center: light,
-                                              radius: 1.8,
-                                              colors: [
-                                                Colors.white.withValues(
-                                                  alpha: .32 * stretch,
-                                                ),
-                                                Colors.transparent,
-                                              ],
-                                            )
-                                          : null,
-                                      boxShadow: stretch > .01
-                                          ? [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(
-                                                  alpha: .085 * stretch,
-                                                ),
-                                                blurRadius: 10,
-                                                offset: const Offset(0, 3),
-                                              ),
-                                            ]
-                                          : null,
+                                left: center - thickness / 2,
+                                top: 32 - scaleY * 28,
+                                width: thickness,
+                                height: scaleY * 56,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: pill.withValues(
+                                      alpha: (dark ? 0.145 : .10) * (1 - lift),
                                     ),
-                                    child: liquid
-                                        ? CustomPaint(
-                                            painter: _Rim(
-                                              -_tilt,
-                                              dark,
-                                              stretch,
-                                              inner: true,
-                                            ),
-                                          )
-                                        : null,
+                                    borderRadius: shape,
                                   ),
                                 ),
                               ),
                               Padding(
                                 padding: const EdgeInsets.all(4),
-                                child: Row(
-                                  children: [
-                                    for (int i = 0; i < 4; i++)
-                                      Expanded(
-                                        child: Semantics(
-                                          button: true,
-                                          selected: chosen == i,
-                                          label: _titles[i],
-                                          onTap: () => _choose(i),
-                                          child: ExcludeSemantics(
-                                            child: Transform.scale(
-                                              scale:
-                                                  1 +
-                                                  (chosen == i
-                                                      ? stretch * .12
-                                                      : 0),
-                                              child: Column(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                children: [
-                                                  Icon(
-                                                    i == chosen
-                                                        ? _icons[i]
-                                                        : _tabs[i].$2,
-                                                    color: chosen == i
-                                                        ? context.ink
-                                                        : gray(dark ? 194 : 80),
-                                                    size: 23,
-                                                  ),
-                                                  const SizedBox(height: 1),
-                                                  Text(
-                                                    _titles[i],
-                                                    maxLines: 1,
-                                                    textScaler: TextScaler.linear(
-                                                      MediaQuery.textScalerOf(
-                                                            context,
-                                                          )
-                                                          .scale(1)
-                                                          .clamp(1.0, 1.25),
-                                                    ),
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      height: 1.28,
-                                                      fontWeight: i == chosen
-                                                          ? FontWeight.w700
-                                                          : FontWeight.w500,
-                                                      color: chosen == i
-                                                          ? context.ink
-                                                          : gray(
-                                                              dark ? 194 : 80,
-                                                            ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
+                                child: _tabsRow(pos, touch),
+                              ),
+                              if (_liquid)
+                                Positioned(
+                                  left: center - thickness / 2,
+                                  top: 32 - scaleY * 28,
+                                  width: thickness,
+                                  height: scaleY * 56,
+                                  child: IgnorePointer(
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        CustomPaint(
+                                          painter: _GlassPaint(
+                                            dark,
+                                            point,
+                                            lift,
+                                            sweep,
+                                            thumb: true,
+                                            shadow: true,
                                           ),
                                         ),
-                                      ),
-                                  ],
+                                        if (_lens != null && lift > .002)
+                                          ClipRRect(
+                                            borderRadius: shape,
+                                            child: BackdropFilter(
+                                              filter: _surfaceFilter(
+                                                _lens,
+                                                lift,
+                                                true,
+                                              ),
+                                              child: const SizedBox.expand(),
+                                            ),
+                                          ),
+                                        CustomPaint(
+                                          painter: _GlassPaint(
+                                            dark,
+                                            point,
+                                            lift,
+                                            sweep,
+                                            thumb: true,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
@@ -435,44 +508,156 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   }
 }
 
-class _Rim extends CustomPainter {
-  const _Rim(this.tilt, this.dark, this.press, {this.inner = false});
+/// Two opposing light sources make glints slide along the rim. Only paint
+/// shadows outside the glass, otherwise they darken its sampled background.
+class _GlassPaint extends CustomPainter {
+  const _GlassPaint(
+    this.dark,
+    this.tilt,
+    this.lift,
+    this.sweep, {
+    this.thumb = false,
+    this.shadow = false,
+  });
+  final bool dark, thumb, shadow;
   final Offset tilt;
-  final bool dark, inner;
-  final double press;
+  final double lift, sweep;
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = (Offset.zero & size).deflate(.75);
-    final light = Colors.white.withValues(
-      alpha: (dark ? 0.55 : .98) * (inner ? 0.32 + .68 * press : 1),
+    final rect = Offset.zero & size;
+    final radius = size.height / 2;
+    final shape = RRect.fromRectAndRadius(
+      rect.deflate(.7),
+      Radius.circular(radius),
     );
-    final shade = Colors.black.withValues(alpha: dark ? 0.28 : .10);
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = inner ? 1 : 1.3
-      ..shader = SweepGradient(
-        colors: [
-          shade,
-          light,
-          Colors.transparent,
-          shade,
-          light,
-          Colors.transparent,
-          shade,
-        ],
-        stops: const [0, .099, .26, .5, .61, .76, 1],
-        transform: GradientRotation(-.13 + tilt.dx * .28 + tilt.dy * .09),
-      ).createShader(rect);
+    final alpha = thumb ? 0.28 + .72 * lift : 1.0;
+    Color light(double v) =>
+        Colors.white.withValues(alpha: (v * alpha).clamp(0, 1));
+    Color shade(double v) =>
+        Colors.black.withValues(alpha: (v * alpha).clamp(0, 1));
+    if (shadow) {
+      canvas.save();
+      canvas.clipPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(rect.inflate(30))
+          ..addRRect(shape),
+      );
+      canvas.drawRRect(
+        shape.shift(Offset(0, thumb ? 4 : 5)),
+        Paint()
+          ..color = shade(
+            thumb
+                ? 0.24 * lift
+                : dark
+                ? 0.36
+                : .14,
+          )
+          ..maskFilter = ui.MaskFilter.blur(BlurStyle.normal, thumb ? 6 : 9),
+      );
+      canvas.restore();
+      return;
+    }
+    canvas.save();
+    canvas.clipRRect(shape);
+    final v = (tilt.dx * .65 + tilt.dy * .25).clamp(-1.2, 1.2);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment(-.025 + v * .07, -1),
+          end: Alignment(.035 + v * .07, 1),
+          colors: [
+            light(dark ? 0.18 : .65),
+            light(dark ? 0.026 : .105),
+            Colors.transparent,
+            shade(.025),
+            light(dark ? 0.085 : .31),
+          ],
+          stops: const [0, .13, .43, .79, 1],
+        ).createShader(rect),
+    );
+    // Reflections of the light source on the left and right shoulders.
+    for (final direction in [-1.0, 1.0]) {
+      final p = Offset(direction < 0 ? radius : rect.width - radius, radius);
+      final angle = (direction < 0 ? 3.9 : .73) + v * (thumb ? 0.57 : .42);
+      final focus = p + Offset(math.cos(angle), math.sin(angle)) * radius;
+      canvas.drawCircle(
+        focus,
+        radius * 1.6,
+        Paint()
+          ..shader = ui.Gradient.radial(
+            focus,
+            radius * 1.6,
+            [
+              light(dark ? 0.31 : .79),
+              light(dark ? 0.06 : .17),
+              Colors.transparent,
+            ],
+            const [0, .35, 1],
+          ),
+      );
+    }
+    if (sweep < 1) {
+      final peak = math.sin(sweep * math.pi);
+      final x = (rect.width + radius * 3) * sweep - radius * 1.5;
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset(x - radius, 0),
+            Offset(x + radius, -radius * .8),
+            [
+              Colors.transparent,
+              light(peak * .04),
+              light(peak * (dark ? 0.19 : .49)),
+              light(peak * .08),
+              Colors.transparent,
+            ],
+            const [0, .22, .46, .60, 1],
+          ),
+      );
+    }
+    final outline = Paint()..style = PaintingStyle.stroke;
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, Radius.circular(rect.height / 2)),
-      paint,
+      shape.deflate(1),
+      outline
+        ..strokeWidth = 2
+        ..color = shade(thumb ? 0.12 : .07)
+        ..maskFilter = const ui.MaskFilter.blur(BlurStyle.normal, 1.9),
+    );
+    canvas.restore();
+    final spin = GradientRotation(v * (thumb ? 0.37 : .15));
+    final specular = SweepGradient(
+      transform: spin,
+      colors: [
+        shade(.09),
+        light(.91),
+        light(.18),
+        shade(.10),
+        light(.05),
+        light(.98),
+        light(.18),
+        shade(.14),
+        shade(.09),
+      ],
+      stops: const [0, .084, .19, .36, .46, .586, .69, .84, 1],
+    );
+    canvas.drawRRect(
+      shape,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = thumb ? 1.35 : 1.2
+        ..shader = specular.createShader(rect),
     );
   }
 
   @override
-  bool shouldRepaint(_Rim old) =>
-      old.dark != dark ||
+  bool shouldRepaint(_GlassPaint old) =>
       old.tilt != tilt ||
-      old.press != press ||
-      old.inner != inner;
+      old.dark != dark ||
+      old.lift != lift ||
+      old.sweep != sweep ||
+      old.thumb != thumb ||
+      old.shadow != shadow;
 }

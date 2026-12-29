@@ -27,6 +27,17 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       address = TextEditingController();
   final inputFocus = FocusNode(), searchFocus = FocusNode();
   final scroll = ScrollController();
+  final composeKey = GlobalKey();
+  double composeHeight = 109;
+  void measureEditor() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final height = composeKey.currentContext?.size?.height;
+      if (mounted && height != null && (height - composeHeight).abs() > .5) {
+        setState(() => composeHeight = height);
+      }
+    });
+  }
+
   int page = 0, filter = 0;
   bool searching = false,
       collapsed = false,
@@ -283,9 +294,15 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final narrow = context.compact;
       final rail = !narrow && !collapsed;
       final phone = !c.desktop && narrow;
+      final overGlass = phone && c.floating && c.link.paired;
+      final navigationSpace = MediaQuery.viewInsetsOf(context).bottom == 0
+          ? GlassBar.floor(context) + 75
+          : 0.0;
+      if (overGlass) measureEditor();
       final body = Scaffold(
         key: scaffold,
-        extendBody: phone && c.floating && (page != 0 || searching),
+        extendBody:
+            phone && c.floating && (page != 0 || searching || c.link.paired),
         drawer: !rail
             ? Drawer(
                 backgroundColor: context.panel,
@@ -335,11 +352,51 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                       ),
                     if (page == 0 && !searching) ...[
                       if (c.incoming.isNotEmpty) incomingBar(),
-                      Expanded(
-                        child: !c.link.paired ? connectPanel() : conversation(),
-                      ),
-                      if (sharedFiles.isNotEmpty) pendingFiles(),
-                      if (c.link.paired) composer(),
+                      if (overGlass)
+                        Expanded(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              conversation(
+                                reserve: navigationSpace + composeHeight,
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: navigationSpace,
+                                child:
+                                    NotificationListener<
+                                      SizeChangedLayoutNotification
+                                    >(
+                                      onNotification: (_) {
+                                        measureEditor();
+                                        return true;
+                                      },
+                                      child: SizeChangedLayoutNotifier(
+                                        key: composeKey,
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (sharedFiles.isNotEmpty)
+                                              pendingFiles(),
+                                            composer(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        Expanded(
+                          child: !c.link.paired
+                              ? connectPanel()
+                              : conversation(),
+                        ),
+                        if (sharedFiles.isNotEmpty) pendingFiles(),
+                        if (c.link.paired) composer(),
+                      ],
                     ] else
                       Expanded(child: collection()),
                   ],

@@ -1,0 +1,702 @@
+part of 'app.dart';
+
+const _tabs = [
+  ('设备互传', Icons.chat_bubble_outline_rounded),
+  ('全部文件', Icons.folder_outlined),
+  ('剪贴板', Icons.content_paste_rounded),
+  ('我的收藏', Icons.star_border_rounded),
+];
+
+class AirSubHome extends StatefulWidget {
+  const AirSubHome({
+    super.key,
+    required this.controller,
+    required this.autoStart,
+  });
+  final TransferController controller;
+  final bool autoStart;
+  @override
+  State<AirSubHome> createState() => _Home();
+}
+
+class _Home extends State<AirSubHome> with WidgetsBindingObserver {
+  TransferController get c => widget.controller;
+  final scaffold = GlobalKey<ScaffoldState>();
+  final editor = TextEditingController(),
+      query = TextEditingController(),
+      address = TextEditingController();
+  final inputFocus = FocusNode(), searchFocus = FocusNode();
+  final scroll = ScrollController();
+  int page = 0, filter = 0;
+  bool searching = false,
+      collapsed = false,
+      receivingShare = false,
+      choosing = false;
+  Timer? draftSave;
+  final sharedFiles = <String>[];
+  @override
+  void initState() {
+    super.initState();
+    editor.text = c.draft;
+    editor.addListener(() {
+      c.draft = editor.text;
+      draftSave?.cancel();
+      draftSave = Timer(const Duration(milliseconds: 400), c.savePrefs);
+    });
+    query.addListener(refresh);
+    c.onNotice = notice;
+    c.onNewEntry = () {
+      if (page == 0 &&
+          !searching &&
+          (!scroll.hasClients || scroll.offset < 130)) {
+        toLatest();
+      }
+    };
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.autoStart) {
+      PlatformBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'dropFiles') {
+          await receiveFiles(List<String>.from(call.arguments as List));
+        }
+        if (call.method == 'sharedReady') await shared();
+        if (call.method == 'shareFailed') notice('无法读取分享的文件，请重试');
+        return null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await c.start();
+        if (Platform.isAndroid) await shared();
+      });
+    }
+  }
+
+  Future<void> shared() async {
+    if (receivingShare || !Platform.isAndroid || !mounted) return;
+    receivingShare = true;
+    try {
+      final paths = await PlatformBridge.paths('takeShared');
+      final text = await PlatformBridge.channel.invokeMethod<String>(
+        'takeText',
+      );
+      if (!mounted) return;
+      if (text != null && text.trim().isNotEmpty) {
+        navigate(0);
+        editor.text = editor.text.isEmpty ? text : '${editor.text}\n$text';
+        editor.selection = TextSelection.collapsed(offset: editor.text.length);
+      }
+      if (paths.isNotEmpty) await receiveFiles(paths);
+    } on PlatformException {
+      notice('无法读取分享内容');
+    } finally {
+      receivingShare = false;
+    }
+  }
+
+  Future<void> receiveFiles(List<String> paths) async {
+    if (paths.isEmpty || !mounted) return;
+    navigate(0);
+    if (!c.link.paired) {
+      sharedFiles.addAll(paths);
+      refresh();
+      notice('已暂存 ${sharedFiles.length} 个文件，配对后可确认发送');
+      return;
+    }
+    final ok = await confirm(
+      '发送到${c.peer}？',
+      '${paths.take(4).map(p.basename).join('\n')}${paths.length > 4 ? '\n共 ${paths.length} 个文件' : ''}${c.link.online ? '' : '\n设备离线，重连后发送。'}',
+      '发送',
+    );
+    if (ok && mounted) {
+      for (final path in paths) {
+        try {
+          await c.enqueueFile(path);
+        } catch (_) {
+          notice('无法添加 ${p.basename(path)}');
+        }
+      }
+      toLatest();
+    }
+  }
+
+  Future<void> pick(bool images) async {
+    if (choosing) return;
+    choosing = true;
+    try {
+      final result = await PlatformBridge.paths('pickFiles', {
+        'images': images,
+      });
+      await receiveFiles(result);
+    } on PlatformException catch (e) {
+      notice(e.message ?? '无法选择文件');
+    } finally {
+      choosing = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    c.foreground = state == AppLifecycleState.resumed;
+    if (!widget.autoStart) return;
+    if (c.foreground) {
+      if (Platform.isAndroid) unawaited(shared());
+      c.link.discover();
+    } else {
+      unawaited(c.savePrefs());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (widget.autoStart) PlatformBridge.channel.setMethodCallHandler(null);
+    c.onNotice = null;
+    c.onNewEntry = null;
+    draftSave?.cancel();
+    editor.dispose();
+    query.dispose();
+    address.dispose();
+    inputFocus.dispose();
+    searchFocus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void notice(String label) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        width: context.compact ? null : 360,
+        duration: const Duration(seconds: 2),
+        content: Text(label),
+      ),
+    );
+  }
+
+  Future<bool> confirm(String title, String body, String action) async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            content: SingleChildScrollView(child: Text(body)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(action),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  void toLatest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        scroll.jumpTo(0);
+      } else {
+        scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  void navigate(int index) {
+    if (!mounted) return;
+    setState(() {
+      page = index;
+      searching = false;
+      filter = 0;
+    });
+    query.clear();
+    searchFocus.unfocus();
+    if (index != 0) inputFocus.unfocus();
+    scaffold.currentState?.closeDrawer();
+  }
+
+  void toggleSearch() {
+    searching = !searching;
+    query.clear();
+    filter = 0;
+    refresh();
+    if (searching) {
+      searchFocus.requestFocus();
+    } else {
+      searchFocus.unfocus();
+    }
+  }
+
+  Future<void> submit() async {
+    if (!c.link.paired) {
+      devices();
+      return;
+    }
+    if (editor.text.trim().isEmpty) {
+      inputFocus.requestFocus();
+      return;
+    }
+    final content = editor.text;
+    editor.clear();
+    try {
+      await c.enqueueText(content);
+      toLatest();
+      if (c.desktop) inputFocus.requestFocus();
+    } catch (e) {
+      editor.text = content + editor.text;
+      notice(e is FormatException ? e.message : '消息未发送，请检查连接与存储');
+    }
+  }
+
+  void closePanel() {
+    if (scaffold.currentState?.isDrawerOpen ?? false) {
+      scaffold.currentState!.closeDrawer();
+    } else if (searching) {
+      toggleSearch();
+    } else if (page != 0) {
+      navigate(0);
+    } else {
+      inputFocus.unfocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: c,
+    builder: (context, _) {
+      final narrow = context.compact;
+      final rail = !narrow && !collapsed;
+      final phone = !c.desktop && narrow;
+      final body = Scaffold(
+        key: scaffold,
+        drawer: !rail
+            ? Drawer(
+                backgroundColor: context.panel,
+                width: 265,
+                shape: const RoundedRectangleBorder(),
+                child: SafeArea(child: side(true)),
+              )
+            : null,
+        body: SafeArea(
+          bottom: !phone,
+          child: Row(
+            children: [
+              if (rail)
+                SizedBox(
+                  width: (MediaQuery.sizeOf(context).width * .22).clamp(
+                    242.0,
+                    292.0,
+                  ),
+                  child: side(false),
+                ),
+              Expanded(
+                child: Column(
+                  children: [
+                    top(!rail, phone),
+                    if (c.link.code != null && (page != 0 || searching))
+                      TextButton.icon(
+                        onPressed: () => navigate(0),
+                        icon: const Icon(Icons.link),
+                        label: const Text('收到配对请求，核对配对码'),
+                      ),
+                    if (searching)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+                        child: TextField(
+                          controller: query,
+                          focusNode: searchFocus,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
+                            hintText: '搜索消息或文件名',
+                            prefixIcon: const Icon(Icons.search),
+                            suffixIcon: IconButton(
+                              onPressed: toggleSearch,
+                              icon: const Icon(Icons.close),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (page == 0 && !searching) ...[
+                      if (c.incoming.isNotEmpty) incomingBar(),
+                      Expanded(
+                        child: !c.link.paired ? connectPanel() : conversation(),
+                      ),
+                      if (sharedFiles.isNotEmpty) pendingFiles(),
+                      if (c.link.paired) composer(),
+                    ] else
+                      Expanded(child: collection()),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        bottomNavigationBar:
+            phone && MediaQuery.viewInsetsOf(context).bottom == 0
+            ? NavigationBar(
+                height: 66,
+                backgroundColor: context.panel,
+                indicatorColor: context.ink,
+                elevation: 0,
+                selectedIndex: page,
+                onDestinationSelected: navigate,
+                destinations: [
+                  for (int i = 0; i < _tabs.length; i++)
+                    NavigationDestination(
+                      icon: Icon(_tabs[i].$2, color: context.muted),
+                      selectedIcon: Icon(
+                        _tabs[i].$2,
+                        color: context.contrasting,
+                      ),
+                      label: ['互传', '文件', '剪贴板', '收藏'][i],
+                    ),
+                ],
+              )
+            : null,
+      );
+      return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+              toggleSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              toggleSearch,
+          const SingleActivator(LogicalKeyboardKey.escape): closePanel,
+          const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
+            if (narrow) {
+              if (scaffold.currentState!.isDrawerOpen) {
+                scaffold.currentState!.closeDrawer();
+              } else {
+                scaffold.currentState!.openDrawer();
+              }
+            } else {
+              setState(() => collapsed = !collapsed);
+            }
+          },
+        },
+        child: PopScope(
+          canPop: page == 0 && !searching,
+          onPopInvokedWithResult: (ok, _) {
+            if (!ok) closePanel();
+          },
+          child: body,
+        ),
+      );
+    },
+  );
+  Widget side(bool drawer) {
+    final height =
+        MediaQuery.sizeOf(context).height -
+        MediaQuery.viewInsetsOf(context).bottom;
+    final dense = height < 640;
+    final list = Column(
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(22, dense ? 9 : 21, 10, dense ? 7 : 22),
+          child: Row(
+            children: [
+              const Text(
+                '同频',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                ),
+              ),
+              const Spacer(),
+              ThemeToggle(c.appearance),
+              IconButton(
+                tooltip: '收起侧栏',
+                onPressed: () => drawer
+                    ? scaffold.currentState?.closeDrawer()
+                    : setState(() => collapsed = true),
+                icon: Icon(
+                  drawer ? Icons.close : Icons.view_sidebar_outlined,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (c.desktop || !context.compact)
+          for (int i = 0; i < _tabs.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 15),
+              child: Material(
+                color: page == i ? context.ink : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => navigate(i),
+                  child: Container(
+                    height: dense ? 38 : 47,
+                    padding: const EdgeInsets.symmetric(horizontal: 17),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _tabs[i].$2,
+                          size: 21,
+                          color: page == i ? context.contrasting : context.ink,
+                        ),
+                        const SizedBox(width: 15),
+                        Text(
+                          _tabs[i].$1,
+                          style: TextStyle(
+                            color: page == i
+                                ? context.contrasting
+                                : context.ink,
+                            fontSize: 15,
+                            fontWeight: page == i
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        if (!c.desktop && context.compact) ...[
+          ListTile(
+            leading: const Icon(Icons.devices_outlined),
+            title: const Text('设备连接'),
+            onTap: () {
+              scaffold.currentState?.closeDrawer();
+              devices();
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.settings_outlined),
+            title: const Text('设置'),
+            onTap: () {
+              scaffold.currentState?.closeDrawer();
+              settings();
+            },
+          ),
+        ],
+        Expanded(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: c.art ? listener() : null,
+          ),
+        ),
+        Divider(height: 1, color: context.line),
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: dense ? 1 : 10,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.only(left: 8),
+                  leading: Icon(
+                    c.desktop
+                        ? Icons.laptop_windows_rounded
+                        : Icons.phone_android_outlined,
+                  ),
+                  title: Text(
+                    c.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    c.localIp,
+                    style: TextStyle(fontSize: 12, color: context.muted),
+                  ),
+                  onTap: devices,
+                ),
+              ),
+              IconButton(
+                onPressed: settings,
+                tooltip: '设置',
+                icon: const Icon(Icons.settings_outlined),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    return Material(
+      color: context.panel,
+      shape: Border(right: BorderSide(color: context.line)),
+      child: LayoutBuilder(
+        builder: (ctx, b) => b.maxHeight < 345
+            ? SingleChildScrollView(child: SizedBox(height: 358, child: list))
+            : list,
+      ),
+    );
+  }
+
+  Widget listener() => GestureDetector(
+    onTap: devices,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: context.dark
+            ? const RadialGradient(
+                radius: .68,
+                colors: [Color(0xff555555), Color(0x001e1e1e)],
+              )
+            : null,
+      ),
+      child: Image.asset(
+        'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        gaplessPlayback: true,
+      ),
+    ),
+  );
+  Widget top(bool menu, bool phone) {
+    final compact = context.compact;
+    final chat = page == 0;
+    return Container(
+      height: compact ? 68 : 84,
+      padding: EdgeInsets.only(left: menu ? 6 : 30, right: compact ? 4 : 21),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: context.line)),
+      ),
+      child: Row(
+        children: [
+          if (menu)
+            IconButton(
+              tooltip: '展开侧栏',
+              onPressed: () => compact
+                  ? scaffold.currentState?.openDrawer()
+                  : setState(() => collapsed = false),
+              icon: const Icon(Icons.menu_rounded),
+            ),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: chat ? devices : null,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          chat ? c.peer : _tabs[page].$1,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: compact ? 18 : 20,
+                          ),
+                        ),
+                      ),
+                      if (chat)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 4),
+                          child: Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (chat) ...[
+                        Icon(
+                          c.link.online
+                              ? Icons.wifi_rounded
+                              : Icons.wifi_find_rounded,
+                          size: 15,
+                          color: context.muted,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          chat
+                              ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
+                              : ['', '本机收发的文件', '互传过的文字与链接', '已收藏的消息和文件'][page],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: context.muted, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (c.desktop && page == 1 && !compact)
+            IconButton(
+              tooltip: '打开接收目录',
+              onPressed: () => folder(),
+              icon: const Icon(Icons.folder_open_outlined),
+            ),
+          IconButton(
+            tooltip: '搜索 (Ctrl+K)',
+            onPressed: toggleSearch,
+            icon: const Icon(Icons.search_rounded),
+          ),
+          PopupMenuButton<String>(
+            tooltip: '更多',
+            icon: Icon(phone ? Icons.more_vert : Icons.more_horiz),
+            onSelected: (value) {
+              switch (value) {
+                case 'device':
+                  devices();
+                case 'settings':
+                  settings();
+                case 'folder':
+                  folder();
+                case 'tray':
+                  unawaited(PlatformBridge.call('minimizeToTray'));
+                case 'quit':
+                  unawaited(PlatformBridge.call('quit'));
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'device', child: Text('设备连接')),
+              if (c.desktop)
+                const PopupMenuItem(value: 'folder', child: Text('打开接收目录')),
+              const PopupMenuItem(value: 'settings', child: Text('设置')),
+              if (c.desktop) ...[
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'tray', child: Text('最小化到托盘')),
+                const PopupMenuItem(value: 'quit', child: Text('退出同频')),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> folder() async {
+    try {
+      await PlatformBridge.call('openFolder', {'path': c.inbox.path});
+    } on PlatformException {
+      notice('无法打开接收目录');
+    }
+  }
+}

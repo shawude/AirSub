@@ -1,0 +1,136 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+import 'package:sembast/sembast_io.dart';
+
+enum Delivery { queued, sending, sent, failed, cancelled }
+
+enum Appearance { system, light, dark }
+
+String newId() {
+  final r = Random.secure();
+  return List.generate(
+    16,
+    (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+}
+
+String formatSize(int n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  double value = n.toDouble();
+  int i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  return '${value.toStringAsFixed(i < 2 ? 0 : 1)} ${units[i]}';
+}
+
+class Entry {
+  Entry({
+    required this.id,
+    required this.mine,
+    required this.date,
+    this.text,
+    this.path,
+    this.fileName,
+    this.size = 0,
+    this.star = false,
+    this.delivery = Delivery.sent,
+    this.note,
+  });
+  final String id;
+  final bool mine;
+  final DateTime date;
+  final String? text, path, fileName;
+  final int size;
+  bool star;
+  Delivery delivery;
+  String? note;
+  int transferred = 0;
+  bool get picture => const {
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.bmp',
+    '.webp',
+  }.contains(p.extension(fileName ?? '').toLowerCase());
+  bool get active =>
+      delivery == Delivery.sending || delivery == Delivery.queued;
+  String get preview => text ?? fileName ?? '文件';
+  String get status => switch (delivery) {
+    Delivery.queued => '等待连接',
+    Delivery.sending =>
+      size > 0
+          ? '已传 ${(transferred * 100 / size).clamp(0, 100).round()}%'
+          : '发送中',
+    Delivery.sent => mine ? '已发送' : '已接收',
+    Delivery.failed => note ?? '传输失败',
+    Delivery.cancelled => '已取消',
+  };
+  Map<String, Object?> toMap() => {
+    'mine': mine,
+    'date': date.millisecondsSinceEpoch,
+    'text': text,
+    'path': path,
+    'fileName': fileName,
+    'size': size,
+    'star': star,
+    'delivery': delivery.name,
+    'note': note,
+  };
+  factory Entry.from(String id, Map<String, Object?> v) {
+    final d = Delivery.values.byName(v['delivery'] as String);
+    return Entry(
+      id: id,
+      mine: v['mine'] as bool,
+      date: DateTime.fromMillisecondsSinceEpoch(v['date'] as int),
+      text: v['text'] as String?,
+      path: v['path'] as String?,
+      fileName: v['fileName'] as String?,
+      size: v['size'] as int,
+      star: v['star'] as bool,
+      delivery: d == Delivery.sending ? Delivery.queued : d,
+      note: v['note'] as String?,
+    );
+  }
+}
+
+/// App-private records contain metadata only. File payloads are never copied into the database.
+class Library {
+  Library._(this.db);
+  final Database db;
+  final _entries = stringMapStoreFactory.store('messages');
+  final _prefs = stringMapStoreFactory.store('settings').record('profile');
+  static Future<Library> open(Directory dir) async {
+    await dir.create(recursive: true);
+    return Library._(
+      await databaseFactoryIo.openDatabase(p.join(dir.path, 'history.db')),
+    );
+  }
+
+  Future<List<Entry>> read() async {
+    final rows = await _entries.find(
+      db,
+      finder: Finder(sortOrders: [SortOrder('date')]),
+    );
+    return rows.map((r) => Entry.from(r.key, r.value)).toList();
+  }
+
+  Future<Map<String, Object?>> prefs() async => await _prefs.get(db) ?? {};
+  Future<void> writePrefs(Map<String, Object?> settings) async {
+    await _prefs.put(db, settings);
+  }
+
+  Future<void> save(Entry e) async {
+    await _entries.record(e.id).put(db, e.toMap());
+  }
+
+  Future<void> remove(Entry e) async {
+    await _entries.record(e.id).delete(db);
+  }
+
+  Future<void> close() => db.close();
+}

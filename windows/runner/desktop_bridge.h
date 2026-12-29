@@ -1,0 +1,46 @@
+#ifndef RUNNER_DESKTOP_BRIDGE_H_
+#define RUNNER_DESKTOP_BRIDGE_H_
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+
+// Owned by FlutterWindow. All Dart replies are sent on the platform thread.
+class DesktopBridge {
+ public:
+  DesktopBridge(HWND window, flutter::BinaryMessenger* messenger);
+  ~DesktopBridge();
+  std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+
+ private:
+  using Value = flutter::EncodableValue;
+  using Reply = std::unique_ptr<flutter::MethodResult<Value>>;
+
+  void Dispatch(const flutter::MethodCall<Value>& call, Reply reply);
+  bool AddTrayIcon();
+  bool Notify(const std::wstring& title, const std::wstring& body);
+  bool HideToTray();
+  void ShowWindowAgain();
+  void ShowTrayMenu();
+  void Quit();
+  void DropFiles(HDROP payload);
+  void SaveAs(const std::wstring& source, const std::wstring& name, Reply reply);
+
+  HWND window_;
+  flutter::MethodChannel<Value> channel_;
+  UINT taskbar_created_;
+  bool tray_visible_ = false;
+  bool explained_close_ = false;
+  bool quitting_ = false;
+  std::thread copy_worker_;
+  Reply copy_reply_;
+};
+
+#endif  // RUNNER_DESKTOP_BRIDGE_H_

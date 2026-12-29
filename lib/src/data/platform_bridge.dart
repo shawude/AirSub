@@ -2,10 +2,39 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../network/lan_link.dart' show LanInterface;
+
 /// System integrations are kept behind one channel on each client.
 class PlatformBridge {
   static const channel = MethodChannel('airsub/platform');
   static bool get desktop => Platform.isWindows || Platform.isLinux;
+  static Future<List<LanInterface>?> lanInterfaces() async {
+    try {
+      final rows = await channel.invokeListMethod<Object?>('lanInterfaces');
+      if (rows == null) return null;
+      final adapters = <LanInterface>[];
+      for (final row in rows) {
+        if (row case {
+          'ip': String ip,
+          'prefix': int prefix,
+          'preferred': bool preferred,
+        }) {
+          adapters.add(LanInterface(ip, prefix, preferred: preferred));
+        }
+      }
+      // A Windows host may have only disconnected or VM adapters. An empty
+      // native result must not reintroduce those addresses via the fallback.
+      return adapters.isEmpty && Platform.isAndroid ? null : adapters;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<String?> scanPairingCode() =>
+      channel.invokeMethod<String>('scanPairingCode');
+
   static Future<String> deviceName({
     required bool desktop,
     required bool localOnly,

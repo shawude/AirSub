@@ -1,0 +1,571 @@
+part of 'app.dart';
+
+extension _Pairing on _Home {
+  Future<void> _scan() async {
+    if (_scanning || c.link.paired || c.link.connecting) return;
+    _scanning = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final result = await PlatformBridge.scanPairingCode();
+      if (!mounted || result == null || !c.link.running) return;
+      await c.link.connectQr(result);
+      if (!mounted ||
+          c.link.connecting ||
+          c.link.paired ||
+          c.link.error == null) {
+        return;
+      }
+      final again = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('扫码配对未完成', style: TextStyle(fontSize: 19)),
+          content: Text(c.link.error ?? '请扫描电脑端最新的二维码'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('返回'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('重新扫码'),
+            ),
+          ],
+        ),
+      );
+      if (again == true && mounted) {
+        _scanning = false;
+        await _scan();
+      }
+    } on PlatformException catch (e) {
+      notice(e.message ?? '无法使用相机，可从附近的电脑中选择');
+    } on MissingPluginException {
+      notice('此设备无法扫码，请选择附近的电脑');
+    } finally {
+      _scanning = false;
+    }
+  }
+
+  Future<void> _manualAddress() async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('输入电脑地址', style: TextStyle(fontSize: 19)),
+        content: SizedBox(
+          width: 310,
+          child: TextField(
+            autofocus: true,
+            controller: address,
+            decoration: const InputDecoration(hintText: '电脑的 IPv4 地址'),
+            textInputAction: TextInputAction.go,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, address.text),
+            child: const Text('连接'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && result != null) await c.link.connect(result.trim());
+  }
+
+  Widget _pairHeading(String text) => Text(
+    text,
+    textAlign: TextAlign.center,
+    style: TextStyle(
+      fontWeight: FontWeight.w600,
+      fontSize: context.compact ? 22 : 26,
+    ),
+  );
+
+  Widget _pairHint(String text) => Text(
+    text,
+    textAlign: TextAlign.center,
+    style: TextStyle(fontSize: 14, height: 1.65, color: context.muted),
+  );
+
+  Widget _approval() {
+    final scanned = c.link.qrRequest;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _pairSymbol(),
+        const SizedBox(height: 24),
+        _pairHeading(scanned ? '允许手机配对？' : '核对配对码'),
+        const SizedBox(height: 9),
+        Text(
+          c.peer,
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17),
+        ),
+        if (scanned) ...[
+          const SizedBox(height: 10),
+          _pairHint('这台手机刚刚扫描了二维码。请确认是你的设备。'),
+        ] else ...[
+          const SizedBox(height: 15),
+          FittedBox(
+            child: SelectableText(
+              c.link.code ?? '',
+              style: const TextStyle(
+                fontSize: 36,
+                letterSpacing: 7,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [ui.FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(height: 9),
+          _pairHint('请确认两台设备上的数字一致'),
+        ],
+        const SizedBox(height: 22),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(onPressed: c.link.reject, child: const Text('拒绝')),
+            FilledButton(
+              onPressed: c.link.confirm,
+              child: Text(scanned ? '允许配对' : '相同，确认配对'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget connectPanel() {
+    final link = c.link;
+    final waiting = link.connecting && !link.pendingApproval;
+    final error = c.issue.isNotEmpty ? c.issue : link.error;
+    final idle = !link.running || waiting || c.starting;
+    final title = c.desktop ? '连接手机' : '连接电脑';
+    return LayoutBuilder(
+      builder: (ctx, bounds) {
+        final wide = c.desktop && bounds.maxWidth >= 620;
+        final tall = bounds.maxHeight >= 500;
+        final ready = !idle && !link.pendingApproval;
+        final portrait = !c.desktop && c.art && tall && !link.pendingApproval;
+        final qrText = link.pairingQr;
+        final content = <Widget>[
+          if (portrait)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: SizedBox(
+                height: math.min(148, bounds.maxHeight * .21),
+                child: listener(),
+              ),
+            ),
+          if (link.pendingApproval)
+            _approval()
+          else if (c.networkDenied) ...[
+            _pairHeading('允许访问局域网'),
+            const SizedBox(height: 10),
+            _pairHint('在「附近的设备」中允许同频访问局域网，才能发现和连接电脑。无需开启蓝牙。'),
+            const SizedBox(height: 20),
+            FilledButton(onPressed: c.start, child: const Text('重新授权')),
+            TextButton(
+              onPressed: () async {
+                if (!await PlatformBridge.accepted('appPermissions')) {
+                  notice('请在系统设置的应用权限中允许访问附近的设备');
+                }
+              },
+              child: const Text('打开系统设置'),
+            ),
+          ] else if (idle) ...[
+            if (!portrait && tall) ...[
+              _pairSymbol(),
+              const SizedBox(height: 22),
+            ],
+            _pairHeading(
+              c.paused
+                  ? '已暂停连接'
+                  : waiting
+                  ? '正在连接'
+                  : title,
+            ),
+            const SizedBox(height: 10),
+            _pairHint(
+              c.paused
+                  ? '重新启用后可发现附近设备'
+                  : c.starting
+                  ? '正在准备局域网连接'
+                  : waiting && !c.desktop && link.peerName == null
+                  ? '正在联系电脑，请保持电脑端同频开启'
+                  : waiting
+                  ? '请在另一台设备上确认配对'
+                  : '让手机和电脑连接同一局域网',
+            ),
+            if (!c.starting) ...[
+              const SizedBox(height: 18),
+              if (waiting)
+                TextButton(onPressed: link.reject, child: const Text('取消连接'))
+              else
+                FilledButton(
+                  onPressed: c.start,
+                  child: Text(c.paused ? '启用连接' : '重新启动'),
+                ),
+            ],
+          ] else if (c.desktop) ...[
+            if (qrText != null)
+              _desktopPair(qrText, wide)
+            else ...[
+              _pairSymbol(),
+              const SizedBox(height: 20),
+              _pairHeading(title),
+              const SizedBox(height: 10),
+              _pairHint('正在等待可用的网络连接'),
+              _nearby(),
+            ],
+          ] else ...[
+            _pairHeading(title),
+            const SizedBox(height: 7),
+            _pairHint('连接同一局域网，在电脑上打开同频'),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              height: 49,
+              child: FilledButton.icon(
+                key: const ValueKey('scan-pair'),
+                onPressed: _scan,
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 21),
+                label: const Text(
+                  '扫码配对',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                style: FilledButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            _nearby(),
+          ],
+          if (error != null && error.isNotEmpty && !c.paused && !waiting)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: _pairHint(error),
+            ),
+        ];
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, bounds.maxHeight - 36),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: wide && ready ? 640 : 380,
+                ),
+                child: _Arrival(
+                  phase: (link.pendingApproval, waiting, ready, c.paused),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: content,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _desktopPair(String value, bool wide) {
+    final code = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _PairingCode(data: value),
+        const SizedBox(height: 5),
+        TextButton.icon(
+          onPressed: c.link.refreshPairingQr,
+          icon: const Icon(Icons.refresh_rounded, size: 16),
+          label: const Text('刷新二维码', style: TextStyle(fontSize: 13)),
+          style: TextButton.styleFrom(foregroundColor: context.muted),
+        ),
+      ],
+    );
+    final info = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: wide
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
+      children: [
+        if (wide) _pairHeading('连接手机'),
+        if (wide) const SizedBox(height: 12),
+        Text(
+          '用手机打开同频，点击「扫码配对」',
+          textAlign: wide ? TextAlign.left : TextAlign.center,
+          style: TextStyle(fontSize: 14, height: 1.65, color: context.muted),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          mainAxisAlignment: wide
+              ? MainAxisAlignment.start
+              : MainAxisAlignment.center,
+          children: [
+            Icon(Icons.laptop_windows_rounded, size: 22, color: context.ink),
+            const SizedBox(width: 12),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    c.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                    ),
+                  ),
+                  SelectableText(
+                    c.localIp,
+                    style: TextStyle(color: context.muted, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: '复制地址',
+              onPressed: () => copy(c.localIp),
+              icon: Icon(Icons.copy_rounded, size: 16, color: context.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const Divider(height: 1),
+        _nearby(),
+      ],
+    );
+    if (!wide) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _pairHeading('连接手机'),
+          const SizedBox(height: 16),
+          code,
+          info,
+        ],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        code,
+        const SizedBox(width: 44),
+        Expanded(child: info),
+      ],
+    );
+  }
+
+  Widget _nearby() {
+    final devices = c.link.devices;
+    final desktop = c.desktop;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                desktop ? '附近的手机' : '附近的电脑',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (!desktop)
+              IconButton(
+                tooltip: '重新查找',
+                onPressed: () {
+                  c.link.discover();
+                  notice('正在查找附近的电脑');
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+              )
+            else
+              const SizedBox(height: 40),
+          ],
+        ),
+        AnimatedSize(
+          duration: _duration(context, 185),
+          alignment: Alignment.topCenter,
+          curve: Curves.easeOutCubic,
+          child: Column(
+            children: [
+              if (devices.isEmpty)
+                SizedBox(
+                  width: double.infinity,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.wifi_find_rounded,
+                          size: 19,
+                          color: context.muted,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            '正在搜索同一局域网内的设备…',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: context.muted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                for (final d in devices)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Material(
+                      color: context.surface,
+                      borderRadius: BorderRadius.circular(13),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                        ),
+                        leading: Icon(
+                          desktop
+                              ? Icons.phone_android_rounded
+                              : Icons.laptop_windows_rounded,
+                        ),
+                        title: Text(
+                          d.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: d.invited ? const Text('邀请你配对') : null,
+                        trailing: desktop
+                            ? const Text('邀请配对')
+                            : const Icon(Icons.chevron_right_rounded),
+                        onTap: () {
+                          if (desktop) {
+                            notice(
+                              c.link.invite(d.ip)
+                                  ? '已发送邀请，请在手机上选择这台电脑'
+                                  : '手机暂时不可用，请重新搜索',
+                            );
+                          } else {
+                            FocusManager.instance.primaryFocus?.unfocus();
+                            unawaited(c.link.connect(d.ip));
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        if (!desktop) ...[
+          const SizedBox(height: 10),
+          TextButton(
+            onPressed: _manualAddress,
+            style: TextButton.styleFrom(foregroundColor: context.muted),
+            child: const Text('手动输入地址'),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _PairingCode extends StatefulWidget {
+  const _PairingCode({required this.data});
+  final String data;
+  @override
+  State<_PairingCode> createState() => _PairingCodeState();
+}
+
+class _PairingCodeState extends State<_PairingCode> {
+  qr.QrImage _encode() => qr.QrImage(
+    qr.QrCode.fromData(
+      data: widget.data,
+      errorCorrectLevel: qr.QrErrorCorrectLevel.M,
+    ),
+  );
+  late qr.QrImage _matrix = _encode();
+  @override
+  void didUpdateWidget(_PairingCode oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.data != oldWidget.data) _matrix = _encode();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: '配对二维码，用手机端同频扫码',
+      image: true,
+      child: RepaintBoundary(
+        key: const ValueKey('pair-qr'),
+        child: Container(
+          width: 228,
+          height: 228,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: const Color(0xffe4e4e4)),
+          ),
+          child: CustomPaint(painter: _CodePainter(_matrix)),
+        ),
+      ),
+    );
+  }
+}
+
+class _CodePainter extends CustomPainter {
+  const _CodePainter(this.image);
+  final qr.QrImage image;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = image.moduleCount;
+    final unit = math.min(size.width, size.height) / (n + 8);
+    final origin = Offset(
+      (size.width - n * unit) / 2,
+      (size.height - n * unit) / 2,
+    );
+    final ink = Paint()
+      ..color = Colors.black
+      ..isAntiAlias = false;
+    for (var row = 0; row < n; row++) {
+      for (var col = 0; col < n; col++) {
+        if (image.isDark(row, col)) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              origin.dx + col * unit,
+              origin.dy + row * unit,
+              unit,
+              unit,
+            ),
+            ink,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CodePainter oldDelegate) => oldDelegate.image != image;
+}

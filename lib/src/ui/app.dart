@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'package:path/path.dart' as p;
+import 'package:qr/qr.dart' as qr;
 
 import '../controller.dart';
 import '../data/library.dart';
@@ -23,6 +24,7 @@ part 'home.dart';
 part 'motion.dart';
 part 'window_strip.dart';
 part 'device.dart';
+part 'pairing.dart';
 part 'profile.dart';
 part 'read_visibility.dart';
 part 'burn.dart';

@@ -75,6 +75,7 @@ class TransferController extends ChangeNotifier {
       art = true,
       ctrlEnter = false;
   bool floating = true, blur = true, liquid = false, tilt = false;
+  bool networkDenied = false;
   bool _draining = false, _wasOnline = false, _closed = false;
   int lastProgress = 0;
   String name = '', draft = '', issue = '';
@@ -86,13 +87,12 @@ class TransferController extends ChangeNotifier {
   void Function()? onNewEntry;
   bool foreground = true;
   String get peer => link.peerName ?? (desktop ? '我的手机' : '我的电脑');
-  String get localIp => link.localIps.firstWhere(
-    (ip) => ip.startsWith('192.168.'),
-    orElse: () => link.localIps.firstOrNull ?? '未连接网络',
-  );
+  String get localIp => link.localIps.firstOrNull ?? '未连接网络';
   String get stateLabel {
+    if (networkDenied) return '需要局域网权限';
     if (paused) return '已暂停连接';
     if (link.online) return '局域网直连';
+    if (!link.paired && link.qrRequest) return '请确认扫码配对';
     if (link.code != null) return '请核对配对码';
     if (link.connecting) return '正在连接';
     if (!link.running) return starting ? '正在启动' : '服务未启动';
@@ -147,6 +147,7 @@ class TransferController extends ChangeNotifier {
       home: home,
       inbox: inbox,
       loopbackOnly: loopback,
+      interfaces: PlatformBridge.lanInterfaces,
       port: testPort ?? 47871,
       onChanged: _changed,
       onMessage: _receive,
@@ -160,13 +161,14 @@ class TransferController extends ChangeNotifier {
   Future<void> start() async {
     if (starting || link.running) return;
     starting = true;
+    networkDenied = false;
     paused = false;
     issue = '';
     notifyListeners();
     try {
       if (Platform.isAndroid && !loopback) {
         if (!await PlatformBridge.accepted('requestNetworkPermission')) {
-          issue = '请在系统设置中允许同频访问局域网，然后重试。';
+          networkDenied = true;
           return;
         }
         if (notifications) {
@@ -180,6 +182,25 @@ class TransferController extends ChangeNotifier {
     } finally {
       starting = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> resumeIfAllowed() async {
+    if (!networkDenied ||
+        _closed ||
+        starting ||
+        paused ||
+        !Platform.isAndroid) {
+      return;
+    }
+    try {
+      if (await PlatformBridge.accepted('networkAllowed') &&
+          !_closed &&
+          !paused) {
+        await start();
+      }
+    } on PlatformException {
+      // The explicit retry stays available.
     }
   }
 
@@ -270,10 +291,16 @@ class TransferController extends ChangeNotifier {
   void _changed() {
     if (_closed) return;
     if (!link.online) incoming.clear();
-    if (link.code != null && link.code != _lastPairCode && !foreground) {
-      unawaited(_notify('设备配对', '请打开同频，核对两台设备上的配对码。'));
+    final request = link.qrRequest ? 'scan' : link.code;
+    if (request != null && request != _lastPairCode && !foreground) {
+      unawaited(
+        _notify(
+          '设备配对',
+          link.qrRequest ? '手机已扫码，请在同频内确认配对。' : '请打开同频，核对两台设备上的配对码。',
+        ),
+      );
     }
-    _lastPairCode = link.code;
+    _lastPairCode = request;
     final shouldDrain = link.online && !_wasOnline;
     _wasOnline = link.online;
     notifyListeners();

@@ -44,7 +44,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   int page = 0, filter = 0, _direction = 1;
   bool searching = false, receivingShare = false, choosing = false;
   Timer? draftSave, _readTimer;
-  bool _sampling = false, _viewerActive = false;
+  bool _sampling = false, _viewerActive = false, _scanning = false;
   VoidCallback? _closeViewer;
   final _watches = <_VisibleMessageState>{};
   final _leaving = <String, _ExitRow>{};
@@ -174,7 +174,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
     if (!widget.autoStart) return;
     if (c.foreground) {
-      if (Platform.isAndroid) unawaited(shared());
+      if (Platform.isAndroid) {
+        unawaited(c.resumeIfAllowed());
+        unawaited(shared());
+      }
       c.link.discover();
     } else {
       unawaited(c.savePrefs());
@@ -386,7 +389,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         page,
         searching,
         isChat && c.link.paired,
-        isChat && !c.link.paired && c.link.code != null,
+        isChat && !c.link.paired && c.link.pendingApproval,
       );
       if (overGlass) measureEditor();
       final body = Scaffold(
@@ -427,11 +430,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                 child: Column(
                   children: [
                     top(phone, railAmount),
-                    if (c.link.code != null && (page != 0 || searching))
+                    if (!c.link.paired &&
+                        c.link.pendingApproval &&
+                        (page != 0 || searching))
                       TextButton.icon(
                         onPressed: () => navigate(0),
                         icon: const Icon(Icons.link),
-                        label: const Text('收到配对请求，核对配对码'),
+                        label: const Text('查看配对请求'),
                       ),
                     _Band(
                       child: searching

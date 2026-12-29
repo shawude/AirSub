@@ -1,0 +1,303 @@
+package dev.airsub.airsub
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.util.concurrent.Executors
+
+class MainActivity : FlutterActivity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val storage by lazy { AirSubStorage(applicationContext) }
+    private var channel: MethodChannel? = null
+    private var permissionResult: MethodChannel.Result? = null
+    private var pickerResult: MethodChannel.Result? = null
+    private var pendingSave: File? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private val incomingFiles = mutableListOf<String>()
+    private val incomingText = mutableListOf<String>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) acceptShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptShare(intent)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "airsub/platform")
+        channel?.setMethodCallHandler { call, result ->
+            try {
+                handle(call, result)
+            } catch (error: Exception) {
+                result.error("android", error.message ?: "操作失败", null)
+            }
+        }
+    }
+
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
+            "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
+            "requestPermission" -> {
+                if (Build.VERSION.SDK_INT >= 33) request(POST, result)
+                else result.success(getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+            }
+            "requestNetworkPermission" -> {
+                if (Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37) {
+                    request(LOCAL_NETWORK, result)
+                } else result.success(true)
+            }
+            "notify" -> {
+                notifyMessage(call.argument<String>("title") ?: "同频", call.argument<String>("body").orEmpty())
+                result.success(null)
+            }
+            "multicast" -> {
+                setMulticast(call.argument<Boolean>("enable") == true)
+                result.success(null)
+            }
+            "pickFiles" -> {
+                val images = call.argument<Boolean>("images") == true
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(if (images) "image/*" else "*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                launchPicker(picker, PICK, result)
+            }
+            "openFile", "saveAs" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result, { storage.readable(path) }) { file ->
+                    if (call.method == "openFile") {
+                        result.success(openFile(file))
+                    } else {
+                        val name = AirSubStorage.safeName(call.argument<String>("name") ?: file.name)
+                        val picker = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(AirSubStorage.mime(name))
+                            .putExtra(Intent.EXTRA_TITLE, name)
+                        launchPicker(picker, SAVE, result, file)
+                    }
+                }
+            }
+            // The inbox is app-private. Export selected files with ACTION_CREATE_DOCUMENT.
+            "openFolder" -> result.success(false)
+            "takeShared" -> {
+                result.success(incomingFiles.toList())
+                incomingFiles.clear()
+            }
+            "takeText" -> {
+                result.success(incomingText.joinToString("\n").ifEmpty { null })
+                incomingText.clear()
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun request(permission: String, result: MethodChannel.Result) {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            result.success(true)
+        } else if (permissionResult != null) {
+            result.error("busy", "正在请求另一项权限", null)
+        } else {
+            requestPermissions(arrayOf(permission), PERMISSION)
+            permissionResult = result
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        if (requestCode == PERMISSION) {
+            val result = permissionResult
+            permissionResult = null
+            result?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        } else {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun notifyMessage(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(POST) != PackageManager.PERMISSION_GRANTED) return
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(MESSAGES, "消息与文件", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            Notification.Builder(this, MESSAGES)
+        } else Notification.Builder(this)
+        val launch = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val tap = PendingIntent.getActivity(
+            this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            MESSAGE_ID,
+            builder.setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(title.take(120)).setContentText(body.take(512))
+                .setContentIntent(tap).setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .build()
+        )
+    }
+
+    private fun setMulticast(enable: Boolean) {
+        if (!enable) {
+            multicastLock?.let { if (it.isHeld) it.release() }
+            multicastLock = null
+        } else if (multicastLock == null) {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            multicastLock = wifi.createMulticastLock("AirSub:discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun openFile(file: File): Boolean {
+        if (!AirSubStorage.canPreview(file)) return false
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        return view(uri, AirSubStorage.mime(file.name))
+    }
+
+    private fun view(uri: Uri, mime: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    private fun launchPicker(
+        picker: Intent, code: Int, result: MethodChannel.Result, file: File? = null
+    ) {
+        if (pickerResult != null) {
+            result.error("busy", "文件选择器已打开", null)
+            return
+        }
+        startActivityForResult(picker, code)
+        pickerResult = result
+        pendingSave = file
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != PICK && requestCode != SAVE) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = pickerResult ?: return
+        val source = pendingSave
+        pickerResult = null
+        pendingSave = null
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            result.success(if (requestCode == PICK) emptyList<String>() else false)
+            return
+        }
+        if (requestCode == PICK) {
+            val uris = collectUris(data)
+            io(result) { storage.importFiles(uris) }
+        } else {
+            val target = data.data
+            if (source == null || target == null) result.success(false)
+            else io(result) {
+                storage.save(source, target)
+                true
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun collectUris(intent: Intent): List<Uri> {
+        val uris = linkedSetOf<Uri>()
+        intent.clipData?.let { clips ->
+            for (i in 0 until clips.itemCount) clips.getItemAt(i).uri?.let(uris::add)
+        }
+        when (intent.action) {
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(uris::add)
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(uris::addAll)
+            else -> intent.data?.let(uris::add)
+        }
+        return uris.filter { it.scheme == "content" }
+    }
+
+    private fun acceptShare(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val text = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
+        val uris = runCatching { collectUris(intent) }.getOrDefault(emptyList())
+        if (text.isNullOrBlank() && uris.isEmpty()) return
+        worker.execute {
+            val files = runCatching { storage.importFiles(uris) }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    if (!text.isNullOrBlank()) incomingText.add(text)
+                    incomingFiles.addAll(files.getOrDefault(emptyList()))
+                    if (files.isFailure) {
+                        channel?.invokeMethod("shareFailed", "无法读取分享的文件，请重新选择")
+                    }
+                    channel?.invokeMethod("sharedReady", null)
+                }
+            }
+        }
+    }
+
+    private fun <T> io(result: MethodChannel.Result, job: () -> T) {
+        io(result, job) { result.success(it) }
+    }
+
+    private fun <T> io(result: MethodChannel.Result, job: () -> T, complete: (T) -> Unit) {
+        worker.execute {
+            val outcome = runCatching(job)
+            runOnUiThread {
+                if (!isDestroyed) {
+                    try {
+                        complete(outcome.getOrThrow())
+                    } catch (ex: Exception) {
+                        result.error("file", ex.message ?: "文件操作失败", null)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        setMulticast(false)
+        channel?.setMethodCallHandler(null)
+        channel = null
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val POST = "android.permission.POST_NOTIFICATIONS"
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        private const val PERMISSION = 4190
+        private const val PICK = 4191
+        private const val SAVE = 4192
+        private const val MESSAGES = "airsub.messages"
+        private const val MESSAGE_ID = 100
+    }
+}

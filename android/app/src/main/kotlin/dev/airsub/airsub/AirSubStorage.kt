@@ -1,0 +1,94 @@
+package dev.airsub.airsub
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+class AirSubFileProvider : FileProvider()
+
+internal class AirSubStorage(private val context: Context) {
+    val data get() = File(context.filesDir, "airsub")
+    val inbox get() = File(context.filesDir, "Documents/AirSub")
+    private val staging get() = File(context.cacheDir, "airsub-picks")
+
+    fun ensure(dir: File): File {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("无法创建应用目录")
+        }
+        return dir
+    }
+
+    fun readable(path: String): File {
+        val file = File(path).canonicalFile
+        require(file.isFile && listOf(inbox, staging, File(data, "outbox")).any {
+            file.path.startsWith(it.canonicalPath + File.separator)
+        }) { "文件已失效或不在应用的文件目录中" }
+        return file
+    }
+
+    fun importFiles(uris: List<Uri>): List<String> {
+        val imported = mutableListOf<File>()
+        try {
+            for (uri in uris.distinct()) {
+                require(uri.scheme == "content") { "仅支持系统文件选择器提供的内容" }
+                val resolver = context.contentResolver
+                val label = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c ->
+                            val column = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (column >= 0 && c.moveToFirst()) c.getString(column) else null
+                        }
+                }.getOrNull()
+                val fallback = MimeTypeMap.getSingleton()
+                    .getExtensionFromMimeType(resolver.getType(uri))?.let { "文件.$it" } ?: "文件"
+                val name = safeName(label ?: fallback)
+                val dir = ensure(File(staging, UUID.randomUUID().toString()))
+                val output = File(dir, name)
+                imported.add(output)
+                val source = resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+                source.use { input ->
+                    output.outputStream().use { input.copyTo(it, 128 * 1024) }
+                }
+            }
+            return imported.map { it.absolutePath }
+        } catch (ex: Exception) {
+            imported.forEach { file -> file.delete(); file.parentFile?.delete() }
+            throw ex
+        }
+    }
+
+    fun save(file: File, target: Uri) {
+        require(target.scheme == "content") { "请选择有效的保存位置" }
+        val output = context.contentResolver.openOutputStream(target, "wt")
+            ?: throw IOException("无法写入所选位置")
+        output.use { destination ->
+            file.inputStream().use { it.copyTo(destination, 128 * 1024) }
+        }
+    }
+
+    companion object {
+        private val unsafe = Regex("""[\\/\p{Cntrl}]""")
+        fun safeName(raw: String): String {
+            val name = raw.replace(unsafe, "_").trim().ifEmpty { "文件" }
+            if (name == "." || name == "..") return "文件"
+            if (name.toByteArray().size <= 240) return name
+            val suffix = name.substringAfterLast('.', "").takeIf { it.length in 1..16 }
+            return name.take(54).trimEnd() + (suffix?.let { ".$it" } ?: "")
+        }
+
+        fun mime(name: String): String {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+        }
+
+        fun canPreview(file: File): Boolean =
+            file.extension.lowercase() !in setOf("apk", "apks", "xapk", "apkm", "aab", "dex") &&
+                mime(file.name) != "application/vnd.android.package-archive"
+    }
+}

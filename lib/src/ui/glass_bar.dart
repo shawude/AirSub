@@ -1,7 +1,6 @@
 part of 'app.dart';
 
-/// A single, clipped backdrop samples only the glass track. The pill itself
-/// paints reflections; glyphs are scaled locally and painted last.
+/// One bounded backdrop sits below the moving lens and the four tab labels.
 class GlassBar extends StatefulWidget {
   const GlassBar({
     super.key,
@@ -36,36 +35,43 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   late final _position = AnimationController.unbounded(
     vsync: this,
     value: widget.index.toDouble(),
-  );
+  )..addListener(_updateTabs);
   late final _width = AnimationController.unbounded(vsync: this);
-  late final _height = AnimationController.unbounded(vsync: this);
+  late final _height = AnimationController.unbounded(vsync: this)
+    ..addListener(_updateTabs);
   late final _offset = AnimationController.unbounded(vsync: this);
-  late final _glint = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 650),
-    value: 1,
+  late final _trackMotion = Listenable.merge([_height, _offset]);
+  final _tilt = ValueNotifier(Offset.zero);
+  late final _lens = _Lens(_position, _width, _height, _tilt);
+  late final _chosen = List.generate(
+    4,
+    (i) => ValueNotifier(i == widget.index),
   );
-  late final _changes = Listenable.merge([
-    _position,
-    _width,
-    _height,
-    _offset,
-    _glint,
-  ]);
+  final _scales = List.generate(4, (_) => ValueNotifier(1.0));
   StreamSubscription<dynamic>? _motion;
   ui.FragmentShader? _background;
-  Offset _tilt = Offset.zero;
   Timer? _release;
   int? _pointer;
-  late int _destination = widget.index;
-  double _anchor = 0, _lastX = 0, _speed = 0, _touchY = 0;
+  late int _destination;
+  double _anchor = 0, _lastX = 0, _speed = 0;
   Duration _lastTime = Duration.zero;
   bool _still = false, _loading = false, _drag = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _destination = widget.index;
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _still = MediaQuery.disableAnimationsOf(context);
+    if (_still) {
+      _release?.cancel();
+      _width.value = _height.value = _offset.value = 0;
+      if (_pointer == null) _position.value = _destination.toDouble();
+    }
     _setup();
   }
 
@@ -81,6 +87,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     if (old.tilt != widget.tilt ||
         old.liquid != widget.liquid ||
         old.blur != widget.blur) {
+      _updateTabs();
       _setup();
     }
   }
@@ -94,18 +101,21 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
       _loading = true;
       _load();
     }
-    if (Platform.isAndroid && _liquid && widget.tilt && !_still) {
+    if (_liquid &&
+        widget.tilt &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        Theme.of(context).platform == TargetPlatform.android) {
       _motion ??= _motionChannel.receiveBroadcastStream().listen((v) {
-        if (!mounted || v is! List || v.length < 2) return;
+        if (!mounted || _motion == null || v is! List || v.length < 2) return;
         final tilt = Offset((v[0] as num).toDouble(), (v[1] as num).toDouble());
-        if ((_tilt - tilt).distance > .014) {
-          setState(() => _tilt = Offset.lerp(_tilt, tilt, .42)!);
+        if ((_tilt.value - tilt).distanceSquared > .000196) {
+          _tilt.value = Offset.lerp(_tilt.value, tilt, .42)!;
         }
       }, onError: (_) {});
     } else {
       _motion?.cancel();
       _motion = null;
-      _tilt = Offset.zero;
+      _tilt.value = Offset.zero;
     }
   }
 
@@ -126,8 +136,12 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   void dispose() {
     _release?.cancel();
     _motion?.cancel();
-    for (final c in [_position, _width, _height, _offset, _glint]) {
+    for (final c in [_position, _width, _height, _offset]) {
       c.dispose();
+    }
+    _tilt.dispose();
+    for (final value in [..._chosen, ..._scales]) {
+      value.dispose();
     }
     _background?.dispose();
 
@@ -141,8 +155,9 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     double damping, [
     double? velocity,
   ]) {
-    if (_still) {
-      control.value = end;
+    final speed = velocity ?? control.velocity;
+    if (_still || (end == control.value && speed == 0)) {
+      if (control.isAnimating || end != control.value) control.value = end;
       return;
     }
     control.animateWith(
@@ -150,7 +165,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
         SpringDescription(mass: 1, stiffness: stiffness, damping: damping),
         control.value,
         end,
-        velocity ?? control.velocity,
+        speed,
         tolerance: const Tolerance(distance: .0008, velocity: .009),
         snapToEnd: true,
       ),
@@ -162,7 +177,6 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     if (_still) return;
     _spring(_width, 1, 365, 21);
     _spring(_height, 1, 310, 20);
-    _glint.forward(from: 0);
   }
 
   void _land() {
@@ -188,7 +202,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
       _land();
     } else {
       // Keep the press legible even for a quick tap down/up within one frame.
-      final held = (_glint.value * 650).round();
+      final held = _height.lastElapsedDuration?.inMilliseconds ?? 142;
       final delay = _drag ? 0 : math.max(0, 142 - held);
       if (delay == 0) {
         _land();
@@ -205,13 +219,12 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
 
   int _indexAt(double x, double step) => ((x - 4) / step).floor().clamp(0, 3);
   void _down(PointerDownEvent e, double step) {
-    if (_pointer != null) return;
+    if (_pointer != null || e.buttons != 1) return;
     _pointer = e.pointer;
     _drag = false;
     _lastTime = e.timeStamp;
     _anchor = _lastX = e.localPosition.dx;
     _speed = 0;
-    _touchY = (e.localPosition.dy - 32) / 32;
     _lift();
     final destination = _indexAt(_anchor, step);
     _spring(_position, destination.toDouble(), 545, 30);
@@ -228,11 +241,15 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     }
     _lastTime = e.timeStamp;
     _lastX = x;
-    _touchY = ((e.localPosition.dy - 32) / 32).clamp(-1, 1);
     final raw = (x - 4) / step - .5;
     final pos = raw.clamp(0.0, 3.0);
-    _offset.value = (math.atan((raw - pos) * 1.5) * 5).clamp(-6, 6);
-    _spring(_position, pos, 1380, 55, _position.velocity.clamp(-15, 15));
+    final over = _still
+        ? 0.0
+        : (math.atan((raw - pos) * 1.5) * 5).clamp(-6.0, 6.0);
+    if (_offset.isAnimating || _offset.value != over) _offset.value = over;
+    // A new spring on every packet keeps restarting at elapsed time zero.
+    // During contact the finger drives the lens; only release needs physics.
+    if (_position.isAnimating || _position.value != pos) _position.value = pos;
   }
 
   void _up(PointerUpEvent e, double step) {
@@ -243,77 +260,109 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     _select(_indexAt(e.localPosition.dx, step), velocity: speed);
   }
 
-  ImageFilterConfig _surfaceFilter(double lift, double center, double width) {
+  void _updateTabs() {
+    final pos = _position.value;
+    final current = pos.round().clamp(0, 3);
+    final magnification =
+        _height.value.clamp(-.25, 1.0) * (_liquid ? .20 : .11);
+    for (var i = 0; i < _scales.length; i++) {
+      // A ValueNotifier skips unchanged values on the two distant tabs.
+      _chosen[i].value = i == current;
+      _scales[i].value =
+          1 + (1 - (pos - i).abs()).clamp(0.0, 1.0) * magnification;
+    }
+  }
+
+  Widget _backdrop(double length, bool dark) {
+    final tint = ColoredBox(
+      color: (dark ? const Color(0xff303033) : const Color(0xfff2f2f4))
+          .withValues(alpha: widget.blur ? (dark ? .49 : .54) : 1),
+    );
+    if (!widget.blur) return tint;
     const blur = ImageFilterConfig.blur(sigmaX: 4, sigmaY: 4, bounded: true);
     final shader = _background;
-    if (shader == null || !_liquid) return blur;
-    // The displacement uses fractions of the track, never the screen.
-    shader
-      ..setFloat(2, _tilt.dx)
-      ..setFloat(3, _tilt.dy)
-      ..setFloat(4, lift)
-      ..setFloat(5, center)
-      ..setFloat(6, width);
-    return ImageFilterConfig.compose(
-      outer: ImageFilterConfig(
-        ui.ImageFilter.shader(shader, filterQuality: ui.FilterQuality.low),
-      ),
-      inner: blur,
+    if (!_liquid || shader == null) {
+      return BackdropFilter(filterConfig: blur, child: tint);
+    }
+    // Only the Impeller displacement pass needs the moving lens coordinates.
+    // Keep the clip, its child, shadow and labels outside this builder.
+    return AnimatedBuilder(
+      animation: _lens.changed,
+      child: tint,
+      builder: (_, child) {
+        final bounds = _lens.bounds(length, true);
+        shader
+          ..setFloat(2, _tilt.value.dx)
+          ..setFloat(3, _tilt.value.dy)
+          ..setFloat(4, _lens.lift)
+          ..setFloat(5, bounds.center.dx / length)
+          ..setFloat(6, bounds.width / length);
+        return BackdropFilter(
+          filterConfig: ImageFilterConfig.compose(
+            outer: ImageFilterConfig(
+              ui.ImageFilter.shader(
+                shader,
+                filterQuality: ui.FilterQuality.low,
+              ),
+            ),
+            inner: blur,
+          ),
+          child: child,
+        );
+      },
     );
   }
 
-  Widget _tabsRow(double pos, double touch) {
-    final chosen = pos.round().clamp(0, 3);
+  Widget _tabsRow() {
+    final scaler = TextScaler.linear(
+      MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.25),
+    );
+    final active = context.ink, inactive = gray(context.dark ? 191 : 79);
     return Row(
       children: [
         for (int i = 0; i < 4; i++)
           Expanded(
-            child: Semantics(
-              button: true,
-              selected: i == chosen,
-              label: _labels[i],
-              onTap: () {
-                _lift();
-                _select(i);
-              },
-              child: ExcludeSemantics(
-                child: Transform.scale(
-                  scale:
-                      1 +
-                      (1 - (pos - i).abs()).clamp(0.0, 1.0) *
-                          touch *
-                          (_liquid ? .20 : .11),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        i == chosen ? _icons[i] : _tabs[i].$2,
-                        color: chosen == i
-                            ? context.ink
-                            : gray(context.dark ? 191 : 79),
-                        size: 23,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _chosen[i],
+              builder: (_, chosen, _) => Semantics(
+                button: true,
+                selected: chosen,
+                label: _labels[i],
+                onTap: () {
+                  _lift();
+                  _select(i);
+                },
+                child: ExcludeSemantics(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _scales[i],
+                    builder: (_, scale, glyph) =>
+                        Transform.scale(scale: scale, child: glyph),
+                    child: RepaintBoundary(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            chosen ? _icons[i] : _tabs[i].$2,
+                            color: chosen ? active : inactive,
+                            size: 23,
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            _labels[i],
+                            maxLines: 1,
+                            textScaler: scaler,
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.28,
+                              fontWeight: chosen
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: chosen ? active : inactive,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 1),
-                      Text(
-                        _labels[i],
-                        maxLines: 1,
-                        textScaler: TextScaler.linear(
-                          MediaQuery.textScalerOf(context)
-                              .scale(1)
-                              .clamp(1.0, 1.25),
-                        ),
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.28,
-                          fontWeight: i == chosen
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color: chosen == i
-                              ? context.ink
-                              : gray(context.dark ? 191 : 79),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -338,150 +387,115 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
             height: 64,
             child: LayoutBuilder(
               builder: (ctx, b) {
-                final tab = (b.maxWidth - 8) / 4;
-                return Listener(
+                final length = b.maxWidth;
+                if (length <= 8) return const SizedBox.shrink();
+                final tab = (length - 8) / 4;
+                // Claim only touches inside the track, never the surrounding
+                // drawer edge or system inset. The raw listener keeps sub-slop
+                // movement responsive without waiting for long-press recognition.
+                return RawGestureDetector(
+                  excludeFromSemantics: true,
                   behavior: HitTestBehavior.opaque,
-                  onPointerDown: (event) => _down(event, tab),
-                  onPointerMove: (event) => _move(event, tab),
-                  onPointerCancel: (event) {
-                    if (_pointer == event.pointer) {
-                      _select(widget.index, commit: false);
-                    }
+                  gestures: {
+                    EagerGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          EagerGestureRecognizer
+                        >(
+                          () => EagerGestureRecognizer(
+                            allowedButtonsFilter: (buttons) => buttons == 1,
+                          ),
+                          (_) {},
+                        ),
                   },
-                  onPointerUp: (event) => _up(event, tab),
-                  child: AnimatedBuilder(
-                    animation: _changes,
-                    builder: (ctx, _) {
-                      final pos = _position.value.clamp(-.09, 3.09);
-                      final touch = _height.value.clamp(-.25, 1.0);
-                      final velocity = (_position.velocity / 10).clamp(
-                        -1.0,
-                        1.0,
-                      );
-                      final lift = _liquid ? math.max(0.0, touch) : 0.0;
-                      final scaleX =
-                          1 +
-                          _width.value * (_liquid ? 0.285 : .08) +
-                          .16 * velocity.abs();
-                      final scaleY =
-                          1 +
-                          _height.value * (_liquid ? 0.38 : .1) -
-                          .065 * velocity.abs();
-                      final point = Offset(
-                        _tilt.dx + .42 * (pos / 1.5 - 1) + velocity * .48,
-                        _tilt.dy + _touchY * lift,
-                      );
-                      final sweep = _still ? 1.0 : _glint.value;
-                      final track = dark
-                          ? const Color(0xff303033)
-                          : const Color(0xfff2f2f4);
-                      final pill = dark ? Colors.white : Colors.black;
-                      final thickness = tab * scaleX;
-                      final displacement = (_position.value - pos) * tab * .12;
-                      final center = 4 + tab * (pos + .5) + displacement;
-                      return Transform.translate(
-                        offset: Offset(_offset.value, -lift * 1.5),
-                        child: Transform.scale(
-                          scale: 1 + (_liquid ? touch : 0.0) * 14 / b.maxWidth,
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            fit: StackFit.expand,
-                            children: [
-                              CustomPaint(
-                                painter: _GlassPaint(
-                                  dark,
-                                  point,
-                                  lift,
-                                  sweep,
-                                  shadow: true,
-                                ),
-                              ),
-                              ClipRRect(
-                                borderRadius: shape,
-                                child: BackdropFilter(
-                                  enabled: widget.blur,
-                                  filterConfig: _surfaceFilter(
-                                    lift,
-                                    center / b.maxWidth,
-                                    thickness / b.maxWidth,
-                                  ),
-                                  child: ColoredBox(
-                                    color: track.withValues(
-                                      alpha: widget.blur
-                                          ? (dark ? 0.49 : .54)
-                                          : 1,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (_liquid)
-                                CustomPaint(
-                                  painter: _GlassPaint(
-                                    dark,
-                                    point,
-                                    lift,
-                                    sweep,
-                                  ),
-                                ),
-                              Positioned(
-                                left: center - thickness / 2,
-                                top: 32 - scaleY * 28,
-                                width: thickness,
-                                height: scaleY * 56,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: pill.withValues(
-                                      alpha:
-                                          (dark ? 0.145 : .10) *
-                                          (1 - .76 * lift),
-                                    ),
-                                    borderRadius: shape,
-                                  ),
-                                ),
-                              ),
-                              if (_liquid)
-                                Positioned(
-                                  left: center - thickness / 2,
-                                  top: 32 - scaleY * 28,
-                                  width: thickness,
-                                  height: scaleY * 56,
-                                  child: IgnorePointer(
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      clipBehavior: Clip.none,
-                                      children: [
-                                        CustomPaint(
-                                          painter: _GlassPaint(
-                                            dark,
-                                            point,
-                                            lift,
-                                            sweep,
-                                            thumb: true,
-                                            shadow: true,
-                                          ),
-                                        ),
-                                        CustomPaint(
-                                          painter: _GlassPaint(
-                                            dark,
-                                            point,
-                                            lift,
-                                            sweep,
-                                            thumb: true,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: _tabsRow(pos, touch),
-                              ),
-                            ],
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: (event) => _down(event, tab),
+                    onPointerMove: (event) => _move(event, tab),
+                    onPointerCancel: (event) {
+                      if (_pointer == event.pointer) {
+                        _select(widget.index, commit: false);
+                      }
+                    },
+                    onPointerUp: (event) => _up(event, tab),
+                    child: RepaintBoundary(
+                      child: AnimatedBuilder(
+                        animation: _trackMotion,
+                        builder: (_, track) => Transform.translate(
+                          offset: Offset(
+                            _offset.value,
+                            _liquid ? -_lens.lift * 1.5 : 0,
+                          ),
+                          child: Transform.scale(
+                            scale:
+                                1 +
+                                (_liquid
+                                        ? _height.value.clamp(-.25, 1.0)
+                                        : 0.0) *
+                                    14 /
+                                    length,
+                            child: track,
                           ),
                         ),
-                      );
-                    },
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          fit: StackFit.expand,
+                          children: [
+                            RepaintBoundary(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: shape,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: dark ? .36 : .14,
+                                      ),
+                                      blurRadius: 15,
+                                      blurStyle: BlurStyle.outer,
+                                      offset: const Offset(0, 4),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            RepaintBoundary(
+                              child: ClipRRect(
+                                borderRadius: shape,
+                                child: _backdrop(length, dark),
+                              ),
+                            ),
+                            if (_liquid)
+                              RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _GlassRim(
+                                    dark,
+                                    _motion == null ? null : _tilt,
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              left: -_LensPaint.padX,
+                              right: -_LensPaint.padX,
+                              top: -_LensPaint.padY,
+                              bottom: -_LensPaint.padY,
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _LensPaint(
+                                    _lens,
+                                    dark,
+                                    _liquid,
+                                    _motion != null,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: _tabsRow(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 );
               },
@@ -493,156 +507,125 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   }
 }
 
-/// Two opposing light sources make glints slide along the rim. Only paint
-/// shadows outside the glass, otherwise they darken its sampled background.
-class _GlassPaint extends CustomPainter {
-  const _GlassPaint(
-    this.dark,
-    this.tilt,
-    this.lift,
-    this.sweep, {
-    this.thumb = false,
-    this.shadow = false,
-  });
-  final bool dark, thumb, shadow;
-  final Offset tilt;
-  final double lift, sweep;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final radius = size.height / 2;
-    final shape = RRect.fromRectAndRadius(
-      rect.deflate(.7),
-      Radius.circular(radius),
+/// Same bounds for the physical backdrop refraction and its visible outline.
+class _Lens {
+  _Lens(this.position, this.width, this.height, this.tilt);
+  final AnimationController position, width, height;
+  final ValueNotifier<Offset> tilt;
+  late final changed = Listenable.merge([position, width, height, tilt]);
+
+  double get lift => height.value.clamp(0.0, 1.0);
+  Rect bounds(double length, bool liquid) {
+    final slot = (length - 8) / 4;
+    final x = position.value.clamp(-.09, 3.09);
+    final speed = (position.velocity.abs() / 10).clamp(0.0, 1.0);
+    return Rect.fromCenter(
+      center: Offset(4 + slot * (x + .5 + (position.value - x) * .12), 32),
+      width: slot * (1 + width.value * (liquid ? .285 : .08) + .16 * speed),
+      height: 56 * (1 + height.value * (liquid ? .38 : .1) - .065 * speed),
     );
-    final alpha = thumb ? 0.28 + .72 * lift : 1.0;
-    Color light(double v) =>
-        Colors.white.withValues(alpha: (v * alpha).clamp(0, 1));
-    Color shade(double v) =>
-        Colors.black.withValues(alpha: (v * alpha).clamp(0, 1));
-    if (shadow) {
-      canvas.save();
-      canvas.clipPath(
-        Path()
-          ..fillType = PathFillType.evenOdd
-          ..addRect(rect.inflate(30))
-          ..addRRect(shape),
-      );
-      canvas.drawRRect(
-        shape.shift(Offset(0, thumb ? 4 : 5)),
-        Paint()
-          ..color = shade(
-            thumb
-                ? 0.24 * lift
-                : dark
-                ? 0.36
-                : .14,
-          )
-          ..maskFilter = ui.MaskFilter.blur(BlurStyle.normal, thumb ? 6 : 9),
-      );
-      canvas.restore();
+  }
+}
+
+// Thin opposing highlights follow gravity only. A tap never sweeps a light
+// across the bar or changes the light source.
+class _GlassRim extends CustomPainter {
+  _GlassRim(this.dark, this.tilt) : super(repaint: tilt);
+  final bool dark;
+  final ValueNotifier<Offset>? tilt;
+
+  static void stroke(Canvas canvas, RRect rim, bool dark, Offset? tilt) {
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    if (tilt == null) {
+      pen.color = Colors.white.withValues(alpha: dark ? .16 : .46);
+      canvas.drawRRect(rim, pen);
       return;
     }
-    canvas.save();
-    canvas.clipRRect(shape);
-    final v = (tilt.dx * .65 + tilt.dy * .25).clamp(-1.2, 1.2);
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment(-.025 + v * .07, -1),
-          end: Alignment(.035 + v * .07, 1),
-          colors: [
-            light(dark ? 0.18 : .65),
-            light(dark ? 0.026 : .105),
-            Colors.transparent,
-            shade(.025),
-            light(dark ? 0.085 : .31),
-          ],
-          stops: const [0, .13, .43, .79, 1],
-        ).createShader(rect),
-    );
-    // Reflections of the light source on the left and right shoulders.
-    for (final direction in [-1.0, 1.0]) {
-      final p = Offset(direction < 0 ? radius : rect.width - radius, radius);
-      final angle = (direction < 0 ? 3.9 : .73) + v * (thumb ? 0.57 : .42);
-      final focus = p + Offset(math.cos(angle), math.sin(angle)) * radius;
-      canvas.drawCircle(
-        focus,
-        radius * 1.6,
-        Paint()
-          ..shader = ui.Gradient.radial(
-            focus,
-            radius * 1.6,
-            [
-              light(dark ? 0.31 : .79),
-              light(dark ? 0.06 : .17),
-              Colors.transparent,
-            ],
-            const [0, .35, 1],
-          ),
-      );
-    }
-    if (sweep < 1) {
-      final peak = math.sin(sweep * math.pi);
-      final x = (rect.width + radius * 3) * sweep - radius * 1.5;
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..shader = ui.Gradient.linear(
-            Offset(x - radius, 0),
-            Offset(x + radius, -radius * .8),
-            [
-              Colors.transparent,
-              light(peak * .04),
-              light(peak * (dark ? 0.19 : .49)),
-              light(peak * .08),
-              Colors.transparent,
-            ],
-            const [0, .22, .46, .60, 1],
-          ),
-      );
-    }
-    final outline = Paint()..style = PaintingStyle.stroke;
-    canvas.drawRRect(
-      shape.deflate(1),
-      outline
-        ..strokeWidth = 2
-        ..color = shade(thumb ? 0.12 : .07)
-        ..maskFilter = const ui.MaskFilter.blur(BlurStyle.normal, 1.9),
-    );
-    canvas.restore();
-    final spin = GradientRotation(v * (thumb ? 0.37 : .15));
-    final specular = SweepGradient(
-      transform: spin,
+    final angle = (tilt.dx * .6 + tilt.dy * .25).clamp(-1.0, 1.0);
+    final edge = SweepGradient(
+      transform: GradientRotation(angle * .58),
       colors: [
-        shade(.09),
-        light(.91),
-        light(.18),
-        shade(.10),
-        light(.05),
-        light(.98),
-        light(.18),
-        shade(.14),
-        shade(.09),
+        Colors.black12,
+        Colors.white.withValues(alpha: dark ? .44 : .83),
+        Colors.transparent,
+        Colors.black12,
+        Colors.transparent,
+        Colors.white.withValues(alpha: dark ? .54 : .92),
+        Colors.transparent,
+        Colors.black12,
       ],
-      stops: const [0, .084, .19, .36, .46, .586, .69, .84, 1],
+      stops: const [0, .087, .21, .36, .46, .59, .72, 1],
     );
-    canvas.drawRRect(
-      shape,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = thumb ? 1.35 : 1.2
-        ..shader = specular.createShader(rect),
-    );
+    canvas.drawRRect(rim, pen..shader = edge.createShader(rim.outerRect));
   }
 
   @override
-  bool shouldRepaint(_GlassPaint old) =>
-      old.tilt != tilt ||
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(.6);
+    final rim = RRect.fromRectAndRadius(rect, Radius.circular(rect.height / 2));
+    final gradient = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        Colors.white.withValues(alpha: dark ? .12 : .45),
+        Colors.transparent,
+        Colors.transparent,
+        Colors.black.withValues(alpha: .045),
+      ],
+      stops: const [0, .21, .85, 1],
+    );
+    canvas.drawRRect(rim, Paint()..shader = gradient.createShader(rect));
+    stroke(canvas, rim, dark, tilt?.value);
+  }
+
+  @override
+  bool shouldRepaint(_GlassRim old) => old.dark != dark || old.tilt != tilt;
+}
+
+/// The lens moves by painting only. No positioned children are relaid out on
+/// pointer updates, and the lifted shape has enough room inside its paint box.
+class _LensPaint extends CustomPainter {
+  _LensPaint(this.lens, this.dark, this.liquid, this.dynamicRim)
+    : super(repaint: lens.changed);
+  static const padX = 36.0, padY = 18.0;
+  final _Lens lens;
+  final bool dark, liquid, dynamicRim;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = lens
+        .bounds(size.width - padX * 2, liquid)
+        .shift(const Offset(padX, padY));
+    final rim = RRect.fromRectAndRadius(
+      rect.deflate(.6),
+      Radius.circular(rect.height / 2),
+    );
+    final lift = liquid ? lens.lift : 0.0;
+    if (lift > 0) {
+      canvas.drawDRRect(
+        rim.inflate(1.8).shift(Offset(0, 1.2 * lift)),
+        rim,
+        Paint()..color = Colors.black.withValues(alpha: .095 * lift),
+      );
+    }
+    canvas.drawRRect(
+      rim,
+      Paint()
+        ..color = (dark ? Colors.white : Colors.black).withValues(
+          alpha: (dark ? .145 : .10) * (1 - .76 * lift),
+        ),
+    );
+    if (liquid) {
+      _GlassRim.stroke(canvas, rim, dark, dynamicRim ? lens.tilt.value : null);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LensPaint old) =>
       old.dark != dark ||
-      old.lift != lift ||
-      old.sweep != sweep ||
-      old.thumb != thumb ||
-      old.shadow != shadow;
+      old.liquid != liquid ||
+      old.dynamicRim != dynamicRim ||
+      old.lens != lens;
 }

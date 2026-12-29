@@ -74,7 +74,7 @@ class TransferController extends ChangeNotifier {
       notifications = true,
       art = true,
       ctrlEnter = false;
-  bool floating = true, blur = true, liquid = true, tilt = true;
+  bool floating = true, blur = true, liquid = false, tilt = false;
   bool _draining = false, _wasOnline = false, _closed = false;
   int lastProgress = 0;
   String name = '', draft = '', issue = '';
@@ -130,8 +130,10 @@ class TransferController extends ChangeNotifier {
     art = profile['art'] != false;
     floating = profile['floating'] != false;
     blur = profile['blur'] != false;
-    liquid = profile['liquid'] != false;
-    tilt = profile['tilt'] != false;
+    // Older versions saved enabled flags even when settings were never opened.
+    // Move once to opt-in effects, then keep subsequent explicit selections.
+    liquid = profile['glassOptIn'] == true && profile['liquid'] == true;
+    tilt = profile['glassOptIn'] == true && profile['tilt'] == true;
     notifications = profile['notifications'] != false;
     ctrlEnter = profile['ctrlEnter'] == true;
     draft = profile['draft'] as String? ?? '';
@@ -209,6 +211,7 @@ class TransferController extends ChangeNotifier {
       'art': art,
       'floating': floating,
       'blur': blur,
+      'glassOptIn': true,
       'liquid': liquid,
       'tilt': tilt,
       'ctrlEnter': ctrlEnter,

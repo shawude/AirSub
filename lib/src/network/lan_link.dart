@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 
 part 'identity.dart';
+part 'discovery.dart';
 part 'session.dart';
 part 'transfer.dart';
 part 'metadata.dart';
@@ -36,7 +37,8 @@ class LanMessage {
 }
 
 class LanDevice {
-  const LanDevice(this.name, this.ip);
+  const LanDevice(this.name, this.ip, {this.invited = false});
+  final bool invited;
   final String name;
   final String ip;
 }
@@ -63,6 +65,7 @@ class LanLink {
     this.onReceipt,
     Uint8List? avatar,
     this.loopbackOnly = false,
+    this.interfaces,
     this._port = 47871,
   }) : _name = _displayName(name),
        _avatar = _thumbnail(avatar),
@@ -71,6 +74,7 @@ class LanLink {
 
   final bool host;
   final bool loopbackOnly;
+  final Future<List<LanInterface>?> Function()? interfaces;
   final Directory inbox;
   final void Function() onChanged;
   final Future<void> Function(LanMessage message) onMessage;
@@ -90,12 +94,29 @@ class LanLink {
   Timer? _timer;
   String? _query;
   int _epoch = 0;
+  int _attempt = 0;
   bool _dialing = false;
   bool _ready = false;
   String? _address;
   String? _error;
   List<String> _ips = const [];
-  final _nearby = <String, ({String name, DateTime seen})>{};
+  final _nearby = <String, _Candidate>{};
+  List<LanInterface> _routes = const [];
+  final _qrLifetime = Stopwatch();
+  String? _qrTicket;
+  bool get qrRequest => _session?.scanPending ?? false;
+  bool get pendingApproval => code != null || qrRequest;
+  String? get pairingQr {
+    if (!host ||
+        paired ||
+        connecting ||
+        !running ||
+        _ips.isEmpty ||
+        _qrTicket == null) {
+      return null;
+    }
+    return 'airsub://pair/1/${_ips.first}/${_identity!.pin}/$_qrTicket';
+  }
 
   int get port => _server?.port ?? _port;
   bool get running => _ready;
@@ -112,7 +133,8 @@ class LanLink {
   String? get error => _error;
   List<String> get localIps => _ips;
   List<LanDevice> get devices => [
-    for (final entry in _nearby.entries) LanDevice(entry.value.name, entry.key),
+    for (final entry in _nearby.entries)
+      LanDevice(entry.value.name, entry.key, invited: entry.value.invited),
   ];
 
   _Session get _active {
@@ -160,7 +182,16 @@ class LanLink {
 
   void cancel(String id) => _session?.cancel(id);
   Future<void> confirm() async => _session?.confirm();
-  Future<void> reject() async => _session?.reject();
+  Future<void> reject() async {
+    if (_dialing && _session == null) {
+      _attempt++;
+      _dialing = false;
+      _address = null;
+      onChanged();
+      return;
+    }
+    await _session?.reject();
+  }
 
   void rename(String name) => updateProfile(name, _avatar);
 
@@ -202,12 +233,19 @@ class LanLink {
       await _initDiscovery(epoch);
       if (epoch != _epoch) return;
       _ready = true;
+      _renewTicket();
       onChanged();
       discover();
-      _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+      _timer = Timer.periodic(const Duration(seconds: 2), (t) {
         if (epoch != _epoch) return;
-        unawaited(_refreshIps(epoch));
-        discover();
+        if (t.tick % 3 == 0) unawaited(_refreshIps(epoch));
+        if (host &&
+            !paired &&
+            !connecting &&
+            _qrLifetime.elapsed >= _ticketDuration) {
+          refreshPairingQr();
+        }
+        if (!paired || t.tick % 3 == 0) discover();
       });
     } catch (e) {
       if (epoch != _epoch) return;
@@ -219,110 +257,62 @@ class LanLink {
     }
   }
 
-  Future<void> _refreshIps(int epoch) async {
-    try {
-      final ips = loopbackOnly
-          ? ['127.0.0.1']
-          : (await NetworkInterface.list(type: InternetAddressType.IPv4))
-                .expand((i) => i.addresses)
-                .map((a) => a.address)
-                .toSet()
-                .toList();
-      if (epoch != _epoch || ips.join(',') == _ips.join(',')) return;
-      _ips = List.unmodifiable(ips);
-      if (running) onChanged();
-    } on SocketException {
-      // The next poll will retry after a network change.
-    }
-  }
+  void discover() => _probe();
 
-  Future<void> _initDiscovery(int epoch) async {
-    try {
-      final socket = await RawDatagramSocket.bind(
-        loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4,
-        host ? port : 0,
-      );
-      if (epoch != _epoch) {
-        socket.close();
-        return;
-      }
-      _discovery = socket;
-      if (!host && !loopbackOnly) socket.broadcastEnabled = true;
-      socket.listen((event) {
-        if (event != RawSocketEvent.read || epoch != _epoch) return;
-        Datagram? data;
-        while ((data = socket.receive()) != null) {
-          _onDiscovery(socket, data!);
-        }
-      }, onError: (Object _) {});
-    } on SocketException {
-      // Direct IP and a known peer work without UDP.
+  bool invite(String ip) {
+    final target = _nearby[ip];
+    final udp = _discovery;
+    if (!host ||
+        !running ||
+        connecting ||
+        paired ||
+        udp == null ||
+        target == null ||
+        !target.fresh) {
+      return false;
     }
-  }
-
-  void _onDiscovery(RawDatagramSocket udp, Datagram packet) {
-    if (packet.data.length > 512 || !running) return;
     try {
-      final data = jsonDecode(utf8.decode(packet.data));
-      if (data is! Map || data['airsub'] != 1) return;
-      final nonce = data['query'];
-      if (nonce is! String || nonce.length != 16) return;
-      if (host && data['name'] == null) {
-        final reply = {
+      final message = utf8.encode(
+        jsonEncode({
           'airsub': 1,
-          'query': nonce,
+          'query': target.query,
           'name': _name,
           'pin': _identity!.pin,
-        };
-        udp.send(utf8.encode(jsonEncode(reply)), packet.address, packet.port);
-      } else if (!host && nonce == _query && data['name'] is String) {
-        final ip = packet.address.address;
-        final name = _displayName(data['name'] as String);
-        final known = _nearby[ip]?.name == name;
-        if (_nearby.length >= 64 && !known) return;
-        _nearby[ip] = (name: name, seen: DateTime.now());
-        if (!known) onChanged();
-        if (_peer?.pin == data['pin'] && paired && !online && !connecting) {
-          unawaited(connect(ip));
-        }
-      }
-    } on Object {
-      // Invalid replies and broadcast failures must not block manual pairing.
+          'invite': true,
+        }),
+      );
+      return udp.send(message, InternetAddress(ip), target.port) > 0;
+    } on SocketException {
+      return false;
     }
   }
 
-  void discover() {
-    if (!running || host || online || connecting) return;
-    final now = DateTime.now();
-    final count = _nearby.length;
-    _nearby.removeWhere((_, d) => now.difference(d.seen).inSeconds > 18);
-    if (count != _nearby.length) onChanged();
-    final udp = _discovery;
-    if (udp != null) {
-      _query = _random(12);
-      try {
-        udp.send(
-          utf8.encode(jsonEncode({'airsub': 1, 'query': _query})),
-          loopbackOnly
-              ? InternetAddress.loopbackIPv4
-              : InternetAddress('255.255.255.255'),
-          port,
-        );
-      } on SocketException {
-        /* Direct IP remains available. */
-      }
-    }
-    if (paired) {
-      final epoch = _epoch;
-      Timer(const Duration(milliseconds: 550), () {
-        if (epoch == _epoch && running && paired && !connecting && !online) {
-          unawaited(connect(_peer!.ip));
-        }
-      });
-    }
+  void refreshPairingQr() {
+    if (!host || !running || paired || connecting) return;
+    _renewTicket();
+    _error = null;
+    onChanged();
   }
 
-  Future<void> connect(String address) async {
+  Future<void> connectQr(String value) async {
+    if (host || !running || paired || connecting) return;
+    final qr = _parseQr(value);
+    if (qr == null) {
+      _error = '请扫描电脑端同频显示的配对二维码';
+      onChanged();
+      return;
+    }
+    // On a multi-homed desktop, favour its route discovered on this LAN.
+    // The authenticated TLS endpoint must still match the scanned pin.
+    final known = _nearby.entries
+        .where((e) => e.value.pin == qr.pin && e.value.fresh)
+        .firstOrNull;
+    await _connect(known?.key ?? qr.address, scan: qr);
+  }
+
+  Future<void> connect(String address) => _connect(address);
+
+  Future<void> _connect(String address, {_Scan? scan}) async {
     if (host || !running || connecting || online) return;
     final ip = InternetAddress.tryParse(address.trim());
     if (ip == null ||
@@ -336,7 +326,9 @@ class LanLink {
       return;
     }
     final epoch = _epoch;
+    final attempt = ++_attempt;
     final expected = _peer;
+    final expectedPin = scan?.pin ?? expected?.pin;
     _dialing = true;
     _address = ip.address;
     _error = null;
@@ -346,30 +338,31 @@ class LanLink {
         ip,
         port,
         context: SecurityContext(),
-        // The unpaired TLS connection can exchange the pairing handshake
-        // only. No user data is accepted before both users confirm the code.
+        // No QR ticket is sent unless this socket presents the scanned certificate.
         onBadCertificate: (cert) =>
-            expected == null || _pin(cert) == expected.pin,
+            expectedPin == null || _pin(cert) == expectedPin,
         timeout: const Duration(seconds: 5),
       );
-      if (epoch != _epoch || expected != _peer) {
+      if (epoch != _epoch || attempt != _attempt || expected != _peer) {
         socket.destroy();
         return;
       }
       final cert = socket.peerCertificate;
-      if (cert == null || (expected != null && _pin(cert) != expected.pin)) {
+      if (cert == null || (expectedPin != null && _pin(cert) != expectedPin)) {
         socket.destroy();
         throw const HandshakeException('证书不匹配');
       }
-      _attach(socket, _pin(cert));
+      _attach(socket, _pin(cert), ticket: scan?.ticket);
     } catch (e) {
-      if (epoch == _epoch) {
-        _error = e is HandshakeException
-            ? '设备身份已变化，请核对电脑并重新配对'
-            : '未连接到电脑，请检查网络和地址';
+      if (epoch == _epoch && attempt == _attempt) {
+        _error = e is HandshakeException && expectedPin != null
+            ? (scan == null ? '设备身份已变化，请核对电脑并重新配对' : '与二维码中的电脑不符，请重新扫码')
+            : scan != null
+            ? '已识别二维码，但电脑没有响应。请检查两端的局域网权限，确认电脑端同频已打开。'
+            : '未连接到同频，请确认电脑和手机在同一局域网';
       }
     } finally {
-      if (epoch == _epoch) {
+      if (epoch == _epoch && attempt == _attempt) {
         _dialing = false;
         _address = null;
         onChanged();
@@ -377,9 +370,9 @@ class LanLink {
     }
   }
 
-  void _attach(SecureSocket socket, String pin) {
+  void _attach(SecureSocket socket, String pin, {String? ticket}) {
     _error = null;
-    final session = _Session(this, socket, pin);
+    final session = _Session(this, socket, pin, ticket);
     _session = session;
     onChanged();
     unawaited(session.run());
@@ -388,6 +381,7 @@ class LanLink {
   void _detach(_Session session, String? error) {
     if (session != _session) return;
     _session = null;
+    if (_qrTicket == null) _renewTicket();
     _error = error;
     onChanged();
   }
@@ -396,6 +390,8 @@ class LanLink {
     _session?.close();
     _peer = null;
     _error = null;
+    _nearby.clear();
+    _renewTicket();
     await _store.clearPeer();
     onChanged();
   }
@@ -403,6 +399,9 @@ class LanLink {
   Future<void> stop() async {
     _epoch++;
     _ready = false;
+    _qrTicket = null;
+    _qrLifetime.stop();
+    _query = null;
     _timer?.cancel();
     _timer = null;
     _discovery?.close();

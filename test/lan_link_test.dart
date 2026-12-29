@@ -118,6 +118,98 @@ void main() {
     expect(phone.online, isFalse);
   });
 
+  test('按系统选择首选网卡，保留有效备用地址并按实际掩码计算广播地址', () {
+    final routes = LanInterface.ranked(const [
+      LanInterface('169.254.0.7', 16),
+      LanInterface('127.0.0.1', 8),
+      LanInterface('192.168.77.4', 24),
+      LanInterface('10.7.19.85', 20, preferred: true),
+      LanInterface('10.7.19.85', 20),
+    ]);
+    expect(routes.map((r) => r.ip), ['10.7.19.85', '192.168.77.4']);
+    expect(routes.first.broadcast, '10.7.31.255');
+    expect(routes.last.broadcast, '192.168.77.255');
+    expect(const LanInterface('192.168.1.9', 32).broadcast, isNull);
+  });
+
+  test('附近设备双向发现，邀请不会直接配对', () async {
+    await _until(() => phone.devices.isNotEmpty && desktop.devices.isNotEmpty);
+    expect(desktop.devices.single.name, '我的手机');
+    expect(desktop.invite(desktop.devices.single.ip), isTrue);
+    await _until(() => phone.devices.single.invited);
+    expect(phone.paired || desktop.paired || phone.connecting, isFalse);
+    await pair();
+    expect(phone.devices, isEmpty);
+    expect(desktop.devices, isEmpty);
+  });
+
+  test('扫码固定目标并由电脑确认一次，确认前双方均不能传输', () async {
+    final qr = desktop.pairingQr!;
+    expect(qr, startsWith('airsub://pair/1/127.0.0.1/'));
+    await phone.connectQr(qr);
+    await _until(() => desktop.qrRequest);
+    expect(desktop.peerName, '我的手机');
+    expect(desktop.pendingApproval, isTrue);
+    expect(phone.pendingApproval, isFalse);
+    expect(phone.code, isNull);
+    expect(phone.online || desktop.online, isFalse);
+    await expectLater(phone.sendText('pre', '未确认'), blocked);
+    await desktop.confirm();
+    await _until(() => phone.online && desktop.online);
+    expect(phone.peerKey, desktop.peerKey);
+    expect(desktop.pairingQr, isNull);
+    await phone.sendText('post', '已扫码');
+    expect(receivedDesktop.single.text, '已扫码');
+    final samePort = desktop.port;
+    await phone.stop();
+    await desktop.stop();
+    desktop = makeLink(true, port: samePort);
+    await desktop.start();
+    await phone.start();
+    await _until(() => phone.online && desktop.online);
+  });
+
+  test('拒绝、刷新后二维码立即失效，手动配对仍可用', () async {
+    var old = desktop.pairingQr!;
+    await phone.connectQr(old);
+    await _until(() => desktop.qrRequest);
+    await desktop.reject();
+    await _until(() => !phone.connecting && !desktop.connecting);
+    expect(desktop.pairingQr, isNot(old));
+    for (var i = 0; i < 2; i++) {
+      if (i == 1) {
+        old = desktop.pairingQr!;
+        desktop.refreshPairingQr();
+        expect(desktop.pairingQr, isNot(old));
+      }
+      await phone.connectQr(old);
+      await _until(() => !phone.connecting && !desktop.connecting);
+      expect(
+        phone.paired || desktop.paired || desktop.pendingApproval,
+        isFalse,
+      );
+      expect(phone.error, contains('失效'));
+    }
+    await pair();
+  });
+
+  test('扫码拒绝错误证书、非本应用内容和无效目标', () async {
+    final qr = desktop.pairingQr!;
+    for (final bad in [
+      'https://example.net',
+      qr.replaceFirst('127.0.0.1', '0.0.0.0'),
+      '$qr?name=bad',
+      qr.substring(1),
+    ]) {
+      await phone.connectQr(bad);
+      expect(phone.error, contains('二维码'));
+      expect(phone.connecting, isFalse);
+    }
+    await phone.connectQr(qr.replaceFirst(RegExp(r'[a-f\d]{64}'), '0' * 64));
+    expect(phone.error, contains('不符'));
+    expect(desktop.pendingApproval || desktop.paired || phone.paired, isFalse);
+  });
+
   test('已配对的手机拒绝同一地址上更换过身份的电脑', () async {
     await pair();
     final port = desktop.port;

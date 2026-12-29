@@ -9,6 +9,7 @@
 
 #include <utility>
 
+#include "lan_interfaces.h"
 #include "resource.h"
 #include "utils.h"
 
@@ -357,6 +358,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
   };
   if (method == "deviceName") {
     reply->Success(Value(DeviceName()));
+  } else if (method == "lanInterfaces") {
+    reply->Success(Value(LanInterfaces()));
   } else if (method == "isForeground") {
     reply->Success(Value(IsForeground()));
   } else if (method == "secureViewer") {

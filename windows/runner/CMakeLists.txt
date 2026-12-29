@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "window_chrome.cpp"
   "desktop_bridge.cpp"
+  "lan_interfaces.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -36,7 +37,7 @@ target_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE dwmapi shell32 ole32 uuid comctl32)
+target_link_libraries(${BINARY_NAME} PRIVATE dwmapi shell32 ole32 uuid comctl32 iphlpapi ws2_32)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

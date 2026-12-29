@@ -53,12 +53,15 @@ Stream<({bool binary, Uint8List data})> _decode(
 enum _Stage { welcome, hello, reveal, waiting, saving, issued, profile, live }
 
 class _Session {
-  _Session(this.owner, this.socket, this.pin)
+  _Session(this.owner, this.socket, this.pin, this.ticket)
     : ip = socket.remoteAddress.address,
       _stage = owner.host ? _Stage.hello : _Stage.welcome;
   final LanLink owner;
   final SecureSocket socket;
   final String ip, pin;
+  final String? ticket;
+  bool get scanPending =>
+      owner.host && _stage == _Stage.waiting && !_localOk && code == null;
   _Stage _stage;
   bool _closed = false;
   bool _localOk = false, _remoteOk = false;
@@ -169,6 +172,7 @@ class _Session {
   Future<void> _handshake(String op, _Json item) async {
     if (op == 'reject') throw const LanException('对方取消了配对');
     if (op == 'mismatch') throw _credentialError;
+    if (op == 'qrExpired') throw const LanException('二维码已失效，请重新扫码');
     final pairing = owner._peer;
     switch (_stage) {
       case _Stage.welcome:
@@ -186,12 +190,30 @@ class _Session {
             ..._hello,
             'proof': _proof(pairing.key, pin, _field(item, 'challenge')),
           });
+        } else if (ticket != null) {
+          _timeout(90);
+          _stage = _Stage.waiting;
+          _localOk = true;
+          await send({'op': 'qrHello', ..._hello, 'ticket': ticket});
         } else {
           _stage = _Stage.reveal;
           _commitment = _field(item, 'commit');
           await send({'op': 'hello', ..._hello, 'nonce': _hostRandom});
         }
       case _Stage.hello:
+        if (op == 'qrHello' && pairing == null) {
+          _negotiate(item);
+          if (!owner._consumeTicket(_field(item, 'ticket', max: 32))) {
+            await send({'op': 'qrExpired'});
+            close();
+            return;
+          }
+          _timeout(90);
+          _stage = _Stage.waiting;
+          _remoteOk = true;
+          owner.onChanged();
+          return;
+        }
         if (op != 'hello') throw _invalid;
         _negotiate(item);
         if (pairing != null) {
@@ -315,6 +337,8 @@ class _Session {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
+    owner._nearby.clear();
+    owner._qrTicket = null;
     if (_profileDirty) syncProfile();
     _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
       if (_activity.elapsed.inSeconds > 42) {

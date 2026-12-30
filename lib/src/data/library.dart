@@ -4,6 +4,8 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:sembast/sembast_io.dart';
 
+import 'photo_group.dart';
+
 enum Delivery { queued, sending, sent, failed, cancelled }
 
 enum Appearance { system, light, dark }
@@ -50,6 +52,38 @@ class Receipt {
   );
 }
 
+// Attachment type is independent of transfer state. Older history records
+// carry their original filenames, so no migration or wire change is needed.
+const _photos = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'};
+const _movies = {'.mp4', '.mov', '.m4v', '.webm', '.mkv'};
+
+bool isPrivateMediaName(String name) {
+  final ext = p.extension(name).toLowerCase();
+  return _photos.contains(ext) || _movies.contains(ext);
+}
+
+bool isPhotoName(String name) => const {
+  ..._photos,
+  '.avif',
+  '.heic',
+  '.heif',
+  '.jfif',
+  '.jpe',
+  '.tif',
+  '.tiff',
+}.contains(p.extension(name).toLowerCase());
+
+bool isVideoName(String name) => const {
+  ..._movies,
+  '.avi',
+  '.wmv',
+  '.3gp',
+  '.mpeg',
+  '.mpg',
+  '.m2ts',
+  '.flv',
+}.contains(p.extension(name).toLowerCase());
+
 class Entry {
   Entry({
     required this.id,
@@ -64,6 +98,7 @@ class Entry {
     this.note,
     this.peerKey,
     this.replyTo,
+    this.photoGroup,
     this.burnSeconds = 0,
     this.imageOnly = false,
     this.videoOnly = false,
@@ -77,18 +112,13 @@ class Entry {
   final DateTime storedAt;
   String? peerKey;
   final String? replyTo;
+  final PhotoGroup? photoGroup;
   final String? text, fileName;
   String? path;
   final int burnSeconds;
   final bool imageOnly, videoOnly;
   bool canReceipt;
-  bool get video => const {
-    '.mp4',
-    '.mov',
-    '.m4v',
-    '.webm',
-    '.mkv',
-  }.contains(p.extension(fileName ?? '').toLowerCase());
+  bool get video => !ephemeral && fileName != null && isVideoName(fileName!);
   DateTime? readAt;
   bool get ephemeral => burnSeconds > 0;
   bool get unread => !mine && !ephemeral && readAt == null && canReceipt;
@@ -99,14 +129,7 @@ class Entry {
   Delivery delivery;
   String? note;
   int transferred = 0;
-  bool get picture => const {
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.gif',
-    '.bmp',
-    '.webp',
-  }.contains(p.extension(fileName ?? '').toLowerCase());
+  bool get picture => !ephemeral && fileName != null && isPhotoName(fileName!);
   bool get active =>
       delivery == Delivery.sending || delivery == Delivery.queued;
   String get preview => ephemeral ? '阅后即焚' : text ?? fileName ?? '文件';
@@ -127,6 +150,7 @@ class Entry {
     'storedAt': storedAt.microsecondsSinceEpoch,
     'peer': peerKey,
     if (replyTo != null) 'replyTo': replyTo,
+    if (picture) 'photos': ?photoGroup?.toMap(),
     'burn': burnSeconds,
     'imageOnly': imageOnly,
     'videoOnly': videoOnly,
@@ -148,6 +172,7 @@ class Entry {
       text: v['text'] as String?,
       peerKey: v['peer'] as String?,
       replyTo: v['replyTo'] as String?,
+      photoGroup: PhotoGroup.parse(v['photos']),
       burnSeconds: (v['burn'] as int?) ?? 0,
       imageOnly: v['imageOnly'] == true,
       videoOnly: v['videoOnly'] == true,
@@ -195,6 +220,15 @@ class Library {
 
   Future<void> save(Entry e) async {
     await _entries.record(e.id).put(db, e.toMap());
+  }
+
+  Future<void> saveBatch(List<Entry> entries) async {
+    if (entries.length == 1) return save(entries.single);
+    await db.transaction((tx) async {
+      for (final entry in entries) {
+        await _entries.record(entry.id).put(tx, entry.toMap());
+      }
+    });
   }
 
   Future<void> remove(Entry e) async {

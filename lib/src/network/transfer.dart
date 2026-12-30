@@ -23,11 +23,13 @@ class _Incoming {
     this.burnSeconds,
     this.replyTo,
     this.video,
+    this.photoGroup,
   );
   final DateTime? sentAt;
   final int burnSeconds;
   final String? replyTo;
   final bool video;
+  final PhotoGroup? photoGroup;
   final String id, name;
   final int size;
   final File part;
@@ -48,6 +50,13 @@ class _Incoming {
   // _decode alternates between two buffers. Hold only the last frame
   // until its disk write completes, overlapping I/O with TLS reception.
   Future<void> append(Uint8List frame) async {
+    // Phone-to-PC trials favoured back-pressure at every frame on the
+    // Windows sink. Keep that cadence and reuse the decoder's storage.
+    if (Platform.isWindows) {
+      await writer.writeFrom(frame);
+      bytes += frame.length;
+      return;
+    }
     if (_pendingWrite != null) await drain();
     if (canceled) return;
     _pendingWrite = writer
@@ -72,6 +81,7 @@ class _Incoming {
     int burnSeconds,
     String? replyTo,
     bool video,
+    PhotoGroup? photoGroup,
   ) async {
     await inbox.create(recursive: true);
     final file = File(p.join(inbox.path, '.airsub-${_random(18)}.part'));
@@ -88,6 +98,7 @@ class _Incoming {
         burnSeconds,
         replyTo,
         video,
+        photoGroup,
       );
     } catch (_) {
       try {
@@ -252,6 +263,7 @@ extension _Transfer on _Session {
     int burnSeconds,
     String? replyTo,
     bool video,
+    PhotoGroup? photoGroup,
   ) => _sending(id, (outbound) async {
     _checkBurn(burnSeconds);
     if (video && (burnSeconds == 0 || !_privateVideo)) {
@@ -281,6 +293,7 @@ extension _Transfer on _Session {
       if (burnSeconds != 0) 'burnSeconds': burnSeconds,
       'id': id,
       'name': wireName,
+      if (burnSeconds == 0) 'photos': ?photoGroup?.toMap(),
       'size': size,
     });
     await outbound.accepted.future.timeout(const Duration(seconds: 30));
@@ -426,6 +439,7 @@ extension _Transfer on _Session {
               seconds,
               replyTo,
               video,
+              private ? null : PhotoGroup.parse(record['photos']),
             );
             owner.onProgress(id, 0, size);
             await send({'op': 'ready', 'id': id});
@@ -460,6 +474,7 @@ extension _Transfer on _Session {
               sentAt: current.sentAt,
               burnSeconds: current.burnSeconds,
               replyTo: current.replyTo,
+              photoGroup: current.photoGroup,
               video: current.video,
               path: file.path,
               size: current.size,

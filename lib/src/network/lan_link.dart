@@ -10,6 +10,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 
+import '../data/photo_group.dart';
+
 part 'identity.dart';
 part 'discovery.dart';
 part 'session.dart';
@@ -27,6 +29,7 @@ class LanMessage {
     this.sentAt,
     this.burnSeconds = 0,
     this.replyTo,
+    this.photoGroup,
     this.video = false,
   });
   final String id;
@@ -42,6 +45,7 @@ class LanMessage {
 
   /// Opaque original message ID; no quoted text or attachment is sent.
   final String? replyTo;
+  final PhotoGroup? photoGroup;
 }
 
 class LanDevice {
@@ -181,6 +185,7 @@ class LanLink {
     DateTime? sentAt,
     int burnSeconds = 0,
     String? replyTo,
+    PhotoGroup? photoGroup,
     bool video = false,
   }) async => _active.sendFile(
     id,
@@ -190,6 +195,7 @@ class LanLink {
     burnSeconds,
     replyTo,
     video,
+    photoGroup,
   );
 
   Future<void> sendReceipt(String id, String type, DateTime at) async =>

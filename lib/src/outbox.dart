@@ -86,15 +86,16 @@ extension ComposerOutbox on TransferController {
     DateTime nextTime() => now.add(Duration(microseconds: entries.length));
     try {
       if (text.isNotEmpty) {
+        final id = newId();
         File? file;
         if (burn) {
           file = await _privateFile('.txt');
           owned[file] = null;
-          await file.writeAsString(text, flush: true);
+          await _storeText(id, file, text);
         }
         entries.add(
           Entry(
-            id: newId(),
+            id: id,
             mine: true,
             date: nextTime(),
             peerKey: key,
@@ -130,7 +131,7 @@ extension ComposerOutbox on TransferController {
             file = File(p.join(folder.path, name));
           }
           owned[file] = null;
-          if (_pickerFile(src, home)) {
+          if ((!burn || vault == null) && _pickerFile(src, home)) {
             // Imported URIs are already private copies on the same volume.
             // Moving one into its final directory avoids another full read
             // and write, including large disappearing videos.
@@ -141,7 +142,11 @@ extension ComposerOutbox on TransferController {
               // Fall back to a copy on a different mount.
             }
           }
-          if (owned[file] == null) await src.copy(file.path);
+          if (burn && vault != null) {
+            await PrivatePayload(vault!, id).sealFile(src, file);
+          } else if (owned[file] == null) {
+            await src.copy(file.path);
+          }
         } else {
           // Detect locked or unreadable sources before committing any siblings.
           final handle = await src.open();
@@ -159,7 +164,7 @@ extension ComposerOutbox on TransferController {
             photoGroup: group != null && isPhotoName(name)
                 ? PhotoGroup(group, photoIndex++, photoCount)
                 : null,
-            size: await file.length(),
+            size: burn ? stat.size : await file.length(),
             burnSeconds: seconds,
             imageOnly: image,
             videoOnly: burn && !image,

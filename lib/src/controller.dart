@@ -11,6 +11,7 @@ import 'data/local_vault.dart';
 import 'data/message_alerts.dart';
 import 'data/platform_bridge.dart';
 import 'data/photo_group.dart';
+import 'data/private_payload.dart';
 import 'data/window_frame.dart';
 import 'data/transfer_rate.dart';
 import 'network/lan_link.dart';
@@ -112,6 +113,8 @@ class TransferController extends ChangeNotifier {
   final _seen = <String>{};
   final _pending = <String, Receipt>{};
   final _opening = <String>{};
+  final _playback = <Entry, File>{};
+  final _abandoned = <Entry>{};
   final _sealing = <String, Future<void>>{};
   void Function(Entry)? onSealing;
   final _removals = <String, Future<void>>{};
@@ -513,7 +516,7 @@ class TransferController extends ChangeNotifier {
     if (burn && !image) {
       final file = await _privateFile('.txt');
       try {
-        await file.writeAsString(raw.text!, flush: true);
+        await _storeText(raw.id, file, raw.text!);
       } catch (_) {
         await file.delete();
         rethrow;
@@ -645,7 +648,7 @@ class TransferController extends ChangeNotifier {
           }
           e.canReceipt = link.supportsReceipts;
           if (e.text != null || e.ephemeral && !e.imageOnly && !e.videoOnly) {
-            final value = e.text ?? await File(e.path!).readAsString();
+            final value = e.text ?? await _readPrivateText(e);
             if (!_live(e) ||
                 e.delivery == Delivery.cancelled ||
                 switching ||
@@ -922,6 +925,9 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    for (final e in _playback.keys.toList()) {
+      await closeVideo(e);
+    }
     for (final e
         in _allMessages
             .where((e) => e.ephemeral && !e.mine && e.readAt != null)

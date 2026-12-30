@@ -167,7 +167,8 @@ extension _BurnUI on _Home {
     if (route != null && route.isActive) route.navigator?.removeRoute(route);
     _loadingPrivate.remove(e);
     _disclosed.remove(e)?.dispose();
-    if (e.videoOnly || e.video) unawaited(_InlineVideoState.release(e));
+    if (e.videoOnly) unawaited(c.closeVideo(e));
+    if (e.video) unawaited(_InlineVideoState.release(e));
     _restoreCapture();
   }
 
@@ -179,6 +180,9 @@ extension _BurnUI on _Home {
 
   void dismissDisclosures({bool rebuild = true}) {
     if (_disclosed.isEmpty && _loadingPrivate.isEmpty) return;
+    for (final e in _loadingPrivate.where((e) => e.videoOnly)) {
+      unawaited(c.closeVideo(e));
+    }
     _loadingPrivate.clear();
     for (final e in _disclosed.keys.toList()) {
       closeDisclosure(e, rebuild: false);

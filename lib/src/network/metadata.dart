@@ -126,13 +126,18 @@ Future<bool> _privateMedia(
   String path,
   String? name, {
   required bool video,
+  PrivatePayload? payload,
 }) async {
   final ext = p.extension(name ?? path).toLowerCase();
   RandomAccessFile? source;
   try {
     source = await File(path).open();
-    if (!_mediaAllowed(ext, await source.length(), video)) return false;
-    final bytes = await source.read(video ? 4096 : 64);
+    final stored = await source.length();
+    final size = payload == null ? stored : PrivatePayload.clearLength(stored);
+    if (!_mediaAllowed(ext, size, video)) return false;
+    final bytes = payload == null
+        ? await source.read(video ? 4096 : 64)
+        : await payload.readRecord(source, size, 0);
     if (video) return bytes.length >= 12 && _videoSignature(bytes, ext);
     if (bytes.length < 12) return false;
     final data = ByteData.sublistView(bytes);
@@ -148,6 +153,8 @@ Future<bool> _privateMedia(
             bytes[5] == 97,
       _ => false,
     };
+  } on VaultUnavailable {
+    return false;
   } on FileSystemException {
     return false;
   } finally {

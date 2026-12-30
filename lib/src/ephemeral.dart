@@ -27,6 +27,24 @@ extension MessageLifecycle on TransferController {
       } else if (e.path == null || !await File(e.path!).exists()) {
         await destroy(e);
       }
+      if (vault != null &&
+          _live(e) &&
+          e.path != null &&
+          !PrivatePayload.encrypted(e.path!)) {
+        final previous = File(e.path!);
+        if (previous.parent.path != _burnDir.path) {
+          throw const VaultUnavailable();
+        }
+        final next = await _privateFile(p.extension(previous.path));
+        await PrivatePayload(vault!, e.id).sealFile(previous, next);
+        if (!_live(e)) {
+          await next.delete();
+          continue;
+        }
+        e.path = next.path;
+        await library.save(e);
+        await previous.delete();
+      }
     }
     // Only this private directory is owned by the expiring-message feature.
     // The picker source, public Downloads and normal chat files stay intact.
@@ -47,10 +65,77 @@ extension MessageLifecycle on TransferController {
     }
   }
 
-  Future<File> _privateFile(String extension) async {
+  Future<File> _privateFile(String extension, {bool playback = false}) async {
     final folder = await _burnDir.create(recursive: true);
-    return File(p.join(folder.path, '${newId()}$extension'))
+    final marker = playback || vault == null ? '' : PrivatePayload.marker;
+    return File(p.join(folder.path, '${newId()}$marker$extension'))
         .create(exclusive: true);
+  }
+
+  Future<void> _storeBytes(String id, File target, Uint8List bytes) async {
+    final key = vault;
+    if (key == null) {
+      await target.writeAsBytes(bytes, flush: true);
+    } else {
+      await PrivatePayload(key, id).writeBytes(target, bytes);
+    }
+  }
+
+  Future<void> _storeText(String id, File target, String text) async {
+    final data = utf8.encode(text);
+    try {
+      await _storeBytes(id, target, data);
+    } finally {
+      data.fillRange(0, data.length, 0);
+    }
+  }
+
+  Future<Uint8List> _readPrivate(Entry entry) async {
+    final f = File(entry.path!);
+    if (!entry.ephemeral || f.parent.path != _burnDir.path) {
+      throw const VaultUnavailable();
+    }
+    final key = vault;
+    if (key == null) return f.readAsBytes();
+    if (!PrivatePayload.encrypted(f.path)) throw const VaultUnavailable();
+    return PrivatePayload(
+      key,
+      entry.id,
+    ).readBytes(f, maximum: entry.imageOnly ? 32 * 1024 * 1024 : 1024 * 1024);
+  }
+
+  Future<String> _readPrivateText(Entry entry) async {
+    final data = await _readPrivate(entry);
+    try {
+      return utf8.decode(data);
+    } finally {
+      data.fillRange(0, data.length, 0);
+    }
+  }
+
+  Future<void> _removePlayback(File file) async {
+    if (file.parent.path != _burnDir.path ||
+        PrivatePayload.encrypted(file.path)) {
+      return;
+    }
+    for (int attempt = 0; attempt < 5; attempt++) {
+      try {
+        await file.delete();
+        return;
+      } on PathNotFoundException {
+        return;
+      } on FileSystemException {
+        await Future<void>.delayed(Duration(milliseconds: 80 * (attempt + 1)));
+      }
+    }
+    onNotice?.call('播放临时文件将在下次启动时清理');
+  }
+
+  Future<void> closeVideo(Entry e) async {
+    if (_opening.contains(e.id)) _abandoned.add(e);
+    final temporary = _playback.remove(e);
+    await releaseVideo?.call(e);
+    if (temporary != null) await _removePlayback(temporary);
   }
 
   Future<void> _discardPayload(Entry e) async {
@@ -58,7 +143,7 @@ extension MessageLifecycle on TransferController {
     if (!e.ephemeral || path == null || !p.isWithin(_burnDir.path, path)) {
       return;
     }
-    if (e.videoOnly) await releaseVideo?.call(e);
+    if (e.videoOnly) await closeVideo(e);
     final f = File(path);
     try {
       if (e.videoOnly) {
@@ -236,7 +321,7 @@ extension MessageLifecycle on TransferController {
       return null;
     }
     try {
-      final payload = await File(e.path!).readAsBytes();
+      final payload = await _readPrivate(e);
       if (!foreground || !_live(e) || e.peerKey != link.peerKey) {
         payload.fillRange(0, payload.length, 0);
         return null;
@@ -304,11 +389,12 @@ extension MessageLifecycle on TransferController {
     final key = link.peerKey;
     final parent = replyTo;
     final file = await _privateFile('.png');
+    final id = newId();
     try {
-      await file.writeAsBytes(png, flush: true);
+      await _storeBytes(id, file, png);
       await _queueAll([
         Entry(
-          id: newId(),
+          id: id,
           replyTo: parent,
           date: DateTime.now(),
           mine: true,

@@ -29,9 +29,9 @@ extension PrivateActions on TransferController {
             try {
               if (text != null) {
                 copy = await _privateFile('.txt');
-                await copy.writeAsString(text, flush: true);
+                await _storeText(e.id, copy, text);
               } else if (e.path != null && (e.picture || e.video)) {
-                copy = await _mediaCopy(e.path!, name: e.fileName);
+                copy = await _mediaCopy(e.id, e.path!, name: e.fileName);
               } else {
                 throw const FormatException('只支持文字、图片或视频');
               }
@@ -111,13 +111,15 @@ extension PrivateActions on TransferController {
     return image;
   }
 
-  Future<File> _mediaCopy(String source, {String? name}) async {
+  Future<File> _mediaCopy(String id, String source, {String? name}) async {
     await _validateBurnMedia(source, name: name);
     final result = await _privateFile(
       p.extension(name ?? source).toLowerCase(),
     );
     try {
-      return await File(source).copy(result.path);
+      if (vault == null) return await File(source).copy(result.path);
+      await PrivatePayload(vault!, id).sealFile(File(source), result);
+      return result;
     } catch (_) {
       if (await result.exists()) await result.delete();
       rethrow;
@@ -136,7 +138,7 @@ extension PrivateActions on TransferController {
         !p.isWithin(_burnDir.path, e.path!)) {
       return null;
     }
-    final bytes = await File(e.path!).readAsBytes();
+    final bytes = await _readPrivate(e);
     if (!foreground || !_live(e)) {
       bytes.fillRange(0, bytes.length, 0);
       return null;
@@ -159,20 +161,41 @@ extension PrivateActions on TransferController {
         !_opening.add(e.id)) {
       return null;
     }
+    File? temporary;
+    bool active() =>
+        foreground && _live(e) && !_abandoned.contains(e) && belongsToPeer(e);
     try {
       if (!await File(path).exists()) {
         await destroy(e);
         return null;
       }
-      if (!foreground || !_live(e)) return null;
+      if (!active()) return null;
+      final key = vault;
+      if (key != null) {
+        if (!PrivatePayload.encrypted(path)) throw const VaultUnavailable();
+        final running = _playback[e];
+        if (running != null) return running.path;
+        temporary = await _privateFile(p.extension(path), playback: true);
+        await PrivatePayload(key, e.id).playback(File(path), temporary);
+        if (!active()) return null;
+      }
       if (!e.mine) {
         await _readOrOpen(e, 'opened', DateTime.now());
-        if (e.readAt == null || !_live(e)) return null;
+        if (e.readAt == null || !active()) {
+          if (e.readAt != null) await destroy(e);
+          return null;
+        }
         _arm(e);
       }
-      return path;
+      if (temporary == null) return path;
+      _playback[e] = temporary;
+      final result = temporary.path;
+      temporary = null;
+      return result;
     } finally {
       _opening.remove(e.id);
+      _abandoned.remove(e);
+      if (temporary != null) await _removePlayback(temporary);
     }
   }
 }

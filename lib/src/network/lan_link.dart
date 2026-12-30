@@ -12,6 +12,7 @@ import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 
 import '../data/local_vault.dart';
 import '../data/photo_group.dart';
+import '../data/private_payload.dart';
 
 part 'identity.dart';
 part 'discovery.dart';

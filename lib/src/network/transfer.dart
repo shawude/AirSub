@@ -30,6 +30,7 @@ class _Incoming {
     this.resumable,
     this.bytes,
     this.prefix,
+    this.protectedSink,
   );
   final DateTime? sentAt;
   final int burnSeconds;
@@ -38,6 +39,7 @@ class _Incoming {
   final PhotoGroup? photoGroup;
   final String id, name;
   final int size;
+  final PrivatePayloadSink? protectedSink;
   final File part;
   final RandomAccessFile writer;
   final Directory destination;
@@ -59,6 +61,11 @@ class _Incoming {
   // _decode alternates between two buffers. Hold only the last frame
   // until its disk write completes, overlapping I/O with TLS reception.
   Future<void> append(Uint8List frame) async {
+    if (protectedSink case final sink?) {
+      await sink.add(frame);
+      bytes += frame.length;
+      return;
+    }
     // Phone-to-PC trials favoured back-pressure at every frame on the
     // Windows sink. Keep that cadence and reuse the decoder's storage.
     if (Platform.isWindows) {
@@ -92,6 +99,7 @@ class _Incoming {
     bool video,
     PhotoGroup? photoGroup,
     File? retained,
+    PrivatePayload? payload,
   ) async {
     await inbox.create(recursive: true);
     final file =
@@ -137,6 +145,7 @@ class _Incoming {
         retained != null,
         offset,
         digest,
+        payload == null ? null : PrivatePayloadSink(payload, writer, size),
       );
     } catch (_) {
       if (offset == 0) {
@@ -177,9 +186,15 @@ class _Incoming {
     await writer.close();
     closed = true;
     if (burnSeconds != 0 &&
-        !await _privateMedia(part.path, name, video: video)) {
+        !await _privateMedia(
+          part.path,
+          name,
+          video: video,
+          payload: protectedSink?.payload,
+        )) {
       throw const FileSystemException('阅后媒体格式不匹配');
     }
+    final marker = protectedSink == null ? '' : PrivatePayload.marker;
     final base = p.basenameWithoutExtension(name);
     final ext = p.extension(name);
     for (var i = 0; i < 10000; i++) {
@@ -187,7 +202,9 @@ class _Incoming {
       final target = File(
         p.join(
           destination.path,
-          burnSeconds == 0 ? candidate : '${_random(18)}${ext.toLowerCase()}',
+          burnSeconds == 0
+              ? candidate
+              : '${_random(18)}$marker${ext.toLowerCase()}',
         ),
       );
       // Reserve with exclusive create instead of exists-then-write. Never
@@ -212,6 +229,7 @@ class _Incoming {
   }
 
   Future<void> discard() async {
+    protectedSink?.clear();
     await _pendingWrite;
     if (!closed) {
       try {
@@ -283,6 +301,9 @@ extension _Transfer on _Session {
       await _abort(id);
       close(_tooSlow);
       throw const LanException(_tooSlow);
+    } on VaultUnavailable {
+      await _abort(id);
+      throw const LanException('阅后文件无法解锁');
     } on FileSystemException {
       await _abort(id);
       throw const LanException('源文件无法读取或已移动');
@@ -333,13 +354,27 @@ extension _Transfer on _Session {
     if (video && (burnSeconds == 0 || !_privateVideo)) {
       throw const LanException('当前连接不支持阅后即焚视频');
     }
-    final size = await file.length();
+    final key = owner._store.vault;
+    final payload =
+        burnSeconds != 0 &&
+            key != null &&
+            p.isWithin(owner._burn.path, file.path) &&
+            PrivatePayload.encrypted(file.path)
+        ? PrivatePayload(key, id)
+        : null;
+    final stored = await file.length();
+    final size = payload == null ? stored : PrivatePayload.clearLength(stored);
     final resumable = burnSeconds == 0 && size >= _resumeMinimum;
     var wireName = _fileName(name);
     if (burnSeconds != 0) {
       final ext = p.extension(name).toLowerCase();
       if (!_mediaAllowed(ext, size, video) ||
-          !await _privateMedia(file.path, name, video: video)) {
+          !await _privateMedia(
+            file.path,
+            name,
+            video: video,
+            payload: payload,
+          )) {
         throw LanException(
           video ? '请选择支持的视频，最大 512 MiB' : '请选择支持的图片，最大 32 MiB',
         );
@@ -392,7 +427,9 @@ extension _Transfer on _Session {
       }
 
       while (bytes < size && !outbound.result.isCompleted) {
-        final data = await reader.read(min(size - bytes, batch));
+        final data = payload == null
+            ? await reader.read(min(size - bytes, batch))
+            : await payload.readRecord(reader, size, bytes);
         if (flushing != null) {
           await flushing;
           report();
@@ -549,6 +586,9 @@ extension _Transfer on _Session {
               private ? null : PhotoGroup.parse(record['photos']),
               !private && record['resume'] == true
                   ? owner._checkpoint(id, name, size)
+                  : null,
+              private && owner._store.vault != null
+                  ? PrivatePayload(owner._store.vault!, id)
                   : null,
             );
             final offset = _in!.bytes;

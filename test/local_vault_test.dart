@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:airsub/src/data/local_vault.dart';
 import 'package:airsub/src/data/private_payload.dart';
 import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/network/lan_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -414,4 +415,134 @@ void main() {
     }
     key.dispose();
   });
+  test('加密双端收发阅后文字图片和视频，隐藏、提前销毁和转换后不留下可读副本', () async {
+    final peers = <TransferController>[];
+    Future<TransferController> open(String label, int port) async {
+      final home = Directory(p.join(root.path, label));
+      final vault = await _KeyHost().open(home);
+      final c = TransferController(
+        desktop: port == 0,
+        loopback: true,
+        testPort: port,
+        home: home,
+        inbox: Directory(p.join(home.path, 'inbox')),
+        vault: vault,
+        library: await Library.open(home, vault: vault),
+      );
+      peers.add(c);
+      await c.init();
+      await c.start();
+      return c;
+    }
+
+    Future<void> until(bool Function() ready) async {
+      final timer = Stopwatch()..start();
+      while (!ready()) {
+        if (timer.elapsed.inSeconds > 12) fail('收发超时');
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+    }
+
+    try {
+      final a = await open('desktop', 0);
+      final b = await open('phone', a.link.port);
+      await b.link.connectQr(a.link.pairingQr!);
+      await until(() => a.link.qrRequest);
+      await a.link.confirm();
+      await until(() => a.link.online && b.link.online);
+      final photo = await File('assets/avatar.png')
+          .copy(p.join(root.path, 'source.png'));
+      final movie = await File(p.join(root.path, 'source.mp4')).writeAsBytes([
+        0,
+        0,
+        0,
+        24,
+        ...ascii.encode('ftypisom'),
+        0,
+        0,
+        0,
+        0,
+        ...ascii.encode('isommp42'),
+        ...Uint8List(259333),
+      ]);
+      const text = '临时预览不持久化-4352';
+      a.setBurnMode(true, '');
+      await a.enqueueBatch(text, [photo.path, movie.path]);
+      await until(
+        () =>
+            b.messages.length == 3 && a.messages.last.delivery == Delivery.sent,
+      );
+      for (final c in peers) {
+        final items = c.messages;
+        expect(
+          items.every((m) => m.ephemeral && PrivatePayload.encrypted(m.path!)),
+          isTrue,
+        );
+        expect(
+          await File(items.first.path!).readAsBytes(),
+          isNot(orderedEquals(utf8.encode(text))),
+        );
+        expect(
+          await File(items[1].path!).readAsBytes(),
+          isNot(orderedEquals(await photo.readAsBytes())),
+        );
+        expect(
+          await File(items.last.path!).readAsBytes(),
+          isNot(orderedEquals(await movie.readAsBytes())),
+        );
+        expect(items.last.size, await movie.length());
+        expect(items[1].size, await photo.length());
+      }
+      expect(utf8.decode((await a.previewOwn(a.messages.first))!), text);
+      expect(
+        await a.previewOwn(a.messages[1]),
+        orderedEquals(await photo.readAsBytes()),
+      );
+      final localMovie = a.messages.last;
+      final temp = File((await a.openVideo(localMovie))!);
+      expect(
+        await temp.readAsBytes(),
+        orderedEquals(await movie.readAsBytes()),
+      );
+      expect(localMovie.readAt, isNull);
+      await a.closeVideo(localMovie);
+      expect(await temp.exists(), isFalse);
+      expect(await File(localMovie.path!).exists(), isTrue);
+      final clip = b.messages.last;
+      final play = File((await b.openVideo(clip))!);
+      expect(
+        await play.readAsBytes(),
+        orderedEquals(await movie.readAsBytes()),
+      );
+      await b.destroy(clip);
+      expect(await play.exists(), isFalse);
+      await until(() => a.messages.length == 2);
+      expect(utf8.decode((await b.openOnce(b.messages.first))!), text);
+      expect(
+        await b.openOnce(b.messages.last),
+        orderedEquals(await photo.readAsBytes()),
+      );
+      for (final m in b.messages.toList()) {
+        await b.destroy(m);
+      }
+      await until(() => a.messages.isEmpty);
+      a.setBurnMode(false, '');
+      await a.enqueueText('ordinary-before-sealing');
+      await until(() => a.messages.first.delivery == Delivery.sent);
+      await a.seal(a.messages.first, 12);
+      await until(() => b.messages.first.ephemeral);
+      expect(b.messages.first.text, isNull);
+      expect(
+        utf8.decode((await b.openOnce(b.messages.first))!),
+        'ordinary-before-sealing',
+      );
+      await b.destroy(b.messages.first);
+      await until(() => a.messages.isEmpty);
+      expect(await photo.exists() && await movie.exists(), isTrue);
+    } finally {
+      for (final c in peers.reversed) {
+        await c.shutdown();
+      }
+    }
+  }, timeout: const Timeout(Duration(seconds: 45)));
 }

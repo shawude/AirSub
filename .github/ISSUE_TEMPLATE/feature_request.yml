@@ -1,0 +1,22 @@
+name: 功能建议
+description: 说明希望改善的使用场景和期望行为
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 涉及哪些设备、当前怎样操作、遇到了什么不方便？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望行为
+      description: 改动后应该怎样操作？如何判断它符合预期？
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 其他考虑
+      description: 如有跨端兼容、离线使用、隐私或资源占用要求，可在这里补充。

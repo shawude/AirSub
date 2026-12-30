@@ -1,0 +1,33 @@
+name: 问题反馈
+description: 记录可以复现的异常、误读、连接或传输问题
+body:
+  - type: markdown
+    attributes:
+      value: 提交前请隐去真实设备名、地址、聊天内容和配对码。请勿上传完整日志、聊天库或签名材料。
+  - type: input
+    id: environment
+    attributes:
+      label: 设备与版本
+      description: 如涉及互传，请同时注明两端的系统、同频版本或提交号。
+      placeholder: Windows 11 与 Android 端，两个客户端的版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请注明连接方式及应用处于前台、托盘还是后台。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果
+      description: 描述本应发生的行为、实际情况和出现频率。
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 补充信息
+      description: 可附脱敏截图或必要的错误片段。

@@ -145,6 +145,9 @@ class LanLink {
   bool get running => _ready;
   bool get online => _session?.online ?? false;
   bool get paired => _peer != null;
+  // During setup the chosen name helps identify the device. A paired
+  // device publishes its full profile only inside an authenticated session.
+  String get discoveryName => paired ? (host ? '已配对电脑' : '已配对手机') : _name;
   List<PairedDevice> get pairedDevices => _store.devices;
   bool get supportsReceipts => online && _session!._receipts;
   bool get supportsBurn => online && _session!._privateMessages;
@@ -319,7 +322,7 @@ class LanLink {
         jsonEncode({
           'airsub': 1,
           'query': target.query,
-          'name': _name,
+          'name': discoveryName,
           'pin': _identity!.pin,
           'invite': true,
         }),
@@ -380,7 +383,8 @@ class LanLink {
       final socket = await SecureSocket.connect(
         ip,
         port,
-        context: SecurityContext(),
+        context: SecurityContext()
+          ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_2,
         // No QR ticket is sent unless this socket presents the scanned certificate.
         onBadCertificate: (cert) =>
             expectedPin == null || _pin(cert) == expectedPin,

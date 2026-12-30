@@ -228,7 +228,7 @@ extension _Discovery on LanLink {
         final reply = {
           'airsub': 1,
           'query': nonce,
-          'name': _name,
+          'name': discoveryName,
           'pin': _identity!.pin,
           'paired': paired,
           // Per-query hint only. Selection still requires proof inside TLS.

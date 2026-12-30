@@ -164,7 +164,7 @@ extension _Metadata on _Session {
   // Protocol v1 peers ignore unrecognized fields. Do not expose the image
   // in the handshake, discovery packets, or any pre-approval message.
   _Json get _hello => {
-    'name': owner._name,
+    'name': owner.discoveryName,
     'features': [
       'avatar-png',
       if (owner.onReceipt != null) ...[

@@ -119,6 +119,25 @@ void main() {
     expect(phone.online, isFalse);
   });
 
+  test('已配对端使用通用发现名称，认证后才同步实际昵称', () async {
+    desktop.rename('工作室台式机');
+    phone.rename('外出手机');
+    expect(desktop.discoveryName, '工作室台式机');
+    await pair();
+    expect(desktop.discoveryName, '已配对电脑');
+    expect(phone.discoveryName, '已配对手机');
+    expect(phone.peerName, '工作室台式机');
+    expect(desktop.peerName, '外出手机');
+    await phone.stop();
+    await _until(() => !desktop.online);
+    desktop.rename('更名后工作站');
+    await phone.start();
+    await phone.connect('127.0.0.1');
+    await _until(() => phone.online && desktop.online);
+    expect(phone.peerName, '更名后工作站');
+    expect(desktop.discoveryName, '已配对电脑');
+  });
+
   test('按系统选择首选网卡，保留有效备用地址并按实际掩码计算广播地址', () {
     final routes = LanInterface.ranked(const [
       LanInterface('169.254.0.7', 16),

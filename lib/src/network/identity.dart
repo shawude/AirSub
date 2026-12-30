@@ -153,6 +153,7 @@ class _Store {
     }
     final cert = data['certificate'] as String;
     final ctx = SecurityContext()
+      ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_2
       ..useCertificateChainBytes(utf8.encode(cert))
       ..usePrivateKeyBytes(utf8.encode(data['key'] as String));
     final bytes = CryptoUtils.getBytesFromPEMString(cert);

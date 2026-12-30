@@ -55,6 +55,8 @@ final class AirSubHost: NSObject {
     case "isForeground":
       result(window?.windowScene?.activationState == .foregroundActive &&
         presenter is FlutterViewController)
+    case "scanPairingCode":
+      PairScanner.open(from: presenter, result: result)
     case "appPermissions":
       openSettings(UIApplication.openSettingsURLString, result: result)
     default:

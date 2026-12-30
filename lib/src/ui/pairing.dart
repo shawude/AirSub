@@ -37,7 +37,28 @@ extension _Pairing on _Home {
         await _scan();
       }
     } on PlatformException catch (e) {
-      notice(e.message ?? '无法使用相机，可手动输入电脑地址');
+      if (mounted && c.ios && e.code == 'camera-denied') {
+        final settings = await showCupertinoDialog<bool>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('相机访问已关闭'),
+            content: const Text('允许同频使用相机后即可扫码。也可以手动输入电脑地址。'),
+            actions: [
+              CupertinoDialogAction(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              CupertinoDialogAction(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('打开设置'),
+              ),
+            ],
+          ),
+        );
+        if (settings == true) await PlatformBridge.call('appPermissions');
+      } else if (mounted) {
+        notice(e.message ?? '无法使用相机，可手动输入电脑地址');
+      }
     } on MissingPluginException {
       notice('此设备无法扫码，请手动输入电脑地址');
     } finally {

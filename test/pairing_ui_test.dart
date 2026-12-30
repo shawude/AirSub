@@ -5,6 +5,7 @@ import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/ui/app.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -86,6 +87,25 @@ void main() {
       expect(find.text('附近的电脑'), findsNothing);
       expect(find.textContaining('自动发现暂不可用'), findsNothing);
     }
+    final messenger = t.binding.defaultBinaryMessenger;
+    var opened = false;
+    messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+      if (call.method == 'scanPairingCode') {
+        throw PlatformException(code: 'camera-denied');
+      }
+      if (call.method == 'appPermissions') opened = true;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+    );
+    await t.tap(find.text('扫码配对'));
+    await t.pumpAndSettle();
+    expect(find.text('相机访问已关闭'), findsOneWidget);
+    await t.tap(find.text('打开设置'));
+    await t.pumpAndSettle();
+    expect(find.text('相机访问已关闭'), findsNothing);
+    expect(opened, isTrue);
     await t.tap(find.text('手动输入地址'));
     await t.pumpAndSettle();
     expect(

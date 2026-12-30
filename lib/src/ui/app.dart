@@ -6,6 +6,8 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoDialogAction, CupertinoAlertDialog, showCupertinoDialog;
 import 'package:flutter/gestures.dart'
     show EagerGestureRecognizer, LongPressGestureRecognizer, PointerScrollEvent;
 import 'package:flutter/physics.dart';

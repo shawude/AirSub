@@ -165,27 +165,96 @@ extension _Discovery on LanLink {
     }
   }
 
+  Future<SecureServerSocket> _listenForPeer(int epoch) async {
+    final address = loopbackOnly
+        ? InternetAddress.loopbackIPv4
+        : InternetAddress.anyIPv4;
+    // A TCP port allocated by the OS is not necessarily available for UDP.
+    // Reserve UDP first when the caller requested a dynamic local test port.
+    // The normal fixed LAN endpoint never silently changes its port.
+    if (loopbackOnly && _port == 0) {
+      for (int attempt = 0; attempt < 4 && epoch == _epoch; attempt++) {
+        RawDatagramSocket? socket;
+        try {
+          socket = await RawDatagramSocket.bind(
+            address,
+            0,
+            reuseAddress: false,
+          );
+          final server = await SecureServerSocket.bind(
+            address,
+            socket.port,
+            _identity!.context,
+          );
+          if (epoch == _epoch) {
+            _listenDiscovery(socket, epoch);
+          } else {
+            socket.close();
+          }
+          return server;
+        } on SocketException {
+          socket?.close();
+          if (socket == null) break;
+        }
+      }
+    }
+    return SecureServerSocket.bind(address, _port, _identity!.context);
+  }
+
+  void _listenDiscovery(RawDatagramSocket socket, int epoch) {
+    if (!host && !loopbackOnly) socket.broadcastEnabled = true;
+    _discovery = socket;
+    void unavailable() {
+      if (epoch != _epoch || !identical(socket, _discovery)) return;
+      _discovery = null;
+      _nearby.clear();
+      socket.close();
+      if (running) onChanged();
+    }
+
+    socket.listen(
+      (event) {
+        if (event != RawSocketEvent.read || epoch != _epoch) return;
+        Datagram? data;
+        try {
+          while ((data = socket.receive()) != null) {
+            _onDiscovery(socket, data!);
+          }
+        } on SocketException {
+          unavailable();
+        }
+      },
+      onError: (Object _) => unavailable(),
+      onDone: unavailable,
+    );
+  }
+
   Future<void> _initDiscovery(int epoch) async {
+    if (epoch != _epoch || _discovery != null || _openingDiscovery == epoch) {
+      return;
+    }
+    _openingDiscovery = epoch;
+    RawDatagramSocket? socket;
     try {
-      final socket = await RawDatagramSocket.bind(
+      socket = await RawDatagramSocket.bind(
         loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4,
         host ? port : 0,
+        reuseAddress: false,
       );
       if (epoch != _epoch) {
         socket.close();
         return;
       }
-      _discovery = socket;
-      if (!host && !loopbackOnly) socket.broadcastEnabled = true;
-      socket.listen((event) {
-        if (event != RawSocketEvent.read || epoch != _epoch) return;
-        Datagram? data;
-        while ((data = socket.receive()) != null) {
-          _onDiscovery(socket, data!);
-        }
-      }, onError: (Object _) {});
+      _listenDiscovery(socket, epoch);
+      if (running) {
+        onChanged();
+        _probe();
+      }
     } on SocketException {
-      // A scan, a known peer or a manual address still works without UDP.
+      socket?.close();
+      // The next refresh tries again. QR and manual pairing stay available.
+    } finally {
+      if (_openingDiscovery == epoch) _openingDiscovery = null;
     }
   }
 

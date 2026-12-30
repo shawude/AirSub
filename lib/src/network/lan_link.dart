@@ -115,6 +115,8 @@ class LanLink {
   _Identity? _identity;
   SecureServerSocket? _server;
   RawDatagramSocket? _discovery;
+  int? _openingDiscovery;
+  bool get discoveryReady => _discovery != null;
   Timer? _timer;
   String? _query;
   int _epoch = 0;
@@ -254,11 +256,7 @@ class LanLink {
       if (host) {
         _identity = await _store.identity();
         if (epoch != _epoch) return;
-        final server = await SecureServerSocket.bind(
-          loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4,
-          _port,
-          _identity!.context,
-        );
+        final server = await _listenForPeer(epoch);
         if (epoch != _epoch) {
           await server.close();
           return;
@@ -304,7 +302,12 @@ class LanLink {
     }
   }
 
-  void discover() => _probe();
+  void discover() {
+    if (running && !online && !connecting && !discoveryReady) {
+      unawaited(_initDiscovery(_epoch));
+    }
+    _probe();
+  }
 
   bool invite(String ip) {
     final target = _nearby[ip];

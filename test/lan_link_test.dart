@@ -119,6 +119,33 @@ void main() {
     expect(phone.online, isFalse);
   });
 
+  test('本机 UDP 暂时不可用时仍可监听 TCP，端口释放后能恢复附近发现', () async {
+    final port = desktop.port;
+    await phone.stop();
+    await desktop.stop();
+    final held = await RawDatagramSocket.bind(
+      InternetAddress.loopbackIPv4,
+      port,
+      reuseAddress: false,
+    );
+    desktop = makeLink(true, port: port);
+    try {
+      await desktop.start();
+      expect(desktop.running, isTrue);
+      expect(desktop.discoveryReady, isFalse);
+      expect(desktop.pairingQr, isNotNull);
+      expect(desktop.port, port);
+    } finally {
+      held.close();
+    }
+    desktop.discover();
+    await _until(() => desktop.discoveryReady);
+    phone = makeLink(false, port: port);
+    await phone.start();
+    await _until(() => phone.devices.isNotEmpty && desktop.devices.isNotEmpty);
+    expect(phone.devices.single.name, desktop.discoveryName);
+  });
+
   test('已配对端使用通用发现名称，认证后才同步实际昵称', () async {
     desktop.rename('工作室台式机');
     phone.rename('外出手机');

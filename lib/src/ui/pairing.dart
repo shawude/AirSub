@@ -428,7 +428,9 @@ extension _Pairing on _Home {
                         const SizedBox(width: 9),
                         Expanded(
                           child: Text(
-                            '正在搜索同一局域网内的设备…',
+                            c.link.running && !c.link.discoveryReady
+                                ? '自动发现暂不可用，正在重试，也可以扫码配对。'
+                                : '正在搜索同一局域网内的设备…',
                             style: TextStyle(
                               fontSize: 13,
                               color: context.muted,

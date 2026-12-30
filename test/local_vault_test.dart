@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:airsub/src/data/local_vault.dart';
 import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/network/lan_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -245,5 +246,101 @@ void main() {
     expect(await data.length(), greaterThan(saved.length));
     vault.dispose();
     other.dispose();
+  });
+  test('升级配对和电脑身份不更换凭据，重启后两端可以自动恢复聊天', () async {
+    final desktop = Directory(p.join(root.path, 'pc'));
+    final phone = Directory(p.join(root.path, 'phone'));
+    final peers = <LanLink>[];
+    final messages = <String>[];
+    Future<LanLink> open(
+      Directory dir,
+      bool server, {
+      int port = 0,
+      LocalVault? protection,
+    }) async {
+      final link = LanLink(
+        host: server,
+        home: dir,
+        port: port,
+        loopbackOnly: true,
+        vault: protection,
+        inbox: Directory(p.join(dir.path, 'inbox')),
+        name: server ? 'desk-public-label' : 'phone-public-label',
+        onChanged: () {},
+        onMessage: (m) async {
+          messages.add(m.text!);
+        },
+        onProgress: (_, _, _) {},
+      );
+      peers.add(link);
+      await link.start();
+      return link;
+    }
+
+    Future<void> until(bool Function() ready) async {
+      final clock = Stopwatch()..start();
+      while (!ready()) {
+        if (clock.elapsed.inSeconds > 8) fail('等待配对或重连超时');
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+    }
+
+    try {
+      final first = await open(desktop, true);
+      final mobile = await open(phone, false, port: first.port);
+      await mobile.connectQr(first.pairingQr!);
+      await until(() => first.qrRequest);
+      await first.confirm();
+      await until(() => first.online && mobile.online);
+      final original = first.peerKey!;
+      await mobile.stop();
+      await first.stop();
+      final pcKey = await host.open(desktop);
+      final phoneKey = await _KeyHost().open(phone);
+      for (int n = 0; n < 2; n++) {
+        final pc = await open(desktop, true, protection: pcKey);
+        final other = await open(
+          phone,
+          false,
+          port: pc.port,
+          protection: phoneKey,
+        );
+        await other.connect('127.0.0.1');
+        await until(() => pc.online && other.online);
+        expect(pc.peerKey, original);
+        expect(other.peerKey, original);
+        expect(pc.peerName, 'phone-public-label');
+        await pc.sendText('text-$n', 'same identity $n');
+        await other.stop();
+        await pc.stop();
+      }
+      expect(messages, ['same identity 0', 'same identity 1']);
+      for (final dir in [desktop, phone]) {
+        final info = Directory(p.join(dir.path, 'link'));
+        final files = info.listSync().whereType<File>();
+        expect(files, hasLength(dir == desktop ? 2 : 1));
+        for (final file in files) {
+          expect(file.path, endsWith('.vault'));
+          final sealed = utf8.decode(
+            await file.readAsBytes(),
+            allowMalformed: true,
+          );
+          for (final marker in [
+            'PRIVATE KEY',
+            'phone-public-label',
+            'desk-public-label',
+            '127.0.0.1',
+          ]) {
+            expect(sealed, isNot(contains(marker)));
+          }
+        }
+      }
+      pcKey.dispose();
+      phoneKey.dispose();
+    } finally {
+      for (final l in peers) {
+        await l.stop();
+      }
+    }
   });
 }

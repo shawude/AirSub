@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'data/library.dart';
+import 'data/local_vault.dart';
 import 'data/message_alerts.dart';
 import 'data/platform_bridge.dart';
 import 'data/photo_group.dart';
@@ -24,6 +25,7 @@ class TransferController extends ChangeNotifier {
     required this.home,
     required this.inbox,
     required this.library,
+    this.vault,
     this.testPort,
     this.loopback = false,
   });
@@ -31,6 +33,7 @@ class TransferController extends ChangeNotifier {
   final int? testPort;
   final Directory home, inbox;
   final Library library;
+  final LocalVault? vault;
   late final LanLink link;
   late final frame = WindowFrame(desktop: desktop);
   final _threads = <String?, List<Entry>>{};
@@ -282,6 +285,7 @@ class TransferController extends ChangeNotifier {
     }
     link = LanLink(
       host: desktop,
+      vault: vault,
       avatar: avatar,
       onReceipt: _handleReceipt,
       name: name,
@@ -295,6 +299,7 @@ class TransferController extends ChangeNotifier {
       onProgress: _progress,
       hasMessage: _seen.contains,
     );
+    if (vault != null) await link.prepareStorage();
     await _restoreLifecycle();
     ready = true;
   }
@@ -937,6 +942,7 @@ class TransferController extends ChangeNotifier {
     // An ACK or disconnect can finish while the last outbox update is pending.
     await _draining?.future;
     await library.close();
+    vault?.dispose();
   }
 }
 

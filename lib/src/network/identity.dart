@@ -85,25 +85,67 @@ Map<String, String> _generatePem() {
 /// Credentials live under the application-private data directory, never
 /// under the receive directory or the user's exported conversation history.
 class _Store {
-  _Store(this.folder);
+  _Store(this.folder, this.vault);
   final Directory folder;
-  File get _credentials => File(p.join(folder.path, 'paired.json'));
+  final LocalVault? vault;
+  bool _prepared = false;
+  File _file(String name) =>
+      File(p.join(folder.path, vault == null ? '$name.json' : '$name.vault'));
+  File get _credentials => _file('paired');
+  String _purpose(File file) => 'link.${p.basenameWithoutExtension(file.path)}';
 
-  Future<void> _save(File file, Map<String, Object> data) async {
-    final tmp = File('${file.path}.${_random(12)}.tmp');
-    try {
-      await tmp.writeAsString(jsonEncode(data), flush: true);
-      await tmp.rename(file.path);
-    } finally {
-      if (await tmp.exists()) await tmp.delete();
+  Future<Map<String, dynamic>> _read(File file) async {
+    final key = vault;
+    if (key == null) {
+      return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
     }
+    return key.readJson(await file.readAsBytes(), _purpose(file))
+        as Map<String, dynamic>;
   }
 
+  Future<void> _save(File file, Map<String, Object> data) async {
+    final key = vault;
+    final bytes = key == null
+        ? utf8.encode(jsonEncode(data))
+        : key.sealJson(data, _purpose(file));
+    await LocalVault.atomicWrite(file, bytes);
+  }
+
+  Future<void> upgrade() => _change(() async {
+    if (_prepared) return;
+    await folder.create(recursive: true);
+    for (final label in ['local', 'paired']) {
+      final protected = File(p.join(folder.path, '$label.vault'));
+      if (vault == null) {
+        if (await protected.exists()) throw const VaultUnavailable();
+        continue;
+      }
+      final previous = File(p.join(folder.path, '$label.json'));
+      if (!await previous.exists()) continue;
+      if (await FileSystemEntity.type(previous.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const VaultUnavailable();
+      }
+      final original = await previous.readAsString();
+      final content = jsonDecode(original) as Map<String, dynamic>;
+      if (!await protected.exists()) {
+        await _save(protected, content.cast<String, Object>());
+      }
+      final checked = await _read(protected);
+      if (jsonEncode(content) != jsonEncode(checked) ||
+          original != await previous.readAsString()) {
+        throw const VaultUnavailable();
+      }
+      await previous.delete();
+    }
+    _prepared = true;
+  });
+
   Future<_Identity> identity() async {
-    final file = File(p.join(folder.path, 'local.json'));
+    final file = _file('local');
     final Map<String, dynamic> data;
     if (await file.exists()) {
-      data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      data = await _read(file);
     } else {
       final pem = await Isolate.run(_generatePem);
       await _save(file, pem);
@@ -141,8 +183,7 @@ class _Store {
   Future<void> loadPeers() => _change(() async {
     if (_loaded) return;
     if (await _credentials.exists()) {
-      final data =
-          jsonDecode(await _credentials.readAsString()) as Map<String, dynamic>;
+      final data = await _read(_credentials);
       final primary = data.containsKey('key') ? _Peer.fromJson(data) : null;
       final records = <String, _Peer>{};
       if (primary != null) records[primary.queueId] = primary;

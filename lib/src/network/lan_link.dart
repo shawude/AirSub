@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 
+import '../data/local_vault.dart';
 import '../data/photo_group.dart';
 
 part 'identity.dart';
@@ -78,6 +79,7 @@ class LanLink {
     required this.onChanged,
     required this.onMessage,
     required this.onProgress,
+    LocalVault? vault,
     this.hasMessage,
     this.onReceipt,
     Uint8List? avatar,
@@ -87,7 +89,7 @@ class LanLink {
   }) : _name = _displayName(name),
        _avatar = _thumbnail(avatar),
        _burn = Directory(p.join(home.path, 'burn')),
-       _store = _Store(Directory(p.join(home.path, 'link')));
+       _store = _Store(Directory(p.join(home.path, 'link')), vault);
 
   final bool host;
   final bool loopbackOnly;
@@ -233,12 +235,14 @@ class LanLink {
 
   void rename(String name) => updateProfile(name, _avatar);
 
+  Future<void> prepareStorage() => _store.upgrade();
+
   Future<void> start() async {
     if (running) return;
     final epoch = ++_epoch;
     _error = null;
     try {
-      await _store.folder.create(recursive: true);
+      await prepareStorage();
       await _store.loadPeers();
       await _cleanPartials();
       await _refreshIps(epoch);

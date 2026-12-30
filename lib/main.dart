@@ -24,6 +24,7 @@ Future<void> main() async {
       desktop: PlatformBridge.desktop,
       home: home,
       inbox: inbox,
+      vault: vault,
       library: await Library.open(
         home,
         vault: vault,

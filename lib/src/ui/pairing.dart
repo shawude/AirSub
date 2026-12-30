@@ -579,7 +579,7 @@ class _PairingCodeState extends State<_PairingCode> {
   qr.QrImage _encode() => qr.QrImage(
     qr.QrCode.fromData(
       data: widget.data,
-      errorCorrectLevel: qr.QrErrorCorrectLevel.M,
+      errorCorrectLevel: qr.QrErrorCorrectLevel.H,
     ),
   );
   late qr.QrImage _matrix = _encode();
@@ -599,12 +599,43 @@ class _PairingCodeState extends State<_PairingCode> {
         child: Container(
           width: 228,
           height: 228,
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(15),
-            border: Border.all(color: const Color(0xffe4e4e4)),
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: const Color(0xffe6e8ee)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x14000000),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
           ),
-          child: CustomPaint(painter: _CodePainter(_matrix)),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned.fill(child: CustomPaint(painter: _CodePainter(_matrix))),
+              Container(
+                width: 46,
+                height: 46,
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(color: const Color(0xffe8ebf2), width: 1),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/cat.png',
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.medium,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -614,32 +645,84 @@ class _PairingCodeState extends State<_PairingCode> {
 class _CodePainter extends CustomPainter {
   const _CodePainter(this.image);
   final qr.QrImage image;
+
+  static const _ink = Color(0xff111318);
+  static const _eyeAccent = Color(0xff0a84ff);
+
+  static bool _inFinder(int r, int c, int n) {
+    return (r < 7 && c < 7) ||
+        (r < 7 && c >= n - 7) ||
+        (r >= n - 7 && c < 7);
+  }
+
+  static bool _inLogoHole(int r, int c, int n) {
+    final half = n / 2;
+    final radius = n * .135;
+    return (r + .5 - half).abs() < radius && (c + .5 - half).abs() < radius;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final n = image.moduleCount;
-    final unit = math.min(size.width, size.height) / (n + 8);
-    final origin = Offset(
-      (size.width - n * unit) / 2,
-      (size.height - n * unit) / 2,
-    );
-    final ink = Paint()
-      ..color = Colors.black
-      ..isAntiAlias = false;
-    for (var row = 0; row < n; row++) {
-      for (var col = 0; col < n; col++) {
-        if (image.isDark(row, col)) {
+    const quiet = 2.0;
+    final unit = math.min(size.width, size.height) / (n + quiet * 2);
+    final ox = (size.width - n * unit) / 2;
+    final oy = (size.height - n * unit) / 2;
+
+    final dotPaint = Paint()
+      ..color = _ink
+      ..isAntiAlias = true;
+
+    bool active(int r, int c) {
+      if (r < 0 || c < 0 || r >= n || c >= n) return false;
+      if (_inFinder(r, c, n)) return false;
+      if (_inLogoHole(r, c, n)) return false;
+      return image.isDark(r, c);
+    }
+
+    final dotR = unit * .46;
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (!active(r, c)) continue;
+        final cx = ox + (c + .5) * unit;
+        final cy = oy + (r + .5) * unit;
+        canvas.drawCircle(Offset(cx, cy), dotR, dotPaint);
+        if (active(r, c + 1)) {
           canvas.drawRect(
-            Rect.fromLTWH(
-              origin.dx + col * unit,
-              origin.dy + row * unit,
-              unit,
-              unit,
-            ),
-            ink,
+            Rect.fromLTRB(cx, cy - dotR, cx + unit, cy + dotR),
+            dotPaint,
+          );
+        }
+        if (active(r + 1, c)) {
+          canvas.drawRect(
+            Rect.fromLTRB(cx - dotR, cy, cx + dotR, cy + unit),
+            dotPaint,
           );
         }
       }
     }
+
+    _drawFinder(canvas, ox, oy, unit);
+    _drawFinder(canvas, ox + (n - 7) * unit, oy, unit);
+    _drawFinder(canvas, ox, oy + (n - 7) * unit, unit);
+  }
+
+  void _drawFinder(Canvas canvas, double x, double y, double u) {
+    final outer = RRect.fromRectAndRadius(
+      Rect.fromLTWH(x, y, 7 * u, 7 * u),
+      Radius.circular(2.1 * u),
+    );
+    final innerHole = RRect.fromRectAndRadius(
+      Rect.fromLTWH(x + u, y + u, 5 * u, 5 * u),
+      Radius.circular(1.35 * u),
+    );
+    final core = RRect.fromRectAndRadius(
+      Rect.fromLTWH(x + 2 * u, y + 2 * u, 3 * u, 3 * u),
+      Radius.circular(.95 * u),
+    );
+    canvas.drawRRect(outer, Paint()..color = _ink);
+    canvas.drawRRect(innerHole, Paint()..color = Colors.white);
+    canvas.drawRRect(core, Paint()..color = _eyeAccent);
   }
 
   @override

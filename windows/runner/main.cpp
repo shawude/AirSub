@@ -16,14 +16,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                          command_line_arguments.front() == "--tray";
   const bool restoring = command_line_arguments.size() == 1 &&
                          command_line_arguments.front() == "--restore-safe";
-  standby::allowed = !restoring;
-  if (standby::ActivateExisting(tray_only)) return EXIT_SUCCESS;
+  const bool standalone =
+      std::find(command_line_arguments.begin(), command_line_arguments.end(),
+                "--standalone") != command_line_arguments.end();
+  standby::allowed = !restoring && !standalone;
+  if (!standalone && standby::ActivateExisting(tray_only)) return EXIT_SUCCESS;
   // Return to the tray instance without opening a second store or listener.
-  if (HWND current = FindWindowW(L"AirSubDesktopWindow", nullptr)) {
-    if (tray_only) return EXIT_SUCCESS;
-    ShowWindow(current, IsIconic(current) ? SW_RESTORE : SW_SHOW);
-    SetForegroundWindow(current);
-    return EXIT_SUCCESS;
+  if (!standalone) {
+    if (HWND current = FindWindowW(L"AirSubDesktopWindow", nullptr)) {
+      if (tray_only) return EXIT_SUCCESS;
+      ShowWindow(current, IsIconic(current) ? SW_RESTORE : SW_SHOW);
+      SetForegroundWindow(current);
+      return EXIT_SUCCESS;
+    }
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a

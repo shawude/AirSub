@@ -69,15 +69,28 @@ Future<void> main() async {
       throw StateError('Tray lost user settings');
     }
     await phone.sendText(newId(), 'standby');
-    await _until(() => pc.messages.isNotEmpty);
+    await _until(() => pc.messages.isNotEmpty && pc.canHandOver);
     final entry = pc.messages.single;
     if (!entry.unread || entry.text != 'standby') {
       throw StateError('Background delivery must remain unread');
     }
+    var observedInFlight = false;
+    pc.addListener(() {
+      if (pc.incoming.isNotEmpty && !pc.canHandOver) observedInFlight = true;
+    });
+    final file = await File(p.join(home.path, 'fixture.bin')).create();
+    final handle = await file.open(mode: FileMode.write);
+    await handle.truncate(2 * 1024 * 1024);
+    await handle.close();
+    await phone.sendFile(newId(), file.path);
+    await _until(() => pc.canHandOver && pc.messages.length == 2);
+    if (!observedInFlight) {
+      throw StateError('Standby yielded during an active transfer');
+    }
     await pc.shutdown();
     final check = await Library.open(home);
     try {
-      if (!(await check.read()).single.unread) {
+      if ((await check.read()).where((m) => m.unread).length != 2) {
         throw StateError('Unread state was not saved');
       }
     } finally {

@@ -92,6 +92,7 @@ class _Session {
   final _applied = <(String, String, int)>{};
   Future<void> _receiptQueue = Future<void>.value();
   int _receiptBacklog = 0;
+  bool _receiving = false;
   _Outbound? _out;
   _Incoming? _in;
   Future<void> _writes = Future.value();
@@ -200,7 +201,12 @@ class _Session {
           } else if (op == 'receipt' || op == 'receiptAck') {
             _acceptReceipt(op, item);
           } else if (op != 'pong') {
-            await _receive(op, item);
+            _receiving = true;
+            try {
+              await _receive(op, item);
+            } finally {
+              _receiving = false;
+            }
           }
         } else {
           await _handshake(op, item);

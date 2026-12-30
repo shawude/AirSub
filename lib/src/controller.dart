@@ -71,6 +71,22 @@ class TransferController extends SessionEvents {
   bool _sweepPending = false;
   Future<bool>? _cleanupTask;
   bool get clearing => _cleanupTask != null;
+  bool get canHandOver =>
+      ready &&
+      _closing == null &&
+      !_closed &&
+      !starting &&
+      !switching &&
+      !clearing &&
+      _preparing == 0 &&
+      _draining == null &&
+      !_flushing &&
+      _sealing.isEmpty &&
+      _removals.isEmpty &&
+      _releasingVideo.isEmpty &&
+      _playback.isEmpty &&
+      incoming.isEmpty &&
+      !link.busy;
   Future<void> Function(Entry)? releaseVideo;
 
   void _saveDraft() {

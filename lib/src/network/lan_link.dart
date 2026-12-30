@@ -162,6 +162,18 @@ class LanLink {
   String? get peerKey => _peer?.queueId;
   Uint8List? get peerAvatar => _peer?.avatar;
   bool get connecting => _dialing || (_session != null && !online);
+  bool get busy {
+    final s = _session;
+    return _switching ||
+        connecting ||
+        (s != null &&
+            (s._in != null ||
+                s._out != null ||
+                s._receiving ||
+                s._receiptBacklog != 0 ||
+                s._receiptAcks.isNotEmpty));
+  }
+
   String? get code => _session?.code;
   String? get peerName => _peer?.name ?? _session?.peerName;
   String? get peerIp =>

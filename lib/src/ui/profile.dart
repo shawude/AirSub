@@ -4,7 +4,14 @@ BorderRadius _avatarRadius(double side) => BorderRadius.circular(side * .22);
 
 /// Messages, device details and settings use the same shape as the crop preview.
 class ProfileAvatar extends StatelessWidget {
-  const ProfileAvatar({super.key, required this.bytes, required this.diameter});
+  const ProfileAvatar({
+    super.key,
+    required this.bytes,
+    required this.diameter,
+    this.fallbackName,
+  });
+
+  final String? fallbackName;
 
   final Uint8List? bytes;
   final double diameter;
@@ -57,17 +64,40 @@ class ProfileAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = bytes;
+    final label = fallbackName?.trim();
+    final initials =
+        (image == null || image.isEmpty) && label != null && label.isNotEmpty;
     return Container(
       width: diameter,
       height: diameter,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         borderRadius: _avatarRadius(diameter),
-        color: Colors.white,
+        color: initials
+            ? Color.alphaBlend(
+                context.ink.withValues(alpha: .08),
+                context.paper,
+              )
+            : Colors.white,
         border: Border.all(color: context.line, width: .6),
       ),
       alignment: Alignment.center,
-      child: image == null || image.isEmpty
+      child: initials
+          ? ExcludeSemantics(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label.characters.first,
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    fontSize: diameter * .46,
+                    color: context.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            )
+          : image == null || image.isEmpty
           ? _original(context)
           : Image.memory(
               image,

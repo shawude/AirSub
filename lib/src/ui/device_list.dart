@@ -43,7 +43,7 @@ extension _DeviceList on _Home {
     dismissDisclosures();
     if (c.burnMode &&
         (editor.text.isNotEmpty || sharedFiles.isNotEmpty) &&
-        id != c.link.peerKey) {
+        id != c.chatKey) {
       if (!await confirm('切换设备？', '未发出的阅后即焚草稿不会保留。', '切换')) return;
     }
     if (!mounted) return;
@@ -51,7 +51,7 @@ extension _DeviceList on _Home {
     if (c.burnMode && previous != id) discardAttachments(previous);
     navigate(0);
     try {
-      await c.selectDevice(id);
+      await c.selectChat(id);
       if (adding && !c.link.running && !c.starting) await c.start();
       if (!mounted) return;
       if (previous != id) toLatest();
@@ -149,7 +149,7 @@ extension _DeviceList on _Home {
   }
 
   Widget _deviceRow(PairedDevice device) {
-    final current = device.key == c.link.peerKey;
+    final current = device.key == c.chatKey;
     final count = c.unreadCount(device.key);
     final status = current
         ? c.link.online
@@ -241,29 +241,41 @@ extension _DeviceList on _Home {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (c.groups.isNotEmpty) ...[
+          for (final group in c.groups) _groupRow(group),
+          const Divider(height: 16, indent: 10, endIndent: 10),
+        ],
         for (final d in devices)
           Padding(
             padding: const EdgeInsets.only(bottom: 3),
             child: _deviceRow(d),
           ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const ValueKey('add-device'),
-            onPressed: c.switching
-                ? null
-                : () {
-                    unawaited(_switchDevice(null));
-                  },
-            icon: const Icon(Icons.add_rounded, size: 19),
-            label: Text(
-              c.link.paired
-                  ? '添加设备'
-                  : c.link.pendingApproval
-                  ? '查看配对请求'
-                  : '配对新设备',
+        Wrap(
+          children: [
+            TextButton.icon(
+              key: const ValueKey('add-device'),
+              onPressed: c.switching
+                  ? null
+                  : () {
+                      unawaited(_switchDevice(null));
+                    },
+              icon: const Icon(Icons.add_rounded, size: 19),
+              label: Text(
+                c.link.paired
+                    ? '添加设备'
+                    : c.link.pendingApproval
+                    ? '查看配对请求'
+                    : '配对新设备',
+              ),
             ),
-          ),
+            if (devices.isNotEmpty)
+              TextButton.icon(
+                key: const ValueKey('new-group'),
+                onPressed: c.switching ? null : () => editGroup(),
+                icon: const Icon(Icons.group_add_outlined, size: 19),
+                label: const Text('发起群聊'),
+              ),
+          ],
         ),
       ],
     );
@@ -271,6 +283,14 @@ extension _DeviceList on _Home {
 
   Widget deviceAccordion(bool dense) {
     final selected = page == 0 && !searching;
+    final unread = _devicesOpen
+        ? 0
+        : [
+                ...c.groups.map((g) => g.key),
+                ...c.link.pairedDevices.map((p) => p.key),
+              ]
+              .where((key) => key != c.chatKey)
+              .fold<int>(0, (total, key) => total + c.unreadCount(key));
     final fg = selected ? context.contrasting : context.ink;
     return Padding(
       key: _deviceListKey,
@@ -295,11 +315,17 @@ extension _DeviceList on _Home {
                 padding: const EdgeInsets.symmetric(horizontal: 17),
                 child: Row(
                   children: [
-                    Icon(Icons.devices_outlined, size: 21, color: fg),
+                    Icon(
+                      c.groups.isEmpty
+                          ? Icons.devices_outlined
+                          : Icons.forum_outlined,
+                      size: 21,
+                      color: fg,
+                    ),
                     const SizedBox(width: 15),
                     Expanded(
                       child: Text(
-                        '设备列表',
+                        c.groups.isEmpty ? '设备列表' : '会话列表',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -311,6 +337,18 @@ extension _DeviceList on _Home {
                         ),
                       ),
                     ),
+                    if (unread > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: Text(
+                          unread > 99 ? '99+' : '$unread',
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     AnimatedRotation(
                       turns: _devicesOpen ? .5 : 0,
                       duration: _duration(context, 190),

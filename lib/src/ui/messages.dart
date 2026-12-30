@@ -102,7 +102,7 @@ extension _Messages on _Home {
           ),
           IconButton(
             tooltip: '取消接收',
-            onPressed: () => c.link.cancel(job.key),
+            onPressed: () => c.cancelIncoming(job.key),
             icon: const Icon(Icons.close),
           ),
         ],
@@ -127,6 +127,7 @@ extension _Messages on _Home {
         : (_photoRows = _PhotoRows(source));
     final entries = layout?.entries ?? source;
     if (entries.isEmpty) {
+      if (c.currentGroup case final group?) return _emptyGroup(group, reserve);
       return Padding(
         padding: EdgeInsets.only(bottom: reserve),
         child: Center(
@@ -280,11 +281,11 @@ extension _Messages on _Home {
         m.delivery == Delivery.sent;
     final read = photos?.every((e) => e.readAt != null) ?? m.readAt != null;
     final narrow = context.compact;
-    final status = m.delivery == Delivery.queued && c.link.online
+    final status =
+        m.group == null && m.delivery == Delivery.queued && c.chatOnline
         ? '排队中'
         : '${m.status}${_rateSuffix(m.id)}';
-    final historical =
-        !m.mine && m.peerKey != null && m.peerKey != c.link.peerKey;
+    final historical = !m.mine && m.peerKey != null && m.peerKey != c.chatKey;
     final dir = m.mine ? TextDirection.rtl : TextDirection.ltr;
     final width = math.max(
       110.0,
@@ -310,6 +311,16 @@ extension _Messages on _Home {
                   spacing: 6,
                   runSpacing: 2,
                   children: [
+                    if (!m.mine && m.group != null)
+                      Text(
+                        c.authorOf(m),
+                        style: caption.copyWith(
+                          color: context.ink,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     Text(fullTimestamp(m.date), style: caption),
                     if (m.mine)
                       _Arrival(
@@ -333,15 +344,27 @@ extension _Messages on _Home {
                                 const SizedBox(width: 2),
                               ],
                               Flexible(
-                                child: Text(
-                                  photos != null
-                                      ? _albumStatus(photos)
-                                      : m.canReceipt && !read && delivered
-                                      ? '未读'
-                                      : status,
-                                  style: caption,
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
+                                child: GestureDetector(
+                                  onTap:
+                                      m.group != null &&
+                                          photos == null &&
+                                          !selecting
+                                      ? () => deliveryInfo(m)
+                                      : null,
+                                  behavior: HitTestBehavior.opaque,
+                                  child: Text(
+                                    photos != null
+                                        ? _albumStatus(photos)
+                                        : m.group == null &&
+                                              m.canReceipt &&
+                                              !read &&
+                                              delivered
+                                        ? '未读'
+                                        : status,
+                                    style: caption,
+                                    overflow: TextOverflow.ellipsis,
+                                    maxLines: 1,
+                                  ),
                                 ),
                               ),
                             ],
@@ -387,6 +410,8 @@ extension _Messages on _Home {
                     ? '我的头像，打开设置'
                     : historical
                     ? '历史设备'
+                    : m.group != null
+                    ? '${c.authorOf(m)}，查看群聊信息'
                     : '对方头像，查看设备列表',
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -394,14 +419,19 @@ extension _Messages on _Home {
                       ? settings
                       : historical
                       ? null
+                      : m.group != null
+                      ? () => groupInfo(m.peerKey!)
                       : showDeviceList,
                   child: ProfileAvatar(
                     key: ValueKey('avatar-${m.id}'),
+                    fallbackName: !m.mine && m.group != null
+                        ? c.authorOf(m)
+                        : null,
                     bytes: m.mine
                         ? c.avatar
                         : historical
                         ? null
-                        : c.peerAvatar,
+                        : c.avatarOf(m),
                     diameter: diameter,
                   ),
                 ),
@@ -430,7 +460,7 @@ extension _Messages on _Home {
         child: child,
       );
     }
-    return m.unread && m.peerKey != null && m.peerKey == c.link.peerKey
+    return m.unread && m.peerKey != null && m.peerKey == c.chatKey
         ? _VisibleMessage(home: this, entry: m, reserve: reserve, child: child)
         : child;
   }
@@ -1011,6 +1041,8 @@ extension _Messages on _Home {
           disabledBorder: InputBorder.none,
           hintText: c.burnMode
               ? '阅后即焚'
+              : c.currentGroup != null
+              ? '发送群消息'
               : narrow
               ? '输入消息'
               : '输入消息，或将文件拖到这里',
@@ -1078,7 +1110,8 @@ extension _Messages on _Home {
                 );
                 inputFocus.requestFocus();
               }),
-            burnSwitch(narrow || bounds.maxWidth < 460),
+            if (c.currentGroup == null)
+              burnSwitch(narrow || bounds.maxWidth < 460),
             if (_canMergePhotos) ...[
               Expanded(
                 child: Align(

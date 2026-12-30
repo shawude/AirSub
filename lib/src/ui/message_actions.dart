@@ -2,7 +2,7 @@ part of 'app.dart';
 
 extension _MessageActions on _Home {
   Widget quoted(Entry source, {bool composing = false}) {
-    final title = source.mine ? '我' : '对方';
+    final title = c.authorOf(source);
     final preview = source.ephemeral ? '阅后即焚消息' : source.preview;
     return Container(
       key: composing ? const ValueKey('reply-draft') : null,
@@ -231,7 +231,9 @@ extension _MessageActions on _Home {
             Icons.local_fire_department_outlined,
           ),
       ],
-      if (c.link.paired) const BubbleAction('reply', '回复', Icons.reply_rounded),
+      if (e.mine && e.group != null)
+        const BubbleAction('delivery', '发送详情', Icons.done_all_rounded),
+      if (c.hasChat) const BubbleAction('reply', '回复', Icons.reply_rounded),
       if (page == 0 && !searching)
         const BubbleAction('select', '选择', Icons.check_circle_outline_rounded),
       if (e.active) const BubbleAction('cancel', '取消发送', Icons.cancel_outlined),
@@ -255,6 +257,8 @@ extension _MessageActions on _Home {
     if (!mounted || !c.messages.contains(e)) return;
     try {
       switch (selected) {
+        case 'delivery':
+          await deliveryInfo(e);
         case 'copy':
           if (!e.ephemeral && e.text != null) await copy(e.text!);
         case 'favorite':

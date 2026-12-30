@@ -4,11 +4,12 @@ part of 'app.dart';
 /// file library and multi-selection always keep the original entries.
 class _PhotoRows {
   _PhotoRows(this.source) : count = source.length {
-    final byId = <(bool, String?, String), List<Entry>>{};
+    final byId = <(bool, String?, String?, String), List<Entry>>{};
     for (final entry in source) {
       final group = entry.photoGroup;
       if (group == null || !entry.picture || entry.path == null) continue;
-      (byId[(entry.mine, entry.peerKey, group.id)] ??= []).add(entry);
+      (byId[(entry.mine, entry.peerKey, entry.group?.author, group.id)] ??= [])
+          .add(entry);
     }
     final hidden = <Entry>{};
     for (final items in byId.values) {
@@ -88,7 +89,7 @@ extension _PhotoBatches on _Home {
     if (sending != null) {
       return '发送中 ${sent + 1}/${items.length}${_rateSuffix(sending.id)}';
     }
-    if (items.any((m) => m.active)) return c.link.online ? '排队中' : '等待连接';
+    if (items.any((m) => m.active)) return c.chatOnline ? '排队中' : '等待连接';
     if (sent < items.length) return '${items.length - sent} 张未发送';
     final read = items.where((m) => m.readAt != null).length;
     if (read == items.length) return '已读';
@@ -222,7 +223,7 @@ class _PhotoStackState extends State<_PhotoStack> {
                     ),
                     if (visible &&
                         entry.unread &&
-                        entry.peerKey == home.c.link.peerKey)
+                        entry.peerKey == home.c.chatKey)
                       _VisibleMessage(
                         home: home,
                         entry: entry,

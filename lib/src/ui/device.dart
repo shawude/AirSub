@@ -73,11 +73,14 @@ extension _Devices on _Home {
   Future<void> unlinkSelected() async {
     final key = c.link.peerKey;
     if (key == null || c.switching || _submitting) return;
-    if (!await confirm(
-      '解除与${c.peer}的配对？',
+    final shared = c.groups.where((g) => g.includesDevice(key));
+    final details = [
       '取消这台设备的待发消息，清除阅后副本。普通记录和其他设备的配对会保留。',
-      '解除配对',
-    )) {
+      if (shared.any((g) => g.isOwner)) '这台设备会被移出你创建的群聊。',
+      if (shared.any((g) => !g.isOwner)) '你会退出这台设备创建的群聊。',
+      if (shared.isNotEmpty) '离线时对方可能收不到成员变更。',
+    ];
+    if (!await confirm('解除与${c.peer}的配对？', details.join('\n'), '解除配对')) {
       return;
     }
     if (!mounted || c.link.peerKey != key) return;

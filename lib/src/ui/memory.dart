@@ -88,6 +88,7 @@ extension _WindowResources on _Home {
       !c.paused &&
       c.link.paired &&
       !c.link.online &&
+      !c.link.groups.connected &&
       !c.burnMode &&
       c.replyTo == null &&
       !_changingChat &&

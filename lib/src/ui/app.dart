@@ -24,7 +24,8 @@ import '../data/photo_group.dart';
 import '../data/platform_bridge.dart';
 import '../data/system_log.dart';
 import '../data/window_frame.dart';
-import '../network/lan_link.dart' show LanException, PairedDevice;
+import '../network/lan_link.dart'
+    show LanException, PairedDevice, LanGroup, GroupLinks, GroupTransport;
 
 part 'glass_bar.dart';
 part 'home.dart';
@@ -32,6 +33,7 @@ part 'motion.dart';
 part 'window_strip.dart';
 part 'device.dart';
 part 'device_list.dart';
+part 'groups.dart';
 part 'preferences.dart';
 part 'diagnostics.dart';
 part 'cleanup_settings.dart';

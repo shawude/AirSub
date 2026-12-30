@@ -133,13 +133,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       hideContent(entry);
     };
     c.releaseVideo = _InlineVideoState.release;
+    c.onGroupRetired = discardAttachments;
     c.onChatReset = () {
       _photoRows = null;
       if (!mounted) return;
       dismissDisclosures();
       resetSelection(rebuild: false);
       _selectionRows.clear();
-      if (c.chatKey != null) {
+      if (c.chatKey != null && c.currentGroup == null) {
         final unassigned = _attachments.remove(null);
         if (unassigned != null) sharedFiles.addAll(unassigned);
       }
@@ -299,11 +300,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       return;
     }
     if (key.isEmpty) {
-      if (!c.link.paired) navigate(0);
+      if (!c.hasChat) navigate(0);
       return;
     }
     if (key != c.chatKey) {
-      if (!c.link.pairedDevices.any((d) => d.key == key)) return;
+      if (!c.hasConversation(key)) return;
       await _switchDevice(key);
       if (!mounted || c.chatKey != key) return;
     }
@@ -351,7 +352,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       if (path.isNotEmpty && known.add(path)) staged.add(_DraftFile(path));
     }
     refresh();
-    if (!c.link.paired) {
+    if (!c.hasChat) {
       notice('已暂存 ${staged.length} 个附件，配对后可发送');
     } else if (c.burnMode && staged.any((f) => !f.privateMedia)) {
       notice('阅后模式只支持图片和视频，请移除其他附件');
@@ -512,6 +513,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.onNewEntry = null;
     c.onRemoving = null;
     c.onSealing = null;
+    c.onGroupRetired = null;
     c.onChatReset = null;
     dismissDisclosures(rebuild: false);
     _dismissFocus.dispose();
@@ -627,7 +629,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   Future<void> submit() async {
-    if (!c.link.paired) {
+    if (!c.hasChat) {
       showDeviceList();
       return;
     }
@@ -636,7 +638,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       if (c.desktop) inputFocus.requestFocus();
       return;
     }
-    final key = c.link.peerKey;
+    final key = c.chatKey;
     final content = editor.text;
     final drafts = sharedFiles;
     final batch = List.of(drafts);
@@ -651,10 +653,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       );
       _separatePhotos.remove(key);
       drafts.removeWhere(batch.toSet().contains);
-      if (!mounted || key != c.link.peerKey) return;
+      if (!mounted || key != c.chatKey) return;
       if (c.desktop) inputFocus.requestFocus();
     } catch (e) {
-      if (!mounted || key != c.link.peerKey) return;
+      if (!mounted || key != c.chatKey) return;
       editor.text = content + editor.text;
       editor.selection = TextSelection.collapsed(offset: editor.text.length);
       c.systemLog.failure(LogEvent.send, e);
@@ -766,7 +768,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             offstage: !showProgress,
             child: _Band(child: c.incoming.isEmpty ? null : incomingBar()),
           ),
-          Expanded(child: c.link.paired ? conversation() : connectPanel()),
+          Expanded(child: c.hasChat ? conversation() : connectPanel()),
           Offstage(
             offstage: !showTray,
             child: TextFieldTapRegion(
@@ -814,8 +816,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final phase = (
         page,
         searching,
-        isChat && c.link.paired,
-        isChat && !c.link.paired && c.link.pendingApproval,
+        isChat && c.hasChat,
+        isChat && !c.hasChat && c.link.pendingApproval,
       );
       // The system already animates IME insets. Reserve one bottom edge,
       // shared by the keyboard and the dock. Never resize the Scaffold too.
@@ -876,10 +878,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                     child: Column(
                       children: [
                         Offstage(
-                          offstage: shortChat && isChat && c.link.paired,
+                          offstage: shortChat && isChat && c.hasChat,
                           child: top(phone, railAmount),
                         ),
-                        if (!c.link.paired &&
+                        if (!c.hasChat &&
                             c.link.pendingApproval &&
                             (page != 0 || searching))
                           TextButton.icon(
@@ -924,7 +926,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                                   Expanded(
                                     child: _chatHistory(attachmentsVisible),
                                   ),
-                                  if (c.link.paired)
+                                  if (c.hasChat)
                                     selectionDock(
                                       TextFieldTapRegion(
                                         child: composer(
@@ -1183,7 +1185,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       ),
       if (!c.burnMode) ('file', Icons.folder_outlined, '发送文件'),
       ('theme', Icons.contrast_rounded, '切换主题'),
-      ('device', Icons.devices_outlined, '切换设备'),
+      ('device', Icons.devices_outlined, c.groups.isEmpty ? '切换设备' : '切换会话'),
       ('settings', Icons.settings_outlined, '设置'),
     ];
     String? choice;
@@ -1294,7 +1296,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           child: AnimatedSwitcher(
             duration: _duration(context, 160),
             child: Image.asset(
-              'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
+              'assets/listener_${c.chatOnline ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
               fit: BoxFit.contain,
               cacheWidth: _imageEdge(
                 c.desktop ? 300 : 240,
@@ -1303,7 +1305,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
               ),
               alignment: Alignment.bottomCenter,
               gaplessPlayback: true,
-              key: ValueKey(c.link.online),
+              key: ValueKey(c.chatOnline),
             ),
           ),
         ),
@@ -1405,7 +1407,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                               children: [
                                 if (chat) ...[
                                   Icon(
-                                    c.link.online
+                                    c.currentGroup != null
+                                        ? Icons.group_outlined
+                                        : c.chatOnline
                                         ? Icons.wifi_rounded
                                         : Icons.wifi_find_rounded,
                                     size: 15,
@@ -1416,7 +1420,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                                 Flexible(
                                   child: Text(
                                     chat
-                                        ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
+                                        ? '${c.stateLabel}${c.currentGroup == null && c.chatOnline && !compact ? '  ·  ${c.link.peerIp}' : ''}'
                                         : [
                                             '',
                                             '本机收发的文件',
@@ -1438,6 +1442,12 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  if (chat && c.currentGroup != null)
+                    IconButton(
+                      tooltip: '群聊信息',
+                      onPressed: () => groupInfo(c.currentGroup!.key),
+                      icon: const Icon(Icons.people_outline_rounded),
+                    ),
                   IconButton(
                     tooltip: '搜索 (Ctrl+K)',
                     onPressed: toggleSearch,
@@ -1450,6 +1460,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                       switch (value) {
                         case 'add':
                           if (page == 0) unawaited(_switchDevice(null));
+                        case 'newGroup':
+                          if (page == 0) unawaited(editGroup());
                         case 'network':
                           if (page == 0) unawaited(toggleNetwork());
                         case 'clear':
@@ -1465,8 +1477,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                       }
                     },
                     itemBuilder: (_) => [
-                      if (page == 0 && c.link.paired)
+                      if (page == 0 && c.hasChat)
                         const PopupMenuItem(value: 'add', child: Text('添加设备')),
+                      if (page == 0 && c.link.pairedDevices.isNotEmpty)
+                        const PopupMenuItem(
+                          value: 'newGroup',
+                          child: Text('发起群聊'),
+                        ),
                       if (page == 0 && !c.starting)
                         PopupMenuItem(
                           value: 'network',

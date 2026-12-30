@@ -361,7 +361,7 @@ class _TransferActionState extends State<_TransferAction> {
       _delay?.cancel();
       _delay = null;
       _showCancel = false;
-    } else if (!widget.controller.link.online) {
+    } else if (!widget.controller.chatOnline) {
       _delay?.cancel();
       _delay = null;
       _showCancel = true;

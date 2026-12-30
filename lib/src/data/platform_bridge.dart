@@ -25,7 +25,7 @@ class PlatformBridge {
     );
   }
 
-  static Future<Map<String, bool>> androidPermissions() async {
+  static Future<Map<String, bool>> permissionStatus() async {
     final status = await channel.invokeMapMethod<String, bool>(
       'permissionStatus',
     );

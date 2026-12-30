@@ -107,6 +107,16 @@ final class AirSubHost: NSObject {
       video.thumbnail(args["path"] as? String ?? "", result: result)
     case "scanPairingCode":
       PairScanner.open(from: presenter, result: result)
+    case "permissionStatus":
+      AppPermissions.read { result($0) }
+    case "requestCameraPermission":
+      AppPermissions.requestCamera { result($0) }
+    case "requestNetworkPermission":
+      guard UIApplication.shared.applicationState == .active else { result(false); return }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let attempted = LocalNetworkPrompt.attempt()
+        DispatchQueue.main.async { result(attempted) }
+      }
     case "requestPermission":
       notices.request(result)
     case "notify":

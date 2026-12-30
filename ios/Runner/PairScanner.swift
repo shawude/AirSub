@@ -14,24 +14,17 @@ final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegat
       result(FlutterError(code: "busy", message: "请先关闭当前窗口", details: nil))
       return
     }
-    let show: (Bool) -> Void = { [weak presenter] granted in
-      DispatchQueue.main.async {
-        guard granted else {
-          result(FlutterError(code: "camera-denied", message: "请在系统设置中允许相机访问", details: nil))
-          return
-        }
-        guard let presenter, presenter.viewIfLoaded?.window != nil,
-          presenter.presentedViewController == nil else { result(nil); return }
-        let scanner = PairScanner()
-        scanner.reply = result
-        scanner.modalPresentationStyle = .fullScreen
-        presenter.present(scanner, animated: !UIAccessibility.isReduceMotionEnabled)
+    AppPermissions.requestCamera { [weak presenter] granted in
+      guard granted else {
+        result(FlutterError(code: "camera-denied", message: "请在系统设置中允许相机访问", details: nil))
+        return
       }
-    }
-    switch AVCaptureDevice.authorizationStatus(for: .video) {
-    case .authorized: show(true)
-    case .notDetermined: AVCaptureDevice.requestAccess(for: .video, completionHandler: show)
-    default: show(false)
+      guard let presenter, presenter.viewIfLoaded?.window != nil,
+        presenter.presentedViewController == nil else { result(nil); return }
+      let scanner = PairScanner()
+      scanner.reply = result
+      scanner.modalPresentationStyle = .fullScreen
+      presenter.present(scanner, animated: !UIAccessibility.isReduceMotionEnabled)
     }
   }
 

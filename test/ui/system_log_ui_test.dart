@@ -6,9 +6,11 @@ import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/data/system_log.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:archive/archive.dart' show ZipDecoder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   late Directory root;
@@ -55,64 +57,113 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
   }
 
-  Future<void> waitFor(WidgetTester t, String label) async {
-    for (
-      int i = 0;
-      i < 180 && find.textContaining(label).evaluate().isEmpty;
-      i++
-    ) {
+  Future<void> waitUntil(WidgetTester t, bool Function() ready) async {
+    for (var i = 0; i < 180 && !ready(); i++) {
       await t.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 12)),
       );
       await t.pump(const Duration(milliseconds: 20));
     }
+    expect(ready(), isTrue);
+  }
+
+  Future<void> waitFor(WidgetTester t, String label) async {
+    await waitUntil(t, () => find.textContaining(label).evaluate().isNotEmpty);
     expect(find.textContaining(label), findsOneWidget);
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
   }
 
+  void checkZip(File file, List<LogEntry> expected) {
+    final archive = ZipDecoder().decodeBytes(
+      file.readAsBytesSync(),
+      verify: true,
+      throwOnError: true,
+    );
+    expect(
+      archive.map((entry) => entry.name),
+      unorderedEquals(['manifest.json', 'events.log', 'report.log']),
+    );
+    final contents = {
+      for (final entry in archive) entry.name: utf8.decode(entry.content),
+    };
+    final manifest = jsonDecode(contents['manifest.json']!);
+    expect(manifest['app'], SystemLog.version);
+    // The Flutter variant changes the UI, not the OS running the Dart VM.
+    expect(manifest['platform'], Platform.operatingSystem);
+    expect(manifest['entries'], expected.length);
+    expect(manifest['levels'], {
+      for (final level in LogLevel.values)
+        level.name: expected.where((e) => e.level == level).length,
+    });
+    final events = const LineSplitter()
+        .convert(contents['events.log']!)
+        .map(jsonDecode);
+    expect(events.toList(), expected.map((e) => e.toJson()).toList());
+    expect(contents['report.log'], contains('共 ${expected.length} 条'));
+    expect(contents['report.log'], contains('扫码连接 · 超时 系统码=10060 耗时=5000 ms'));
+    expect(contents.values.join(), isNot(contains('secret')));
+    expect(contents.values.join(), isNot(contains(root.path)));
+  }
+
+  const platforms = TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  });
   for (final direct in [false, true]) {
-    testWidgets('小屏和桌面仅按用户操作导出，取消和失败可重试 direct=$direct', (t) async {
+    testWidgets('模拟系统另存为，验证导出参数、取消、失败重试和用户副本 direct=$direct', (t) async {
+      final platform = defaultTargetPlatform;
+      final windows = platform == TargetPlatform.windows;
+      final size = switch (platform) {
+        TargetPlatform.windows => const Size(1460, 900),
+        TargetPlatform.android => const Size(320, 568),
+        TargetPlatform.iOS =>
+          direct ? const Size(390, 844) : const Size(834, 1194),
+        _ => throw UnsupportedError(platform.name),
+      };
       if (direct) {
         t.binding.platformDispatcher.textScaleFactorTestValue = 1.55;
         addTearDown(t.binding.platformDispatcher.clearTextScaleFactorTestValue);
       }
       initializeLog(earlier: 32);
+      final original = await log.snapshot();
       final messenger = t.binding.defaultBinaryMessenger;
-      int saves = 0;
-      late Map<String, String> contents;
-      late String filename;
-      File? last;
+      final picker = Completer<bool>();
+      final staged = <File>[];
+      late File saved;
       messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
         expect(call.method, 'saveAs');
         final data = call.arguments as Map;
-        final file = last = File(data['path'] as String);
-        filename = data['name'] as String;
-        final archive = ZipDecoder().decodeBytes(
-          file.readAsBytesSync(),
-          verify: true,
-        );
-        contents = {
-          for (final entry in archive) entry.name: utf8.decode(entry.content),
-        };
-        saves++;
-        if (saves == 2) {
+        expect(data.keys, unorderedEquals(['path', 'name']));
+        final file = File(data['path'] as String);
+        final name = data['name'] as String;
+        expect(name, matches(RegExp(r'^AirSub-log-\d{8}T\d{6}Z\.zip$')));
+        expect(p.basename(file.path), name);
+        // Both mobile pickers only allow exports below app-owned directories.
+        expect(file.parent.parent.path, p.join(root.path, 'outbox'));
+        expect(p.basename(file.parent.path), startsWith('diagnostic-'));
+        expect(file.existsSync(), isTrue);
+        staged.add(file);
+        if (staged.length == 1) return picker.future;
+        if (staged.length == 2) {
           throw PlatformException(
-            code: 'save',
+            code: windows ? 'save' : 'file',
             message: 'secret path',
-            details: -2147024891,
+            details: windows ? -2147024891 : null,
           );
         }
-        return saves == 3;
+        // iOS uses the source URL. Android and Windows use the suggested name.
+        final destination = platform == TargetPlatform.iOS
+            ? p.basename(file.path)
+            : name;
+        saved = file.copySync(p.join(root.path, destination));
+        return true;
       });
       addTearDown(
         () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
       );
-      await render(
-        t,
-        direct ? const Size(320, 568) : const Size(1460, 900),
-        direct: direct,
-      );
+      await render(t, size, direct: direct);
       expect(find.text('系统日志'), findsOneWidget);
       expect(find.text('导出 ZIP'), findsOneWidget);
       expect(find.textContaining('最多 128 条'), findsOneWidget);
@@ -123,46 +174,62 @@ void main() {
       expect(find.textContaining('系统码 10060'), findsOneWidget);
       expect(find.textContaining('secret'), findsNothing);
       final export = find.byKey(const ValueKey('log-export'));
+      final clear = find.byKey(const ValueKey('log-clear'));
       if (!direct) {
-        expect(saves, 0);
+        expect(staged, isEmpty);
         await t.tap(export);
       }
+      await waitUntil(t, () => staged.isNotEmpty);
+      try {
+        expect(log.exporting, isTrue);
+        expect(PlatformBridge.dialogActive, isTrue);
+        expect(t.widget<FilledButton>(export).onPressed, isNull);
+        expect(t.widget<TextButton>(clear).onPressed, isNull);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(find.text('系统日志'), findsOneWidget);
+        expect(staged, hasLength(1));
+        checkZip(staged.single, original);
+      } finally {
+        picker.complete(false);
+        await t.pump();
+      }
       await waitFor(t, '已取消导出');
-      expect(saves, 1);
-      expect(filename, matches(RegExp(r'^AirSub-log-\d{8}T\d{6}Z\.zip$')));
-      expect(
-        contents.keys,
-        unorderedEquals(['manifest.json', 'events.log', 'report.log']),
-      );
-      expect(
-        const LineSplitter().convert(contents['events.log']!),
-        hasLength(34),
-      );
-      expect(last!.existsSync(), isFalse);
+      expect(staged.single.parent.existsSync(), isFalse);
+      expect(PlatformBridge.dialogActive || log.exporting, isFalse);
       await t.tap(export);
       await waitFor(t, '导出失败');
-      expect(PlatformBridge.dialogActive, isFalse);
-      expect(find.textContaining('系统码 -2147024891'), findsOneWidget);
+      expect(PlatformBridge.dialogActive || log.exporting, isFalse);
+      expect(
+        find.textContaining('系统码 -2147024891'),
+        windows ? findsOneWidget : findsNothing,
+      );
       expect(find.textContaining('secret'), findsNothing);
-      expect(last!.existsSync(), isFalse);
+      expect(staged.last.parent.existsSync(), isFalse);
+      final retry = await log.snapshot();
+      expect(
+        retry.where((e) => e.event == LogEvent.export).map((e) => e.code),
+        [LogCode.begin, LogCode.cancelled, LogCode.begin, LogCode.failed],
+      );
       await t.tap(export);
       await waitFor(t, '已保存日志');
-      expect(saves, 3);
-      expect(contents.values.join(), isNot(contains('secret')));
-      expect(contents['events.log'], contains('10060'));
-      expect(last!.existsSync(), isFalse);
-      await t.tap(find.byKey(const ValueKey('log-clear')));
+      expect(staged, hasLength(3));
+      expect(staged.last.parent.existsSync(), isFalse);
+      expect(PlatformBridge.dialogActive || log.exporting, isFalse);
+      expect((await log.snapshot()).last.code, LogCode.ok);
+      await t.tap(clear);
       await t.pumpAndSettle();
       await t.tap(find.text('取消'));
       await t.pumpAndSettle();
       expect(find.text('扫码连接 · 超时'), findsOneWidget);
-      await t.tap(find.byKey(const ValueKey('log-clear')));
+      await t.tap(clear);
       await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('confirm-log-clear')));
       await t.pumpAndSettle();
       expect(find.text('暂无运行记录'), findsOneWidget);
+      checkZip(saved, retry);
       expect(t.takeException(), isNull);
-    });
+    }, variant: platforms);
   }
 
   testWidgets('本机日志在窄窗口和横屏下显示保留范围与本地时间', (t) async {

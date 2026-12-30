@@ -1,24 +1,28 @@
 part of 'app.dart';
 
-/// First-run setup is shown before the chat starts its listener. System grants
-/// are always re-read. The stored preferences only describe app behavior.
-class AndroidPermissionGuide extends StatefulWidget {
-  const AndroidPermissionGuide({
+/// iOS can attempt local network access but cannot report a general grant.
+enum _LocalNetworkPrompt { initial, unavailable, attempted }
+
+/// First-run setup is shown before the chat starts its listener. The stored
+/// preferences only describe app behavior, never system permission grants.
+class MobilePermissionGuide extends StatefulWidget {
+  const MobilePermissionGuide({
     super.key,
     required this.notifications,
     required this.keepConnected,
     required this.onFinish,
     this.review = false,
+    this.ios = false,
   });
 
-  final bool notifications, keepConnected, review;
+  final bool notifications, keepConnected, review, ios;
   final Future<void> Function(bool notify, bool keep) onFinish;
 
   @override
-  State<AndroidPermissionGuide> createState() => _AndroidPermissionGuideState();
+  State<MobilePermissionGuide> createState() => _MobilePermissionGuideState();
 }
 
-class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
+class _MobilePermissionGuideState extends State<MobilePermissionGuide>
     with WidgetsBindingObserver {
   final _scroll = ScrollController();
   int _page = 0;
@@ -26,7 +30,8 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
   bool _busy = false;
   bool _resumeResident = false;
   late bool _notify = widget.notifications;
-  late bool _keep = widget.keepConnected;
+  late bool _keep = !widget.ios && widget.keepConnected;
+  _LocalNetworkPrompt _networkPrompt = _LocalNetworkPrompt.initial;
   final _declined = <String>{};
   Map<String, bool>? _status;
   String? _issue;
@@ -53,15 +58,17 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
   Future<void> _refresh() async {
     final attempt = ++_request;
     try {
-      final data = await PlatformBridge.androidPermissions();
+      final data = await PlatformBridge.permissionStatus();
       if (!mounted || attempt != _request) return;
       setState(() {
         _status = data;
-        _declined.removeWhere((key) => data[key] == true);
-        if (_resumeResident || data['notifications'] != true) {
-          _keep = data['notifications'] == true;
+        if (!widget.ios) {
+          _declined.removeWhere((key) => data[key] == true);
+          if (_resumeResident || data['notifications'] != true) {
+            _keep = data['notifications'] == true;
+          }
+          _resumeResident = false;
         }
-        _resumeResident = false;
         _issue = null;
       });
     } catch (_) {
@@ -73,20 +80,44 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
 
   bool _has(String permission) => _status?[permission] == true;
 
-  bool _needsSettings(String permission) =>
-      _declined.contains(permission) ||
-      (permission == 'notifications' && !_has('notificationRuntime'));
+  bool _needsSettings(String permission) {
+    if (widget.ios) return _has('${permission}Denied');
+    return _declined.contains(permission) ||
+        (permission == 'notifications' && !_has('notificationRuntime'));
+  }
 
   Future<void> _openSettings(String method) async {
     try {
       if (await PlatformBridge.accepted(method)) return;
     } on PlatformException {
-      // Some Android builds omit individual settings destinations.
+      // The system may have no dedicated destination for a permission.
     } on MissingPluginException {
       // Leave the manual route available to the user.
     }
     _resumeResident = false;
     if (mounted) setState(() => _issue = '请在系统设置的应用列表中找到「同频」。');
+  }
+
+  Future<void> _requestLocalNetwork() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    var attempted = false;
+    try {
+      attempted = await PlatformBridge.accepted('requestNetworkPermission');
+    } on PlatformException {
+      // A failed attempt cannot be interpreted as a permission decision.
+    } on MissingPluginException {
+      // Keep the manual settings route available.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _networkPrompt = attempted
+              ? _LocalNetworkPrompt.attempted
+              : _LocalNetworkPrompt.unavailable;
+          _busy = false;
+        });
+      }
+    }
   }
 
   Future<void> _allow(String permission, {bool forResident = false}) async {
@@ -113,7 +144,7 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
       if (!mounted) return;
       await _refresh();
       if (!mounted) return;
-      if (!_has(permission)) _declined.add(permission);
+      if (!widget.ios && !_has(permission)) _declined.add(permission);
       if (forResident) _keep = _has('notifications');
     } on PlatformException {
       if (mounted) setState(() => _issue = '暂时无法申请权限，请稍后重试。');
@@ -130,10 +161,16 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
     try {
       // A delayed system reply should never overwrite an existing preference.
       if (widget.review && _status == null) {
-        await widget.onFinish(widget.notifications, widget.keepConnected);
+        await widget.onFinish(
+          widget.notifications,
+          !widget.ios && widget.keepConnected,
+        );
       } else {
         final granted = _has('notifications');
-        await widget.onFinish(_notify && granted, _keep && granted);
+        await widget.onFinish(
+          _notify && granted,
+          !widget.ios && _keep && granted,
+        );
       }
     } catch (_) {
       if (mounted) setState(() => _issue = '设置未保存，请检查可用空间后重试。');
@@ -154,7 +191,7 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
         onPressed: _busy ? null : onTap,
         style: OutlinedButton.styleFrom(
           foregroundColor: context.ink,
-          minimumSize: const Size(68, 38),
+          minimumSize: Size(68, widget.ios ? 44 : 38),
           padding: const EdgeInsets.symmetric(horizontal: 13),
           side: BorderSide(color: context.line),
           shape: RoundedRectangleBorder(
@@ -186,7 +223,7 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
     return _action(key, _needsSettings(key) ? '去设置' : '允许', () => _allow(key));
   }
 
-  Widget _row(IconData icon, String title, String detail, Widget control) {
+  Widget _row(IconData icon, String title, String detail, [Widget? control]) {
     final large =
         MediaQuery.textScalerOf(context).scale(14) > 18 ||
         MediaQuery.sizeOf(context).width < 340;
@@ -222,34 +259,75 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
                       color: context.muted,
                     ),
                   ),
-                  if (large) ...[const SizedBox(height: 8), control],
+                  if (large && control != null) ...[
+                    const SizedBox(height: 8),
+                    control,
+                  ],
                 ],
               ),
             ),
-            if (!large) ...[const SizedBox(width: 12), control],
+            if (!large && control != null) ...[
+              const SizedBox(width: 12),
+              control,
+            ],
           ],
         ),
       ),
     );
   }
 
+  Widget _localNetworkRow() {
+    final attempted = _networkPrompt == _LocalNetworkPrompt.attempted;
+    final retry = _networkPrompt == _LocalNetworkPrompt.unavailable;
+    final detail = switch (_networkPrompt) {
+      _LocalNetworkPrompt.initial => '配对和互传需要访问本地网络。出现系统提示时，请允许访问。',
+      _LocalNetworkPrompt.unavailable => '暂时无法发起请求。请连接 Wi-Fi 后重试，或在系统设置中核对。',
+      _LocalNetworkPrompt.attempted => '如未看到系统提示或无法连接，请在系统设置中核对「本地网络」。',
+    };
+    return _row(
+      Icons.wifi_rounded,
+      '本地网络',
+      detail,
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!attempted)
+            _action('network', retry ? '重试' : '请求', _requestLocalNetwork),
+          if (attempted || retry || widget.review)
+            TextButton(
+              key: const ValueKey('guide-network-settings'),
+              onPressed: _busy ? null : () => _openSettings('appPermissions'),
+              child: const Text('去设置'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _connection() => Column(
     children: [
-      _row(
-        Icons.wifi_rounded,
-        '局域网',
-        !_has('networkRuntime')
-            ? '当前系统允许直接连接，无需额外授权。'
-            : _has('network')
-            ? '发现附近的电脑，收发消息和文件。'
-            : '配对和互传需要「附近的设备」权限。',
-        _permission('network'),
-      ),
+      if (widget.ios)
+        _localNetworkRow()
+      else
+        _row(
+          Icons.wifi_rounded,
+          '局域网',
+          !_has('networkRuntime')
+              ? '当前系统允许直接连接，无需额外授权。'
+              : _has('network')
+              ? '发现附近的电脑，收发消息和文件。'
+              : '配对和互传需要「附近的设备」权限。',
+          _permission('network'),
+        ),
       const Divider(height: 1),
       _row(
         Icons.qr_code_scanner_rounded,
         '相机',
-        _has('cameraAvailable') ? '扫码时使用，也可手动输入地址。' : '未检测到相机，可手动输入电脑地址。',
+        !_has('cameraAvailable')
+            ? '未检测到相机，可手动输入电脑地址。'
+            : widget.ios
+            ? '仅扫码配对时需要，也可手动输入电脑地址。'
+            : '扫码时使用，也可手动输入地址。',
         _has('cameraAvailable') ? _permission('camera') : _statusText('不可用'),
       ),
       const Divider(height: 1),
@@ -267,7 +345,7 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
       _row(
         Icons.notifications_none_rounded,
         '消息通知',
-        '接收消息提醒，默认隐藏正文。',
+        widget.ios ? '同频收到消息时提醒你，默认隐藏正文。' : '接收消息提醒，默认隐藏正文。',
         _has('notifications')
             ? Switch.adaptive(
                 key: const ValueKey('guide-notification-switch'),
@@ -277,37 +355,45 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
             : _permission('notifications'),
       ),
       const Divider(height: 1),
-      _row(
-        Icons.sync_rounded,
-        '后台保持连接',
-        _has('notifications')
-            ? '配对后保留一条静音通知，可随时关闭，可能增加耗电。'
-            : '开启时需要通知权限，用于显示后台连接状态。',
-        Switch.adaptive(
-          key: const ValueKey('guide-resident'),
-          value: _keep && _has('notifications'),
-          onChanged: _busy
-              ? null
-              : (v) {
-                  if (v && !_has('notifications')) {
-                    unawaited(_allow('notifications', forResident: true));
-                  } else {
-                    setState(() => _keep = v);
-                  }
-                },
+      if (widget.ios)
+        _row(
+          Icons.sync_rounded,
+          '切到后台后',
+          '系统可能暂停同频，消息会延迟接收。回到前台后会自动重连。传输大文件时请保持同频在前台。',
+        )
+      else ...[
+        _row(
+          Icons.sync_rounded,
+          '后台保持连接',
+          _has('notifications')
+              ? '配对后保留一条静音通知，可随时关闭，可能增加耗电。'
+              : '开启时需要通知权限，用于显示后台连接状态。',
+          Switch.adaptive(
+            key: const ValueKey('guide-resident'),
+            value: _keep && _has('notifications'),
+            onChanged: _busy
+                ? null
+                : (v) {
+                    if (v && !_has('notifications')) {
+                      unawaited(_allow('notifications', forResident: true));
+                    } else {
+                      setState(() => _keep = v);
+                    }
+                  },
+          ),
         ),
-      ),
-      const Divider(height: 1),
-      _row(
-        Icons.battery_charging_full_rounded,
-        '后台用电',
-        _has('backgroundRestricted')
-            ? '系统正在限制后台活动，可在应用信息中调整。'
-            : _has('batteryExempt')
-            ? '系统已允许同频不受电池优化限制。'
-            : '若锁屏后收不到消息，可检查后台活动和自启动设置。',
-        _action('power', '查看', () => _openSettings('appPermissions')),
-      ),
+        const Divider(height: 1),
+        _row(
+          Icons.battery_charging_full_rounded,
+          '后台用电',
+          _has('backgroundRestricted')
+              ? '系统正在限制后台活动，可在应用信息中调整。'
+              : _has('batteryExempt')
+              ? '系统已允许同频不受电池优化限制。'
+              : '若锁屏后收不到消息，可检查后台活动和自启动设置。',
+          _action('power', '查看', () => _openSettings('appPermissions')),
+        ),
+      ],
     ],
   );
 
@@ -324,7 +410,9 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
         if (!popped && !_busy && !first) _changePage(0);
       },
       child: Scaffold(
-        key: const ValueKey('android-permission-guide'),
+        key: ValueKey(
+          widget.ios ? 'ios-permission-guide' : 'android-permission-guide',
+        ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -340,7 +428,11 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
                           IconButton(
                             tooltip: '上一步',
                             onPressed: _busy ? null : () => _changePage(0),
-                            icon: const Icon(Icons.arrow_back_rounded),
+                            icon: Icon(
+                              widget.ios
+                                  ? Icons.arrow_back_ios_new_rounded
+                                  : Icons.arrow_back_rounded,
+                            ),
                           ),
                         Semantics(
                           label: '第 ${_page + 1} 步，共 2 步',
@@ -402,7 +494,11 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
                                       ),
                                       const SizedBox(height: 10),
                                       Text(
-                                        first
+                                        widget.ios
+                                            ? first
+                                                  ? '将本机和电脑连接到同一局域网。'
+                                                  : '选择是否接收新消息提醒。'
+                                            : first
                                             ? '将手机和电脑连到同一个局域网。'
                                             : '设置提醒和后台连接。',
                                         style: TextStyle(

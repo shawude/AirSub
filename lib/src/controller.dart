@@ -255,7 +255,9 @@ class TransferController extends SessionEvents {
   bool foreground = true;
   bool notificationPreview = false;
   bool canScanPairingCode = true;
-  bool _checkedAppleNotices = false;
+  bool _iosGuideCompleted = false;
+  bool get permissionGuideCompleted =>
+      ios ? _iosGuideCompleted : askedForBackground;
   bool askedForBackground = false,
       keepConnected = false,
       residentActive = false;
@@ -327,6 +329,7 @@ class TransferController extends SessionEvents {
     notifications = profile['notifications'] != false;
     notificationPreview = profile['notificationPreview'] == true;
     askedForBackground = profile['askedForBackground'] == true;
+    _iosGuideCompleted = profile['iosGuideCompleted'] == true;
     keepConnected =
         supportsResident &&
         askedForBackground &&
@@ -386,7 +389,7 @@ class TransferController extends SessionEvents {
         if (requestNetwork) {
           await PlatformBridge.accepted('requestNetworkPermission');
         }
-        final access = await PlatformBridge.androidPermissions();
+        final access = await PlatformBridge.permissionStatus();
         canScanPairingCode = access['cameraAvailable'] != false;
         if (access['network'] != true) {
           systemLog.record(
@@ -405,6 +408,19 @@ class TransferController extends SessionEvents {
           if (keepConnected) onNotice?.call('系统通知未获允许，暂未开启常驻');
           keepConnected = false;
           await savePrefs();
+        }
+      }
+      if (ios && !loopback) {
+        // Do not block manual pairing if the optional camera check fails.
+        try {
+          final access = await PlatformBridge.permissionStatus();
+          canScanPairingCode = access['cameraAvailable'] != false;
+        } on MissingPluginException {
+          // A host without a camera bridge still supports a manual address.
+        } on PlatformException {
+          // The scanner can report an unavailable camera when opened.
+        } on FormatException {
+          // Leave the manual address available.
         }
       }
       await link.start();
@@ -494,6 +510,7 @@ class TransferController extends SessionEvents {
     'notifications': notifications,
     'notificationPreview': notificationPreview,
     'askedForBackground': askedForBackground,
+    if (ios) 'iosGuideCompleted': _iosGuideCompleted,
     'keepConnected': keepConnected,
     'nickname': nickname,
     'burnDuration': burnDuration,
@@ -554,29 +571,29 @@ class TransferController extends SessionEvents {
     await savePrefs();
   }
 
-  // Wait for the first pairing. A notification prompt should never cover
-  // the camera or the local-network authorization sheet.
-  Future<void> requestAppleNotices() async {
-    if (!ios ||
-        loopback ||
-        _checkedAppleNotices ||
-        _closed ||
-        !notifications ||
-        !foreground ||
-        !link.online) {
-      return;
-    }
-    _checkedAppleNotices = true;
+  /// Completion is an app preference, never evidence of an OS grant.
+  Future<void> completePermissionGuide(bool notify, bool keep) async {
+    if (desktop || clearing || _closed) throw StateError('Setup unavailable');
+    final previous = (
+      notifications,
+      _iosGuideCompleted,
+      askedForBackground,
+      keepConnected,
+    );
+    notifications = notify;
     try {
-      if (!await PlatformBridge.accepted('requestPermission') && !_closed) {
-        notifications = false;
+      if (ios) {
+        _iosGuideCompleted = true;
         await savePrefs();
-        _refresh();
+      } else {
+        await chooseBackground(keep, requestPermission: false);
       }
-    } on PlatformException {
-      _checkedAppleNotices = false;
-    } on MissingPluginException {
-      _checkedAppleNotices = false;
+    } catch (_) {
+      notifications = previous.$1;
+      _iosGuideCompleted = previous.$2;
+      askedForBackground = previous.$3;
+      keepConnected = previous.$4;
+      rethrow;
     }
   }
 
@@ -603,7 +620,6 @@ class TransferController extends SessionEvents {
     _wasOnline = link.online;
     notifyListeners();
     if (shouldDrain) {
-      if (ios) unawaited(requestAppleNotices());
       unawaited(_flushReceipts());
       unawaited(_drain());
     }

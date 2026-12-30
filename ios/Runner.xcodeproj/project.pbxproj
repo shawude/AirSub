@@ -16,6 +16,7 @@
 		B474B44CEAC84F7E4418F17D /* DeviceTilt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 043A870866BBD858BB1CEB5F /* DeviceTilt.swift */; };
 		BB48C989CB982A8B3CF98C26 /* ScreenPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FD22B47A023DC231AD7A3DF /* ScreenPrivacy.swift */; };
 		2308EF6D08DD1BBBEBC822E3 /* LocalNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6B6B08DC9502E0511A4A83 /* LocalNotices.swift */; };
+		5A8A0A7288D8B90D03DA11A2 /* AppPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = F137D39D0FF67DB05766E19C /* AppPermissions.swift */; };
 		3D3BB1B01FECA9FC53F0D0A1 /* InlineVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A7C16D0FB4800043365AE11 /* InlineVideo.swift */; };
 		DC96D06E63094B56B1512131 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */; };
 		E1EAC4CEF52923F65B629D88 /* PairScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */; };
@@ -64,6 +65,7 @@
 		043A870866BBD858BB1CEB5F /* DeviceTilt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTilt.swift; sourceTree = "<group>"; };
 		7FD22B47A023DC231AD7A3DF /* ScreenPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPrivacy.swift; sourceTree = "<group>"; };
 		ED6B6B08DC9502E0511A4A83 /* LocalNotices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNotices.swift; sourceTree = "<group>"; };
+		F137D39D0FF67DB05766E19C /* AppPermissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPermissions.swift; sourceTree = "<group>"; };
 		7A7C16D0FB4800043365AE11 /* InlineVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineVideo.swift; sourceTree = "<group>"; };
 		B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPicker.swift; sourceTree = "<group>"; };
 		EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairScanner.swift; sourceTree = "<group>"; };
@@ -148,6 +150,7 @@
 				043A870866BBD858BB1CEB5F /* DeviceTilt.swift */,
 				7FD22B47A023DC231AD7A3DF /* ScreenPrivacy.swift */,
 				ED6B6B08DC9502E0511A4A83 /* LocalNotices.swift */,
+				F137D39D0FF67DB05766E19C /* AppPermissions.swift */,
 				7A7C16D0FB4800043365AE11 /* InlineVideo.swift */,
 				B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */,
 				EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */,
@@ -319,6 +322,7 @@
 				B474B44CEAC84F7E4418F17D /* DeviceTilt.swift in Sources */,
 				BB48C989CB982A8B3CF98C26 /* ScreenPrivacy.swift in Sources */,
 				2308EF6D08DD1BBBEBC822E3 /* LocalNotices.swift in Sources */,
+				5A8A0A7288D8B90D03DA11A2 /* AppPermissions.swift in Sources */,
 				3D3BB1B01FECA9FC53F0D0A1 /* InlineVideo.swift in Sources */,
 				DC96D06E63094B56B1512131 /* AttachmentPicker.swift in Sources */,
 				E1EAC4CEF52923F65B629D88 /* PairScanner.swift in Sources */,

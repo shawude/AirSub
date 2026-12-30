@@ -479,7 +479,6 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       refresh();
       unawaited(c.checkRetention());
       if (c.ios) {
-        unawaited(c.requestAppleNotices());
         unawaited(_takeNotification());
       }
       if (Platform.isAndroid) {

@@ -1,10 +1,80 @@
+import AVFoundation
+import Darwin
 import Foundation
 import Security
 import Testing
+import UserNotifications
 
 @testable import Runner
 
 struct RunnerTests {
+  @Test func permissionSnapshotIsReadOnlyAndRepliesOnMain() async {
+    let camera = AVCaptureDevice.authorizationStatus(for: .video)
+    let notices = await UNUserNotificationCenter.current().notificationSettings()
+    let result: [String: Bool] = await withCheckedContinuation { continuation in
+      AppPermissions.read { values in
+        #expect(Thread.isMainThread)
+        continuation.resume(returning: values)
+      }
+    }
+    #expect(result == AppPermissions.values(
+      camera: camera, cameraAvailable: AVCaptureDevice.default(for: .video) != nil,
+      notifications: notices.authorizationStatus))
+    #expect(result["network"] == nil)
+    #expect(AVCaptureDevice.authorizationStatus(for: .video) == camera)
+    let after = await UNUserNotificationCenter.current().notificationSettings()
+    #expect(after.authorizationStatus == notices.authorizationStatus)
+  }
+
+  @Test func permissionFlagsDistinguishUndecidedDeniedAndAllowed() {
+    let fresh = AppPermissions.values(camera: .notDetermined, cameraAvailable: false,
+                                      notifications: .notDetermined)
+    #expect(fresh == [
+      "camera": false, "cameraAvailable": false, "cameraDenied": false,
+      "notifications": false, "notificationsDenied": false,
+    ])
+    for camera in [AVAuthorizationStatus.denied, .restricted] {
+      let blocked = AppPermissions.values(camera: camera, cameraAvailable: true,
+                                         notifications: .denied)
+      #expect(blocked["camera"] == false && blocked["cameraDenied"] == true)
+      #expect(blocked["notifications"] == false && blocked["notificationsDenied"] == true)
+    }
+    for status in [UNAuthorizationStatus.authorized, .provisional, .ephemeral] {
+      let allowed = AppPermissions.values(camera: .authorized, cameraAvailable: true,
+                                         notifications: status)
+      #expect(allowed["camera"] == true && allowed["cameraDenied"] == false)
+      #expect(allowed["notifications"] == true && allowed["notificationsDenied"] == false)
+    }
+  }
+
+  @Test func networkPromptUsesOnlyScopedLocalInterfaces() throws {
+    let flags = UInt32(IFF_UP | IFF_BROADCAST)
+    var local = sockaddr_in6()
+    local.sin6_family = UInt8(AF_INET6)
+    local.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+    local.sin6_scope_id = 3
+    _ = inet_pton(AF_INET6, "fe80::1234", &local.sin6_addr)
+    let target = try #require(LocalNetworkPrompt.destination(local, flags: flags))
+    #expect(target.sin6_scope_id == 3)
+    #expect(target.sin6_port == UInt16(9).bigEndian)
+    let localPrefix = withUnsafeBytes(of: local.sin6_addr) { Array($0.prefix(8)) }
+    let targetPrefix = withUnsafeBytes(of: target.sin6_addr) { Array($0.prefix(8)) }
+    #expect(targetPrefix == localPrefix)
+
+    for invalid in [UInt32(IFF_UP), UInt32(IFF_BROADCAST),
+                    flags | UInt32(IFF_LOOPBACK), flags | UInt32(IFF_POINTOPOINT)] {
+      #expect(LocalNetworkPrompt.destination(local, flags: invalid) == nil)
+    }
+    local.sin6_scope_id = 0
+    #expect(LocalNetworkPrompt.destination(local, flags: flags) == nil)
+    local.sin6_scope_id = 3
+    _ = inet_pton(AF_INET6, "2001:db8::1234", &local.sin6_addr)
+    #expect(LocalNetworkPrompt.destination(local, flags: flags) == nil)
+    #if targetEnvironment(simulator)
+    #expect(!LocalNetworkPrompt.attempt())
+    #endif
+  }
+
   @Test func keychainRoundTrip() throws {
     let service = "dev.airsub.tests." + UUID().uuidString
     defer {
@@ -24,6 +94,52 @@ struct RunnerTests {
     #expect(AirSubStore.fileName(source, suggested: "旅途.heic") == "旅途.jpeg")
     #expect(AirSubStore.fileName(source, suggested: "../照片") == "照片.jpeg")
     #expect(AirSubStore.fileName(source, suggested: nil) == "picker-1.jpeg")
+  }
+
+  @Test func diagnosticZipCopySurvivesSourceCleanup() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? manager.removeItem(at: root) }
+    let store = try AirSubStore(support: root, temporary: root)
+    // Match SystemLog.export's temporary layout, including the nested directory.
+    let scratch = store.home.appendingPathComponent("outbox", isDirectory: true)
+      .appendingPathComponent("diagnostic-fixture", isDirectory: true)
+    try manager.createDirectory(at: scratch, withIntermediateDirectories: true)
+    let name = "AirSub-log-20261231T235956Z.zip"
+    let archive = scratch.appendingPathComponent(name)
+    // Valid empty ZIP. Dart tests cover the contents of a populated archive.
+    let bytes = Data([0x50, 0x4b, 0x05, 0x06]) + Data(repeating: 0, count: 18)
+    try bytes.write(to: archive)
+    let source = try store.file(archive.path)
+    #expect(source.lastPathComponent == name)
+    #expect(manager.isReadableFile(atPath: source.path))
+    #expect(throws: AirSubStore.Failure.self) { try store.file(scratch.path) }
+    // Picker import cleanup must leave the ZIP available until the export completes.
+    store.cleanup([source])
+    let saved = root.appendingPathComponent("诊断 副本.zip")
+    try manager.copyItem(at: source, to: saved)
+    try manager.removeItem(at: scratch)
+    #expect(!manager.fileExists(atPath: archive.path))
+    #expect(try Data(contentsOf: saved) == bytes)
+    #expect(throws: AirSubStore.Failure.self) { try store.file(saved.path) }
+  }
+
+  @Test func rawLogsAndOutboxLookalikesAreNotExportSources() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? manager.removeItem(at: root) }
+    let store = try AirSubStore(support: root, temporary: root)
+    let diagnostics = store.home.appendingPathComponent("diagnostics", isDirectory: true)
+    let sibling = store.home.appendingPathComponent("outbox-backup", isDirectory: true)
+    try manager.createDirectory(at: diagnostics, withIntermediateDirectories: true)
+    try manager.createDirectory(at: sibling, withIntermediateDirectories: true)
+    let raw = diagnostics.appendingPathComponent("events-2026-12-31.log")
+    let other = sibling.appendingPathComponent("AirSub-log-20261231T235956Z.zip")
+    try Data("fixture".utf8).write(to: raw)
+    try manager.copyItem(at: raw, to: other)
+    for path in [raw.path, other.path, "outbox/diagnostic-fixture/report.zip"] {
+      #expect(throws: AirSubStore.Failure.self) { try store.file(path) }
+    }
   }
 
   @Test func privatePlaybackIsNeverAnExport() throws {

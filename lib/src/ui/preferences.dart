@@ -202,35 +202,35 @@ class _PreferenceForm {
               alignment: Alignment.centerLeft,
               child: Wrap(
                 children: [
-                  if (Platform.isAndroid)
-                    TextButton.icon(
-                      key: const ValueKey('permission-guide-settings'),
-                      icon: const Icon(Icons.tune_rounded, size: 18),
-                      label: const Text('权限引导'),
-                      onPressed: () async {
-                        FocusManager.instance.primaryFocus?.unfocus();
-                        final selection = await Navigator.of(context)
-                            .push<(bool, bool)>(
-                              MaterialPageRoute(
-                                fullscreenDialog: true,
-                                builder: (page) => AndroidPermissionGuide(
-                                  review: true,
-                                  notifications: notifications,
-                                  keepConnected: keepConnected,
-                                  onFinish: (notify, keep) async {
-                                    Navigator.pop(page, (notify, keep));
-                                  },
-                                ),
+                  TextButton.icon(
+                    key: const ValueKey('permission-guide-settings'),
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: const Text('权限引导'),
+                    onPressed: () async {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      final selection = await Navigator.of(context)
+                          .push<(bool, bool)>(
+                            MaterialPageRoute(
+                              fullscreenDialog: true,
+                              builder: (page) => MobilePermissionGuide(
+                                ios: c.ios,
+                                review: true,
+                                notifications: notifications,
+                                keepConnected: keepConnected,
+                                onFinish: (notify, keep) async {
+                                  Navigator.pop(page, (notify, keep));
+                                },
                               ),
-                            );
-                        if (context.mounted && selection != null) {
-                          update(() {
-                            notifications = selection.$1;
-                            keepConnected = selection.$2;
-                          });
-                        }
-                      },
-                    ),
+                            ),
+                          );
+                      if (context.mounted && selection != null) {
+                        update(() {
+                          notifications = selection.$1;
+                          keepConnected = selection.$2;
+                        });
+                      }
+                    },
+                  ),
                   TextButton(
                     onPressed: () =>
                         PlatformBridge.call('notificationSettings'),

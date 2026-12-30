@@ -47,6 +47,12 @@ jobs:
       - name: 编译主程序、托盘进程和原生 DLL
         run: flutter build windows --release --no-pub
 
+      - name: 检查网卡排序与离线回退
+        run: |
+          cmake --build build/windows/arm64 --config Release --target airsub_network_check
+          if ($LASTEXITCODE) { throw 'Network check build failed' }
+          .\build\windows\arm64\runner\checks\Release\airsub_network_check.exe
+
       - name: 原生加密存储、会话重连和文件收发回环
         run: |
           $release = (Resolve-Path 'build\windows\arm64\runner\Release').Path

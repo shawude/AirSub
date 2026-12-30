@@ -98,3 +98,15 @@ add_custom_target(tray_aot DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
 add_dependencies(${BINARY_NAME} airsub_tray tray_aot)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
   DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>" COMPONENT Runtime)
+
+# Built only on request. Test binaries never enter the shipping Release tree.
+add_executable(airsub_network_check EXCLUDE_FROM_ALL
+  "../../tool/windows/network_check.cpp"
+  "lan_interfaces.cpp"
+)
+set_target_properties(airsub_network_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/checks")
+apply_standard_settings(airsub_network_check)
+target_compile_definitions(airsub_network_check PRIVATE NOMINMAX)
+target_compile_options(airsub_network_check PRIVATE /utf-8)
+target_link_libraries(airsub_network_check PRIVATE iphlpapi ws2_32)

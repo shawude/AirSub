@@ -1,4 +1,5 @@
 #include "lan_interfaces.h"
+#include "lan_policy.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -11,14 +12,38 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace {
 template <typename Table>
 using TablePtr = std::unique_ptr<Table, decltype(&FreeMibTable)>;
 
-enum class Kind { kSkip, kLan, kTapFallback };
+using airsub_lan::Access;
+using airsub_lan::Candidate;
+using airsub_lan::IsLanAddress;
+using airsub_lan::Kind;
+
+// Ask NCSI for this interface's current status. No application traffic is
+// sent to an external host. The API is optional before Windows 10 2004.
+Access Connectivity(NET_IFINDEX index) {
+  using Query = DWORD(WINAPI*)(NET_IFINDEX, NL_NETWORK_CONNECTIVITY_HINT*);
+  static const auto query = reinterpret_cast<Query>(GetProcAddress(
+      GetModuleHandleW(L"iphlpapi.dll"), "GetNetworkConnectivityHintForInterface"));
+  NL_NETWORK_CONNECTIVITY_HINT hint{};
+  if (!query || query(index, &hint) != NO_ERROR) return Access::kUnknown;
+  switch (hint.ConnectivityLevel) {
+    case NetworkConnectivityLevelHintInternetAccess:
+      return Access::kInternet;
+    case NetworkConnectivityLevelHintLocalAccess:
+      return Access::kLocal;
+    case NetworkConnectivityLevelHintConstrainedInternetAccess:
+      return Access::kLimited;
+    case NetworkConnectivityLevelHintNone:
+      return Access::kDisconnected;
+    default:
+      return Access::kUnknown;
+  }
+}
 
 Kind Classify(const MIB_IF_ROW2& link) {
   const auto& flags = link.InterfaceAndOperStatusFlags;
@@ -63,20 +88,6 @@ Kind Classify(const MIB_IF_ROW2& link) {
   return Kind::kSkip;
 }
 
-bool IsPrivate(uint32_t ip) {
-  return (ip >> 24) == 10 || (ip >> 20) == 0xac1 ||
-         (ip >> 16) == 0xc0a8 || (ip >> 22) == 0x191;
-}
-
-bool IsLanAddress(uint32_t ip, uint8_t prefix) {
-  if (prefix == 0 || prefix > 30 || (ip >> 24) == 0 ||
-      (ip >> 24) == 127 || (ip >> 16) == 0xa9fe || (ip >> 24) >= 224) {
-    return false;
-  }
-  const uint32_t hosts = UINT32_MAX >> prefix;
-  return (ip & hosts) != 0 && (ip & hosts) != hosts;
-}
-
 // RouteMetric is an offset. Windows adds InterfaceMetric to obtain the cost.
 // For multi-address adapters, count a gateway only for its actual subnet.
 std::optional<uint64_t> DefaultCost(const MIB_IPFORWARD_TABLE2* routes,
@@ -104,20 +115,6 @@ std::optional<uint64_t> DefaultCost(const MIB_IPFORWARD_TABLE2* routes,
   return best;
 }
 
-struct Candidate {
-  Kind kind;
-  uint32_t ip;
-  uint8_t prefix;
-  ULONG index;
-  ULONG metric;
-  std::optional<uint64_t> cost;
-
-  auto Rank() const {
-    return std::make_tuple(kind == Kind::kTapFallback, !cost, !IsPrivate(ip),
-                           cost.value_or(metric), index, ip);
-  }
-};
-
 std::vector<LanAddress> Encode(std::vector<Candidate> candidates) {
   std::sort(candidates.begin(), candidates.end(),
             [](const Candidate& a, const Candidate& b) {
@@ -126,7 +123,9 @@ std::vector<LanAddress> Encode(std::vector<Candidate> candidates) {
   std::vector<LanAddress> output;
   std::set<uint32_t> seen;
   for (const auto& candidate : candidates) {
-    if (candidate.kind == Kind::kTapFallback && !output.empty()) break;
+    if (!candidate.Eligible()) continue;
+    // A working bridge may now precede a local-only hardware adapter.
+    if (candidate.kind == Kind::kTapFallback && !output.empty()) continue;
     if (!seen.insert(candidate.ip).second) continue;
     IN_ADDR source{};
     source.s_addr = htonl(candidate.ip);
@@ -169,8 +168,8 @@ std::vector<LanAddress> LanInterfaces() {
     nic.InterfaceLuid = local.InterfaceLuid;
     if (GetIpInterfaceEntry(&nic) != NO_ERROR || !nic.Connected) continue;
     const auto cost = DefaultCost(routes.get(), nic, ip, prefix);
-    if (kind == Kind::kTapFallback && (!cost || !IsPrivate(ip))) continue;
-    candidates.push_back({kind, ip, prefix, nic.InterfaceIndex, nic.Metric, cost});
+    candidates.push_back({kind, ip, prefix, nic.InterfaceIndex, nic.Metric,
+                          cost, Connectivity(nic.InterfaceIndex)});
   }
   return Encode(std::move(candidates));
 }

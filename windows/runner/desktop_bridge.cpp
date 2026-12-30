@@ -209,8 +209,11 @@ DesktopBridge::~DesktopBridge() {
 bool DesktopBridge::IsForeground() const {
   // The tray icon also exists while the window is shown. Its presence is
   // independent of visibility. Reject disabled owners of modal file dialogs.
+  // A disconnected display can leave the focused window entirely outside
+  // all monitors. Such a surface must not generate a read receipt.
   if (quitting_ || tray_menu_open_ || !IsWindowVisible(window_) ||
-      IsIconic(window_) || !IsWindowEnabled(window_)) {
+      IsIconic(window_) || !IsWindowEnabled(window_) ||
+      !MonitorFromWindow(window_, MONITOR_DEFAULTTONULL)) {
     return false;
   }
   const HWND active = GetForegroundWindow();

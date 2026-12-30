@@ -216,6 +216,16 @@ class MainActivity : FlutterActivity() {
                     result.success(false)
                 }
             }
+            "moveToBackground" -> result.success(moveTaskToBack(true))
+            "setResident" -> result.success(ConnectionNotice.update(
+                this, hostResumed, call.argument<String>("peer"), call.argument<Boolean>("online") == true, channel
+            ))
+            "notificationSettings" -> {
+                val request = if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                } else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                result.success(runCatching { startActivity(request) }.isSuccess)
+            }
             "transferProgress" -> {
                 val id = call.argument<String>("id")
                 if (id == null) {
@@ -543,6 +553,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ConnectionNotice.clear()
         TransferNotice.clear()
         video?.close()
         video = null

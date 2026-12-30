@@ -4,8 +4,9 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:pointycastle/export.dart'
-    show AEADParameters, AESEngine, GCMBlockCipher, KeyParameter;
+import 'package:cryptography/cryptography.dart'
+    show Mac, SecretBox, SecretKeyData;
+import 'package:cryptography/dart.dart' show DartAesGcm;
 
 /// Only the 32-byte data key crosses this boundary. The OS protects it for
 /// the current Windows user or the private Android app installation.
@@ -18,7 +19,7 @@ class VaultUnavailable implements Exception {
 }
 
 class LocalVault {
-  LocalVault._(this._key);
+  LocalVault._(Uint8List key) : _key = SecretKeyData(key);
 
   static const keyName = 'vault.key';
   static const databaseName = 'history.vault';
@@ -27,7 +28,8 @@ class LocalVault {
   static const _version = 1;
   static const overhead = 1 + _nonceBytes + _tagBytes;
   static final Random _random = Random.secure();
-  final Uint8List _key;
+  static final _aes = DartAesGcm(secretKeyLength: 32, nonceLength: _nonceBytes);
+  final SecretKeyData _key;
   bool _disposed = false;
 
   static Uint8List _fresh(int length) => Uint8List.fromList(
@@ -100,37 +102,46 @@ class LocalVault {
     }
   }
 
-  GCMBlockCipher _cipher(String purpose, Uint8List nonce, bool encrypt) {
+  Uint8List _domain(String purpose) {
     if (_disposed) throw const VaultUnavailable();
-    final aad = utf8.encode('dev.airsub.storage/$_version/$purpose');
-    return GCMBlockCipher(AESEngine())..init(
-      encrypt,
-      AEADParameters(KeyParameter(_key), _tagBytes * 8, nonce, aad),
-    );
+    return utf8.encode('dev.airsub.storage/$_version/$purpose');
   }
 
-  /// Each call uses a fresh 96-bit nonce. The authenticated storage purpose
-  /// prevents a pairing record from being interpreted as a chat record.
+  /// Each record uses a new 96-bit nonce. The storage purpose is authenticated
+  /// so a pairing record cannot be decoded as a database entry.
   Uint8List seal(Uint8List clear, String purpose) {
-    final nonce = _fresh(_nonceBytes);
-    final result = _cipher(purpose, nonce, true).process(clear);
-    return Uint8List(1 + _nonceBytes + result.length)
-      ..[0] = _version
-      ..setRange(1, 1 + _nonceBytes, nonce)
-      ..setRange(1 + _nonceBytes, 1 + _nonceBytes + result.length, result);
+    final aad = _domain(purpose);
+    final box = _aes.encryptSync(
+      clear,
+      secretKeyData: _key,
+      nonce: _fresh(_nonceBytes),
+      aad: aad,
+    );
+    final result = Uint8List(overhead + clear.length);
+    result[0] = _version;
+    result.setRange(1, 1 + _nonceBytes, box.nonce);
+    result.setRange(1 + _nonceBytes, result.length - _tagBytes, box.cipherText);
+    result.setRange(result.length - _tagBytes, result.length, box.mac.bytes);
+    return result;
   }
 
   Uint8List unseal(Uint8List box, String purpose) {
-    if (box.length < 1 + _nonceBytes + _tagBytes || box.first != _version) {
+    if (box.length < overhead || box.first != _version) {
       throw const VaultUnavailable();
     }
     try {
-      final nonce = Uint8List.sublistView(box, 1, 1 + _nonceBytes);
-      return _cipher(
-        purpose,
-        nonce,
-        false,
-      ).process(Uint8List.sublistView(box, 1 + _nonceBytes));
+      final end = box.length - _tagBytes;
+      final cipher = SecretBox(
+        Uint8List.sublistView(box, 1 + _nonceBytes, end),
+        nonce: Uint8List.sublistView(box, 1, 1 + _nonceBytes),
+        mac: Mac(Uint8List.sublistView(box, end)),
+      );
+      final plain = _aes.decryptSync(
+        cipher,
+        secretKeyData: _key,
+        aad: _domain(purpose),
+      );
+      return plain is Uint8List ? plain : Uint8List.fromList(plain);
     } catch (_) {
       throw const VaultUnavailable();
     }
@@ -157,6 +168,6 @@ class LocalVault {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _key.fillRange(0, _key.length, 0);
+    _key.destroy();
   }
 }

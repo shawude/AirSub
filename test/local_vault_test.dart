@@ -9,6 +9,8 @@ import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/network/lan_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/export.dart'
+    show AEADParameters, AESEngine, GCMBlockCipher, KeyParameter;
 
 class _KeyHost {
   Uint8List? _memory;
@@ -40,6 +42,29 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
+  test('同一存储版本的两种 AES-GCM 实现可双向读写', () async {
+    final vault = await host.open(root);
+    final sample = utf8.encode('AirSub storage compatibility test');
+    final aad = utf8.encode('dev.airsub.storage/1/history.record');
+    final raw = host._memory!;
+    final otherIv = Uint8List.fromList(List.generate(12, (i) => i + 1));
+    final previous = GCMBlockCipher(AESEngine())
+      ..init(true, AEADParameters(KeyParameter(raw), 128, otherIv, aad));
+    final old = Uint8List.fromList([
+      1,
+      ...otherIv,
+      ...previous.process(sample),
+    ]);
+    expect(vault.unseal(old, 'history.record'), orderedEquals(sample));
+    final current = vault.seal(sample, 'history.record');
+    final read = GCMBlockCipher(AESEngine())
+      ..init(
+        false,
+        AEADParameters(KeyParameter(raw), 128, current.sublist(1, 13), aad),
+      );
+    expect(read.process(current.sublist(13)), orderedEquals(sample));
+    vault.dispose();
+  });
   test('首次托管前先确认系统能解开，重启后同一安装可解锁', () async {
     final vault = await host.open(root);
     final data = <String, Object>{'value': '普通消息 · 资料集', 'n': 123};

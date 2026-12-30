@@ -732,6 +732,110 @@ class TransferController extends ChangeNotifier {
     await library.save(e);
   }
 
+  List<Entry> get clipboardEntries => messages
+      .where((e) => !e.ephemeral && e.text != null)
+      .toList(growable: false);
+
+  Future<void> favoriteBatch(List<Entry> confirmed, bool value) async {
+    if (confirmed.any((e) => e.ephemeral)) return;
+    final items = confirmed.toSet();
+    final rows = messages
+        .where(
+          (m) =>
+              items.contains(m) &&
+              !m.ephemeral &&
+              m.star != value &&
+              !_removals.containsKey(m.id) &&
+              !_sealing.containsKey(m.id),
+        )
+        .toList();
+    if (rows.isEmpty) return;
+    await library.setStars(rows.map((e) => e.id), value);
+    for (final entry in rows) {
+      entry.star = value;
+    }
+    _refresh();
+  }
+
+  Future<int> clearClipboard(List<Entry> confirmed) => deleteBatch(
+    confirmed.where((e) => e.text != null && !e.ephemeral).toList(),
+    animate: false,
+  );
+
+  Future<int> deleteBatch(
+    List<Entry> confirmed, {
+    bool forBoth = false,
+    bool animate = true,
+  }) async {
+    final rows = messages;
+    final permitted = confirmed.toSet();
+    final targets = rows
+        .where(
+          (m) =>
+              permitted.contains(m) &&
+              !_removals.containsKey(m.id) &&
+              !_sealing.containsKey(m.id),
+        )
+        .toSet();
+    if (targets.isEmpty) return 0;
+    final events = <Receipt>[];
+    if (forBoth) {
+      final now = DateTime.now();
+      for (final e in targets) {
+        final legacyBurn =
+            e.ephemeral &&
+            link.online &&
+            link.supportsBurn &&
+            !link.supportsActions;
+        if (!legacyBurn) _requireActions(e);
+        if (!belongsToPeer(e)) throw const LanException('设备已切换');
+        events.add(
+          Receipt(e.id, e.peerKey!, legacyBurn ? 'burned' : 'deleted', now),
+        );
+      }
+    }
+    final task = Future<void>.microtask(() async {
+      for (final e in targets) {
+        if (e.active) {
+          e.delivery = Delivery.cancelled;
+          if (e.peerKey == link.peerKey) link.cancel(e.id);
+        }
+      }
+      await library.removeEntries(targets.map((e) => e.id), events);
+      for (final r in events) {
+        _pending[r.id] = r;
+      }
+      if (events.isNotEmpty) unawaited(_flushReceipts());
+      final current = identical(rows, messages);
+      var kept = 0;
+      for (final e in rows) {
+        if (!targets.contains(e)) {
+          kept++;
+          continue;
+        }
+        _expiry.remove(e.id)?.cancel();
+        if (current && replyTo == e.id) replyTo = null;
+        if (animate && current && !_closed) onRemoving?.call(e, kept);
+      }
+      rows.removeWhere(targets.contains);
+      _refresh();
+      for (final e in targets) {
+        if (e.path != null) await _removeOwnedCopy(e);
+      }
+    });
+    for (final e in targets) {
+      _removals[e.id] = task;
+    }
+    try {
+      await task;
+      return targets.length;
+    } finally {
+      for (final e in targets) {
+        _removals.remove(e.id);
+      }
+    }
+  }
+
   bool belongsToPeer(Entry e) =>
       link.paired && e.peerKey != null && e.peerKey == link.peerKey;
 
@@ -781,6 +885,10 @@ class TransferController extends ChangeNotifier {
     }
     _remove(e);
     _refresh();
+    await _removeOwnedCopy(e);
+  }
+
+  Future<void> _removeOwnedCopy(Entry e) async {
     if (e.ephemeral) {
       try {
         await _discardPayload(e);

@@ -201,6 +201,29 @@ class Library {
     await _entries.record(e.id).delete(db);
   }
 
+  /// Only touch the ids in the confirmed snapshot. Removal and the outbox
+  /// must survive a restart together, including in the middle of a batch.
+  Future<void> removeEntries(Iterable<String> ids, List<Receipt> events) async {
+    await db.transaction((tx) async {
+      await _entries.records(ids.toList(growable: false)).delete(tx);
+      for (final event in events) {
+        await _receipts.record(event.id).put(tx, event.toMap());
+      }
+    });
+  }
+
+  Future<void> setStars(Iterable<String> ids, bool value) async {
+    await db.transaction((tx) async {
+      for (final id in ids) {
+        final row = _entries.record(id);
+        final item = await row.get(tx);
+        if (item != null && (item['burn'] ?? 0) == 0) {
+          await row.update(tx, {'star': value});
+        }
+      }
+    });
+  }
+
   final _receipts = stringMapStoreFactory.store('receipt_outbox');
   Future<List<Receipt>> pendingReceipts() async =>
       (await _receipts.find(db))

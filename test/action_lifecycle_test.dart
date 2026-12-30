@@ -391,4 +391,52 @@ void main() {
     expect(a.burnDuration, 41);
     expect(a.draft, isEmpty);
   });
+
+  test('批量收藏只更新普通消息，离线双删重启后只移除选区', () async {
+    await pc.enqueueText('保留');
+    await pc.enqueueText('选择甲');
+    await pc.enqueueText('选择乙');
+    await pc.enqueueBurnText('选择丙');
+    await sent(pc, a);
+    final subset = pc.messages.skip(1).toList();
+    await pc.favoriteBatch(subset, true);
+    expect(pc.messages.every((e) => !e.star), isTrue);
+    await pc.favoriteBatch(subset.take(2).toList(), true);
+    expect((await pc.library.read()).where((e) => e.star), hasLength(2));
+    await a.pause();
+    await eventually(() => !pc.link.online, '断开');
+    final videoOrText = File(subset.last.path!);
+    expect(await pc.deleteBatch(subset, forBoth: true), 3);
+    expect(pc.messages.single.text, '保留');
+    expect(await videoOrText.exists(), isFalse);
+    expect(
+      (await pc.library.pendingReceipts()).where((r) => r.type == 'deleted'),
+      hasLength(3),
+    );
+    final port = pc.link.port;
+    await close(pc);
+    pc = await open('电脑', desktop: true, port: port);
+    await a.start();
+    await connect(a);
+    await sync(pc);
+    expect(a.messages.single.text, '保留');
+    expect((await a.library.read()).single.text, '保留');
+  });
+
+  test('清空剪贴板不会移除普通附件、阅后文字或新到消息', () async {
+    await a.enqueueText('普通文字');
+    await a.enqueueBurnText('不进剪贴板');
+    await a.enqueueFile('assets/avatar.png');
+    await sent(a, pc);
+    final old = pc.clipboardEntries;
+    await a.enqueueText('确认时收到的消息');
+    await sent(a, pc);
+    expect(await pc.clearClipboard(old), 1);
+    expect(pc.messages.length, 3);
+    expect(pc.messages.first.ephemeral, isTrue);
+    expect(pc.messages[1].picture, isTrue);
+    expect(await File(pc.messages[1].path!).exists(), isTrue);
+    expect(pc.clipboardEntries.single.text, '确认时收到的消息');
+    expect(a.messages, hasLength(4));
+  });
 }

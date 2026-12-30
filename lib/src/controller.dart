@@ -250,6 +250,7 @@ class TransferController extends SessionEvents {
   void Function(List<Entry>)? onNewEntry;
   bool foreground = true;
   bool notificationPreview = false;
+  bool _checkedAppleNotices = false;
   bool askedForBackground = false,
       keepConnected = false,
       residentActive = false;
@@ -500,7 +501,9 @@ class TransferController extends SessionEvents {
     bool? customTitleBar,
     bool? previewNotifications,
   }) async {
-    if (notify && !notifications && Platform.isAndroid) {
+    if (notify &&
+        !notifications &&
+        (Platform.isAndroid || (ios && !loopback))) {
       notify = await PlatformBridge.accepted('requestPermission');
       if (!notify) onNotice?.call('请先在系统设置中允许通知');
     }
@@ -532,6 +535,32 @@ class TransferController extends SessionEvents {
     await savePrefs();
   }
 
+  // Wait for the first pairing. A notification prompt should never cover
+  // the camera or the local-network authorization sheet.
+  Future<void> requestAppleNotices() async {
+    if (!ios ||
+        loopback ||
+        _checkedAppleNotices ||
+        _closed ||
+        !notifications ||
+        !foreground ||
+        !link.online) {
+      return;
+    }
+    _checkedAppleNotices = true;
+    try {
+      if (!await PlatformBridge.accepted('requestPermission') && !_closed) {
+        notifications = false;
+        await savePrefs();
+        _refresh();
+      }
+    } on PlatformException {
+      _checkedAppleNotices = false;
+    } on MissingPluginException {
+      _checkedAppleNotices = false;
+    }
+  }
+
   void _changed() {
     if (_closed) return;
     if (link.running || link.paired) _activatePeer();
@@ -555,6 +584,7 @@ class TransferController extends SessionEvents {
     _wasOnline = link.online;
     notifyListeners();
     if (shouldDrain) {
+      if (ios) unawaited(requestAppleNotices());
       unawaited(_flushReceipts());
       unawaited(_drain());
     }

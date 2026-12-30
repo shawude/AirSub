@@ -8,6 +8,7 @@ final class AirSubHost: NSObject {
   let store: AirSubStore?
   private let key = DeviceKey()
   private let video: InlineVideo
+  private let notices: LocalNotices
   private lazy var files: AttachmentPicker? = {
     guard let store else { return nil }
     let picker = AttachmentPicker(store: store)
@@ -20,12 +21,16 @@ final class AirSubHost: NSObject {
     return picker
   }()
 
-  init(registrar: FlutterApplicationRegistrar) {
+  init(registrar: FlutterApplicationRegistrar, notices: LocalNotices) {
+    self.notices = notices
     let storage = try? AirSubStore()
     store = storage
     video = InlineVideo(registrar: registrar, store: storage)
     channel = FlutterMethodChannel(name: "airsub/platform", binaryMessenger: registrar.messenger())
     super.init()
+    notices.onTap = { [weak self] in
+      self?.channel.invokeMethod("notificationReady", arguments: nil)
+    }
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self else { result(FlutterMethodNotImplemented); return }
       self.handle(call, result: result)
@@ -90,6 +95,24 @@ final class AirSubHost: NSObject {
       video.thumbnail(args["path"] as? String ?? "", result: result)
     case "scanPairingCode":
       PairScanner.open(from: presenter, result: result)
+    case "requestPermission":
+      notices.request(result)
+    case "notify":
+      notices.show(args, result: result)
+    case "dismissNotification":
+      if let peer = args["peer"] as? String { notices.dismiss(peer) }
+      result(nil)
+    case "dismissAllNotifications":
+      notices.dismiss(nil)
+      result(nil)
+    case "takeNotification":
+      result(notices.take())
+    case "notificationSettings":
+      if #available(iOS 16.0, *) {
+        openSettings(UIApplication.openNotificationSettingsURLString, result: result)
+      } else {
+        openSettings(UIApplication.openSettingsURLString, result: result)
+      }
     case "appPermissions":
       openSettings(UIApplication.openSettingsURLString, result: result)
     default:

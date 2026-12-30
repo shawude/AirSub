@@ -229,9 +229,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         await _askForBackground();
         if (!mounted) return;
         await c.start();
-        if (mounted && Platform.isAndroid) {
+        if (mounted && (Platform.isAndroid || c.ios)) {
           await _takeNotification();
-          await shared();
+          if (Platform.isAndroid) await shared();
         }
       });
     }
@@ -400,6 +400,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     if (c.foreground) {
       refresh();
       unawaited(c.checkRetention());
+      if (c.ios) {
+        unawaited(c.requestAppleNotices());
+        unawaited(_takeNotification());
+      }
       if (Platform.isAndroid) {
         unawaited(c.resumeIfAllowed());
         unawaited(c.syncBackground(force: true));

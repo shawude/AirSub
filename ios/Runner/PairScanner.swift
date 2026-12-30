@@ -3,9 +3,8 @@ import Flutter
 import UIKit
 
 final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-  private let session = AVCaptureSession()
-  private let queue = DispatchQueue(label: "dev.airsub.camera")
-  private lazy var preview = AVCaptureVideoPreviewLayer(session: session)
+  private let camera = PairCamera()
+  private lazy var preview = AVCaptureVideoPreviewLayer(session: camera.session)
   private let frame = UIView()
   private let label = UILabel()
   private var reply: FlutterResult?
@@ -81,26 +80,7 @@ final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegat
       label.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
       label.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
     ])
-    queue.async { [weak self] in self?.start() }
-  }
-
-  private func start() {
-    guard let camera = AVCaptureDevice.default(for: .video),
-          let input = try? AVCaptureDeviceInput(device: camera),
-          session.canAddInput(input) else { fail(); return }
-    session.addInput(input)
-    let codes = AVCaptureMetadataOutput()
-    guard session.canAddOutput(codes) else { fail(); return }
-    session.addOutput(codes)
-    guard codes.availableMetadataObjectTypes.contains(.qr) else { fail(); return }
-    codes.metadataObjectTypes = [.qr]
-    codes.setMetadataObjectsDelegate(self, queue: .main)
-    session.startRunning()
-    if !session.isRunning { fail() }
-  }
-
-  private func fail() {
-    DispatchQueue.main.async { [weak self] in
+    camera.start(delegate: self) { [weak self] in
       self?.finish(FlutterError(code: "camera", message: "相机不可用，可手动输入电脑地址", details: nil))
     }
   }
@@ -144,8 +124,40 @@ final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegat
   private func finish(_ value: Any?) {
     guard let reply else { return }
     self.reply = nil
-    let camera = session
-    queue.async { if camera.isRunning { camera.stopRunning() } }
+    camera.stop()
     dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { reply(value) }
+  }
+}
+
+/// Session start and stop can block. Serialize them away from the main actor
+/// while delivering both scan results and presentation errors on the UI queue.
+private final class PairCamera {
+  let session = AVCaptureSession()
+  private let queue = DispatchQueue(label: "dev.airsub.camera")
+
+  func start(delegate: AVCaptureMetadataOutputObjectsDelegate,
+             failure: @escaping () -> Void) {
+    queue.async { [session, weak delegate] in
+      guard let delegate else { return }
+      func fail() { DispatchQueue.main.async { failure() } }
+      guard let camera = AVCaptureDevice.default(for: .video),
+            let input = try? AVCaptureDeviceInput(device: camera),
+            session.canAddInput(input) else { fail(); return }
+      session.addInput(input)
+      let codes = AVCaptureMetadataOutput()
+      guard session.canAddOutput(codes) else { fail(); return }
+      session.addOutput(codes)
+      guard codes.availableMetadataObjectTypes.contains(.qr) else { fail(); return }
+      codes.metadataObjectTypes = [.qr]
+      codes.setMetadataObjectsDelegate(delegate, queue: .main)
+      session.startRunning()
+      if !session.isRunning { fail() }
+    }
+  }
+
+  func stop() {
+    queue.async { [session] in
+      if session.isRunning { session.stopRunning() }
+    }
   }
 }

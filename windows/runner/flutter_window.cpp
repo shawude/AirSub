@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "desktop_bridge.h"
+#include "video_bridge.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -27,6 +28,8 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  video_bridge_ = std::make_unique<VideoBridge>(
+      GetHandle(), flutter_controller_->engine());
   desktop_bridge_ = std::make_unique<DesktopBridge>(
       GetHandle(), flutter_controller_->view()->GetNativeWindow(),
       flutter_controller_->engine()->messenger());
@@ -44,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  video_bridge_.reset();
   desktop_bridge_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -56,6 +60,9 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (video_bridge_ && video_bridge_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
   // Intercept Close before Flutter requests an application exit.
   if (desktop_bridge_) {
     auto response = desktop_bridge_->HandleMessage(message, wparam, lparam);

@@ -31,7 +31,19 @@ internal class AirSubStorage(private val context: Context) {
         return file
     }
 
-    fun importFiles(uris: List<Uri>): List<String> {
+    // The private viewer can play a single file from burn, but that directory
+    // must never enter readable(), FileProvider or the export flow.
+    fun videoFile(path: String): File {
+        val file = File(path).canonicalFile
+        require(file.extension.lowercase() in setOf("mp4", "mov", "m4v", "webm", "mkv")) {
+            "不支持此视频格式"
+        }
+        if (file.parentFile != File(data.canonicalFile, "burn")) return readable(file.path)
+        require(file.isFile) { "视频已失效" }
+        return file
+    }
+
+    fun importFiles(uris: List<Uri>, onlyMedia: Boolean = false): List<String> {
         val imported = mutableListOf<File>()
         try {
             for (uri in uris.distinct()) {
@@ -44,9 +56,16 @@ internal class AirSubStorage(private val context: Context) {
                             if (column >= 0 && c.moveToFirst()) c.getString(column) else null
                         }
                 }.getOrNull()
+                val type = resolver.getType(uri)
                 val fallback = MimeTypeMap.getSingleton()
-                    .getExtensionFromMimeType(resolver.getType(uri))?.let { "文件.$it" } ?: "文件"
+                    .getExtensionFromMimeType(type)?.let { "文件.$it" } ?: "文件"
                 val name = safeName(label ?: fallback)
+                if (onlyMedia) {
+                    val mediaType = type?.takeUnless { it == "application/octet-stream" } ?: mime(name)
+                    require(mediaType.startsWith("image/") || mediaType.startsWith("video/")) {
+                        "请选择图片或视频"
+                    }
+                }
                 val dir = ensure(File(staging, UUID.randomUUID().toString()))
                 val output = File(dir, name)
                 imported.add(output)

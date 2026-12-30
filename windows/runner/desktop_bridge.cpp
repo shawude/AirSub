@@ -99,7 +99,8 @@ std::wstring ItemPath(IShellItem* item) {
   return path;
 }
 
-HRESULT PickFiles(HWND window, bool images, flutter::EncodableList* files) {
+HRESULT PickFiles(HWND window, bool images, bool media,
+                  flutter::EncodableList* files) {
   ComPtr<IFileOpenDialog> dialog;
   HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(dialog.GetAddressOf()));
@@ -108,8 +109,16 @@ HRESULT PickFiles(HWND window, bool images, flutter::EncodableList* files) {
                           FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR |
                           FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
   if (FAILED(hr)) return hr;
-  dialog->SetTitle(images ? L"选择图片" : L"选择文件");
-  if (images) {
+  dialog->SetTitle(media ? L"选择阅后即焚图片或视频"
+                         : images ? L"选择图片" : L"选择文件");
+  if (media) {
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"图片和视频", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.mp4;*.mov;*.m4v;*.webm;*.mkv"},
+        {L"图片", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"},
+        {L"视频", L"*.mp4;*.mov;*.m4v;*.webm;*.mkv"}};
+    hr = dialog->SetFileTypes(3, filters);
+    if (FAILED(hr)) return hr;
+  } else if (images) {
     const COMDLG_FILTERSPEC filter[] = {
         {L"图片", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.avif;*.heic"}};
     hr = dialog->SetFileTypes(1, filter);
@@ -374,7 +383,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     }
   } else if (method == "pickFiles") {
     flutter::EncodableList files;
-    if (FAILED(PickFiles(window_, Field<bool>(args, "images"), &files))) {
+    if (FAILED(PickFiles(window_, Field<bool>(args, "images"),
+                         Field<bool>(args, "media"), &files))) {
       reply->Error("picker", "无法读取所选文件");
     } else {
       reply->Success(Value(std::move(files)));

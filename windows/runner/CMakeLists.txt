@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "window_chrome.cpp"
   "desktop_bridge.cpp"
+  "video_bridge.cpp"
   "lan_interfaces.cpp"
   "flutter_window.cpp"
   "main.cpp"
@@ -38,6 +39,9 @@ target_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE dwmapi shell32 ole32 uuid comctl32 iphlpapi ws2_32)
+target_link_libraries(${BINARY_NAME} PRIVATE d3d11 dxgi mfplat mfuuid oleaut32 delayimp)
+# Windows N without the Media Feature Pack must still be able to run chat.
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:mfplat.dll")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

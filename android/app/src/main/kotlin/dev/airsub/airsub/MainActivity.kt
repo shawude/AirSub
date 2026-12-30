@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val storage by lazy { AirSubStorage(applicationContext) }
     private var channel: MethodChannel? = null
+    private var video: InlineVideoChannel? = null
     private var hostResumed = false
     private var viewerAddedSecure = false
     private val tilt = TiltEvents()
@@ -40,6 +41,7 @@ class MainActivity : FlutterActivity() {
     private var permissionResult: MethodChannel.Result? = null
     private var pickerResult: MethodChannel.Result? = null
     private var pendingSave: File? = null
+    private var mediaOnly = false
     private var multicastLock: WifiManager.MulticastLock? = null
     private val incomingFiles = mutableListOf<String>()
     private val incomingText = mutableListOf<String>()
@@ -56,6 +58,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        video = InlineVideoChannel(flutterEngine, storage) { hostResumed }
         tiltChannel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "airsub/tilt")
         tiltChannel?.setStreamHandler(tilt)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "airsub/platform")
@@ -76,6 +79,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         hostResumed = false
+        video?.pauseAll()
         tilt.updateSampling()
         super.onPause()
     }
@@ -189,11 +193,15 @@ class MainActivity : FlutterActivity() {
             }
             "pickFiles" -> {
                 val images = call.argument<Boolean>("images") == true
+                val media = call.argument<Boolean>("media") == true
                 val picker = Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(if (images) "image/*" else "*/*")
+                    .setType(if (images && !media) "image/*" else "*/*")
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                launchPicker(picker, PICK, result)
+                if (media) {
+                    picker.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                }
+                launchPicker(picker, PICK, result, onlyMedia = media)
             }
             "openFile", "saveAs" -> {
                 val path = requireNotNull(call.argument<String>("path"))
@@ -332,7 +340,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun launchPicker(
-        picker: Intent, code: Int, result: MethodChannel.Result, file: File? = null
+        picker: Intent, code: Int, result: MethodChannel.Result, file: File? = null,
+        onlyMedia: Boolean = false
     ) {
         if (pickerResult != null) {
             result.error("busy", "文件选择器已打开", null)
@@ -341,6 +350,7 @@ class MainActivity : FlutterActivity() {
         startActivityForResult(picker, code)
         pickerResult = result
         pendingSave = file
+        mediaOnly = onlyMedia
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -350,8 +360,10 @@ class MainActivity : FlutterActivity() {
         }
         val result = pickerResult ?: return
         val source = pendingSave
+        val onlyMedia = mediaOnly
         pickerResult = null
         pendingSave = null
+        mediaOnly = false
         if (requestCode == SCAN) {
             when (resultCode) {
                 Activity.RESULT_OK -> result.success(data?.getStringExtra(PairingScannerActivity.CODE))
@@ -368,7 +380,7 @@ class MainActivity : FlutterActivity() {
         }
         if (requestCode == PICK) {
             val uris = collectUris(data)
-            io(result) { storage.importFiles(uris) }
+            io(result) { storage.importFiles(uris, onlyMedia) }
         } else {
             val target = data.data
             if (source == null || target == null) result.success(false)
@@ -434,6 +446,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        video?.close()
+        video = null
         if (viewerAddedSecure) setSecureViewer(false)
         tilt.onCancel(null)
         tiltChannel?.setStreamHandler(null)

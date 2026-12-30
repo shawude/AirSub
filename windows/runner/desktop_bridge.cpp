@@ -10,6 +10,7 @@
 #include <cstring>
 #include <utility>
 
+#include "key_protection.h"
 #include "lan_interfaces.h"
 #include "resource.h"
 #include "utils.h"
@@ -431,6 +432,17 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
   };
   if (method == "deviceName") {
     reply->Success(Value(DeviceName()));
+  } else if (method == "protectDataKey" || method == "unprotectDataKey") {
+    const auto* input = std::get_if<std::vector<uint8_t>>(args);
+    const bool wrap = method == "protectDataKey";
+    Value result(std::vector<uint8_t>{});
+    auto& data = std::get<std::vector<uint8_t>>(result);
+    if (!input || !ProtectDataKey(*input, wrap, &data)) {
+      reply->Error("data-key", "当前 Windows 用户无法访问同频的数据密钥");
+      return;
+    }
+    reply->Success(result);
+    if (!wrap) SecureZeroMemory(data.data(), data.size());
   } else if (method == "lanInterfaces") {
     reply->Success(Value(LanInterfaces()));
   } else if (method == "isForeground") {

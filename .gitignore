@@ -51,3 +51,11 @@ vault.lock
 *.aab
 *.msix
 *.zip
+# Apple signing and build output
+*.ipa
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.xcarchive/
+ios/Flutter/Local.xcconfig

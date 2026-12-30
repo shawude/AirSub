@@ -25,6 +25,7 @@ class LocalVault {
   static const _nonceBytes = 12;
   static const _tagBytes = 16;
   static const _version = 1;
+  static const overhead = 1 + _nonceBytes + _tagBytes;
   static final Random _random = Random.secure();
   final Uint8List _key;
   bool _disposed = false;

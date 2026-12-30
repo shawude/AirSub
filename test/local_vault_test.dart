@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:airsub/src/data/local_vault.dart';
+import 'package:airsub/src/data/private_payload.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/network/lan_link.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -342,5 +343,75 @@ void main() {
         await l.stop();
       }
     }
+  });
+  test('阅后内容在任意分块边界都能解封，落盘中没有原文或文件头', () async {
+    final key = await host.open(root);
+    final codec = PrivatePayload(key, 'photo');
+    final marker = utf8.encode('private-photo-attachment-content');
+    for (final n in [
+      31,
+      PrivatePayload.block - 1,
+      PrivatePayload.block,
+      PrivatePayload.block + 1,
+      2 * PrivatePayload.block + 37,
+    ]) {
+      final sample = Uint8List.fromList(
+        List.generate(n, (i) => marker[i % marker.length]),
+      );
+      final target = File(p.join(root.path, 'payload-$n'));
+      final writer = await target.open(mode: FileMode.write);
+      final sink = PrivatePayloadSink(codec, writer, n);
+      for (int pos = 0; pos < n; pos += 19127) {
+        await sink.add(
+          Uint8List.sublistView(sample, pos, (pos + 19127).clamp(0, n)),
+        );
+      }
+      sink.clear();
+      await writer.close();
+      final out = await target.readAsBytes();
+      expect(PrivatePayload.clearLength(out.length), n);
+      expect(
+        utf8.decode(out, allowMalformed: true),
+        isNot(contains('private-photo-attach')),
+      );
+      expect(await codec.readBytes(target, maximum: n), orderedEquals(sample));
+      await expectLater(
+        PrivatePayload(key, 'another').readBytes(target, maximum: n),
+        throwsA(isA<VaultUnavailable>()),
+      );
+    }
+    key.dispose();
+  });
+
+  test('视频逐块加密和播放临时文件往返，不接受缺页、乱序或损坏的记录', () async {
+    final key = await host.open(root);
+    final media = PrivatePayload(key, 'clip');
+    final clip = File(p.join(root.path, 'sample'));
+    final box = File(p.join(root.path, 'box'));
+    final clear = File(p.join(root.path, 'clear'));
+    final n = PrivatePayload.block * 3 + 118;
+    final input = Uint8List.fromList(List.generate(n, (i) => i % 251));
+    await clip.writeAsBytes(input);
+    await media.sealFile(clip, box);
+    await media.playback(box, clear);
+    expect(await clear.readAsBytes(), orderedEquals(input));
+    final bytes = await box.readAsBytes();
+    const span = PrivatePayload.block + LocalVault.overhead;
+    for (final bad in [
+      bytes.sublist(0, bytes.length - 1),
+      [
+        ...bytes.sublist(span, 2 * span),
+        ...bytes.sublist(0, span),
+        ...bytes.sublist(2 * span),
+      ],
+      Uint8List.fromList(bytes)..last = bytes.last ^ 1,
+    ]) {
+      await box.writeAsBytes(bad);
+      await expectLater(
+        media.readBytes(box, maximum: n),
+        throwsA(isA<VaultUnavailable>()),
+      );
+    }
+    key.dispose();
   });
 }

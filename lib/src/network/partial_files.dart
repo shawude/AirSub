@@ -11,8 +11,7 @@ extension _PartialFiles on LanLink {
   Directory get _partials =>
       Directory(p.join(_store.folder.parent.path, 'partial'));
 
-  File? _checkpoint(String id, String name, int size) {
-    final key = peerKey;
+  File? _checkpoint(String id, String name, int size, String? key) {
     if (key == null || size < _resumeMinimum) return null;
     final label = _hash(jsonEncode([id, name, size]));
     return File(p.join(_partials.path, _hash(key), '$label.part'));

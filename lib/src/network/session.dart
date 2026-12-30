@@ -73,6 +73,8 @@ class _Session {
     this.pin,
     this.ticket, {
     required this.incoming,
+    this.group = false,
+    this.route,
   }) : ip = socket.remoteAddress.address,
        _stage = incoming ? _Stage.hello : _Stage.welcome;
   final LanLink owner;
@@ -80,6 +82,17 @@ class _Session {
   final String ip, pin;
   final String? ticket;
   final bool incoming;
+  final bool group;
+  _GroupRoute? route;
+  String? get _scope => group ? route?.channel : owner.peerKey;
+  void _progress(String id, int bytes, int total) {
+    if (group) {
+      owner.onGroupProgress?.call(route!.room, route!.member, id, bytes, total);
+    } else {
+      owner.onProgress(id, bytes, total);
+    }
+  }
+
   bool get scanPending =>
       incoming && _stage == _Stage.waiting && !_localOk && code == null;
   _Stage _stage;
@@ -176,7 +189,9 @@ class _Session {
         ),
       );
       _timeout(12);
-      if (incoming) {
+      if (group && incoming) {
+        await send({'op': 'challenge', 'nonce': _hostRandom});
+      } else if (incoming) {
         await send({
           'op': 'welcome',
           'version': 1,
@@ -214,6 +229,8 @@ class _Session {
               _receiving = false;
             }
           }
+        } else if (group) {
+          await _groupHandshake(op, item);
         } else {
           await _handshake(op, item);
         }
@@ -374,7 +391,12 @@ class _Session {
     }
   }
 
-  Future<void> _remember(String key, [Uint8List? avatar]) async {
+  Future<void> _remember(
+    String key, [
+    Uint8List? avatar,
+    String? groupPin,
+    int? groupPort,
+  ]) async {
     if (_closed) return;
     // A temporary local route (for instance a USB debug connection)
     // must not replace the last usable LAN address of a saved pairing.
@@ -385,7 +407,15 @@ class _Session {
             socket.remoteAddress.isLoopback
         ? previous.ip
         : ip;
-    final peer = _Peer(peerName!, savedIp, pin, key, avatar);
+    final peer = _Peer(
+      peerName!,
+      savedIp,
+      pin,
+      key,
+      avatar,
+      groupPin: groupPin,
+      groupPort: groupPort ?? 47871,
+    );
     await owner._store.savePeer(peer);
   }
 
@@ -411,12 +441,14 @@ class _Session {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
-    owner._stopServices();
+    if (!group) owner._stopServices();
     owner.systemLog?.record(LogEvent.session);
     _sizeSendBuffer();
-    owner._nearby.clear();
-    owner._qrTicket = null;
-    if (_profileDirty) syncProfile();
+    if (!group) {
+      owner._nearby.clear();
+      owner._qrTicket = null;
+      if (_profileDirty) syncProfile();
+    }
     _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
       if (_activity.elapsed.inSeconds > 42) {
         close('设备连接超时');
@@ -425,7 +457,12 @@ class _Session {
       }
     });
     _activity.reset();
-    owner.onChanged();
+    if (group) {
+      owner.groups._connected(this);
+      syncProfile();
+    } else {
+      owner.onChanged();
+    }
   }
 
   void close([String? reason, Exception? storageError]) {
@@ -460,6 +497,10 @@ class _Session {
     }
     _receiptAcks.clear();
     socket.destroy();
-    owner._detach(this, reason);
+    if (group) {
+      owner.groups._detach(this);
+    } else {
+      owner._detach(this, reason);
+    }
   }
 }

@@ -27,17 +27,42 @@ bool _match(String expected, String received) {
 /// Public pairing metadata only. The opaque key is the same local queue
 /// identifier used by LanLink.peerKey, never the pairing credential.
 class PairedDevice {
-  const PairedDevice._(this.key, this.name, this.ip, this.avatar);
+  const PairedDevice._(
+    this.key,
+    this.name,
+    this.ip,
+    this.avatar,
+    this.supportsGroups,
+  );
   final String key, name, ip;
   final Uint8List? avatar;
+  final bool supportsGroups;
 }
 
 class _Peer {
-  _Peer(this.name, this.ip, this.pin, this.key, this.avatar);
+  _Peer(
+    this.name,
+    this.ip,
+    this.pin,
+    this.key,
+    this.avatar, {
+    this.groupPin,
+    this.groupPort = 47871,
+  });
   final Uint8List? avatar;
   late final String queueId = _hash('airsub/1/queue|$key');
   final String name, ip, pin, key;
-  late final PairedDevice device = PairedDevice._(queueId, name, ip, avatar);
+  // v1 pins the original listener, which can be us. After authentication
+  // both ends can also pin the other device's group listener.
+  final String? groupPin;
+  final int groupPort;
+  late final PairedDevice device = PairedDevice._(
+    queueId,
+    name,
+    ip,
+    avatar,
+    groupPin != null,
+  );
 
   factory _Peer.fromJson(Map<String, dynamic> data) => _Peer(
     data['name'] as String,
@@ -45,13 +70,17 @@ class _Peer {
     data['pin'] as String,
     data['key'] as String,
     _readAvatar(data['avatar']),
+    groupPin: data['groupPin'] as String?,
+    groupPort: data['groupPort'] as int? ?? 47871,
   );
 
-  Map<String, String> toJson() => {
+  Map<String, Object> toJson() => {
     'name': name,
     'ip': ip,
     'pin': pin,
     'key': key,
+    'groupPin': ?groupPin,
+    if (groupPort != 47871) 'groupPort': groupPort,
     if (avatar != null) 'avatar': base64Encode(avatar!),
   };
 }
@@ -114,7 +143,7 @@ class _Store {
   Future<void> upgrade() => _change(() async {
     if (_prepared) return;
     await folder.create(recursive: true);
-    for (final label in ['local', 'paired']) {
+    for (final label in ['local', 'paired', 'groups']) {
       final protected = File(p.join(folder.path, '$label.vault'));
       if (vault == null) {
         if (await protected.exists()) throw const VaultUnavailable();

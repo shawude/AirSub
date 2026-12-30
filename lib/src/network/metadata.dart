@@ -209,26 +209,56 @@ extension _Metadata on _Session {
       send({
         'op': 'name',
         'name': owner._name,
+        if (!group && owner.onGroupMessage != null) ...{
+          'groupPin': owner._identity!.pin,
+          'groupPort': owner.port,
+        },
         if (_profiles && avatar != null) 'avatar': base64Encode(avatar),
       }),
     );
   }
 
   Future<void> _readProfile(_Json item) async {
+    if (group) {
+      owner.groups._profile(
+        this,
+        _displayName(_field(item, 'name')),
+        _readAvatar(item['avatar']),
+      );
+      return;
+    }
     final peer = owner._peer;
     if (peer == null) throw _credentialError;
     peerName = _displayName(_field(item, 'name'));
     final avatar = _profiles ? _readAvatar(item['avatar']) : null;
+    final advertised = item['groupPin'];
+    final service = item['groupPort'];
+    final groupPin =
+        advertised is String &&
+            _pinPattern.hasMatch(advertised) &&
+            advertised != owner._identity!.pin &&
+            (incoming || advertised == pin) &&
+            service is int &&
+            service > 0 &&
+            service <= 65535 &&
+            (owner.loopbackOnly || service == 47871)
+        ? advertised
+        : null;
+    final groupPort = groupPin == null ? 47871 : service as int;
     if (peer.name != peerName ||
         peer.ip != ip ||
+        peer.groupPin != groupPin ||
+        peer.groupPort != groupPort ||
         !_equalBytes(peer.avatar, avatar)) {
-      await _remember(peer.key, avatar);
+      await _remember(peer.key, avatar, groupPin, groupPort);
+      if (groupPin != null) owner.groups._rememberPath(groupPin, ip, groupPort);
+      owner.groups._wake();
       if (online) owner.onChanged();
     }
   }
 
   String? _replyId(String id, Object? value) {
-    if (!_actions ||
+    if ((!_actions && !group) ||
         value is! String ||
         value.isEmpty ||
         value.length > 128 ||
@@ -312,7 +342,11 @@ extension _Metadata on _Session {
       try {
         if (!online) return;
         if (!_applied.contains(key)) {
-          await owner.onReceipt!(id, type, at);
+          if (group) {
+            await owner.onGroupRead!(route!.room, route!.member, id, at);
+          } else {
+            await owner.onReceipt!(id, type, at);
+          }
           if (_applied.length >= 512) _applied.remove(_applied.first);
           _applied.add(key);
         }

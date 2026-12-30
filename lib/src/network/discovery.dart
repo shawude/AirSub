@@ -191,6 +191,11 @@ extension _Discovery on LanLink {
   }
 
   Future<SecureServerSocket> _listenForPeer(int epoch) async {
+    // Dart's server ALPN callback needs to be installed on the TLS context
+    // itself. Passing only supportedProtocols leaves selectedProtocol null.
+    if (groups._protocols case final protocols?) {
+      _identity!.context.setAlpnProtocols(protocols, true);
+    }
     final address = loopbackOnly
         ? InternetAddress.loopbackIPv4
         : InternetAddress.anyIPv4;
@@ -210,6 +215,7 @@ extension _Discovery on LanLink {
             address,
             socket.port,
             _identity!.context,
+            supportedProtocols: groups._protocols,
           );
           if (epoch == _epoch) {
             _listenDiscovery(socket, epoch);
@@ -223,7 +229,12 @@ extension _Discovery on LanLink {
         }
       }
     }
-    return SecureServerSocket.bind(address, _port, _identity!.context);
+    return SecureServerSocket.bind(
+      address,
+      _port,
+      _identity!.context,
+      supportedProtocols: groups._protocols,
+    );
   }
 
   void _listenDiscovery(RawDatagramSocket socket, int epoch) {
@@ -301,7 +312,10 @@ extension _Discovery on LanLink {
   void _syncServices() {
     final services = nearbyServices;
     if (services == null) return;
-    if (!running || !nearbyEnabled || online || _switching) {
+    if (!running ||
+        !nearbyEnabled ||
+        (online && !groups._active) ||
+        _switching) {
       _stopServices();
       return;
     }
@@ -382,12 +396,7 @@ extension _Discovery on LanLink {
   }
 
   void _onDiscovery(RawDatagramSocket udp, Datagram packet) {
-    if (packet.data.length > 512 ||
-        !running ||
-        !nearbyEnabled ||
-        _switching ||
-        online ||
-        connecting) {
+    if (packet.data.length > 512 || !running || !nearbyEnabled) {
       return;
     }
     final ip = packet.address.address;
@@ -399,7 +408,13 @@ extension _Discovery on LanLink {
     }
     try {
       final data = jsonDecode(utf8.decode(packet.data));
-      if (data is! Map || data['airsub'] != 1) return;
+      if (data is! _Json || data['airsub'] != 1) return;
+      if (groups._discovery(data, packet) ||
+          _switching ||
+          online ||
+          connecting) {
+        return;
+      }
       final nonce = data['query'];
       if (nonce is! String || nonce.length != 16) return;
       final validPort = loopbackOnly ? packet.port > 0 : packet.port == port;

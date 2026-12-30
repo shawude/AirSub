@@ -413,7 +413,7 @@ extension _Transfer on _Session {
         if (outbound.result.isCompleted) return;
       }
       final timer = Stopwatch()..start();
-      owner.onProgress(id, bytes, size);
+      _progress(id, bytes, size);
       // On the phone, keep single-frame writes: large bursts hurt Wi-Fi
       // upload latency. Desktop can read ahead while a batch is flushing.
       final batch = Platform.isAndroid ? _chunk : _fileBatch;
@@ -421,7 +421,7 @@ extension _Transfer on _Session {
       void report() {
         if ((timer.elapsedMilliseconds >= 90 || bytes == size) &&
             !outbound.result.isCompleted) {
-          owner.onProgress(id, bytes, size);
+          _progress(id, bytes, size);
           timer.reset();
         }
       }
@@ -470,8 +470,8 @@ extension _Transfer on _Session {
     } else if (_in?.id == id) {
       if (_in!.canceled) return;
       _in!.canceled = true;
-      owner._declined.add((owner.peerKey, id));
-      owner.onProgress(id, -1, _in!.size);
+      owner._declined.add((_scope, id));
+      _progress(id, -1, _in!.size);
       unawaited(
         send({
           'op': 'failed',
@@ -505,7 +505,7 @@ extension _Transfer on _Session {
         final current = _in;
         if (current == null || current.id != id) return;
         await current.reset();
-        owner.onProgress(id, 0, current.size);
+        _progress(id, 0, current.size);
       case 'delivered':
         if (outgoing?.id == id) outgoing!.finish();
       case 'failed':
@@ -518,7 +518,7 @@ extension _Transfer on _Session {
       case 'burnText':
       case 'burnOffer':
       case 'burnVideo':
-        if (_in != null) throw _invalid;
+        if (_in != null || (group && !route!.accepts(id))) throw _invalid;
         final video = op == 'burnVideo';
         final private = video || op == 'burnText' || op == 'burnOffer';
         final seconds = record.containsKey('burnSeconds')
@@ -534,7 +534,7 @@ extension _Transfer on _Session {
           await send({'op': 'failed', 'id': id, 'reason': '不支持此阅后即焚设置'});
           return;
         }
-        if (owner._declined.contains((owner.peerKey, id))) {
+        if (owner._declined.contains((_scope, id))) {
           await send({
             'op': 'failed',
             'id': id,
@@ -585,14 +585,14 @@ extension _Transfer on _Session {
               video,
               private ? null : PhotoGroup.parse(record['photos']),
               !private && record['resume'] == true
-                  ? owner._checkpoint(id, name, size)
+                  ? owner._checkpoint(id, name, size, _scope)
                   : null,
               private && owner._store.vault != null
                   ? PrivatePayload(owner._store.vault!, id)
                   : null,
             );
             final offset = _in!.bytes;
-            owner.onProgress(id, offset, size);
+            _progress(id, offset, size);
             if (_in!.canceled) return;
             await send({
               'op': 'ready',
@@ -606,9 +606,9 @@ extension _Transfer on _Session {
           }
         }
       case 'abort':
-        owner._declined.remove((owner.peerKey, id));
+        owner._declined.remove((_scope, id));
         if (_in?.id == id) {
-          if (!_in!.canceled) owner.onProgress(id, -1, _in!.size);
+          if (!_in!.canceled) _progress(id, -1, _in!.size);
           await _in!.discard();
           _in = null;
         }
@@ -617,7 +617,7 @@ extension _Transfer on _Session {
         final current = _in!;
         _in = null;
         if (current.canceled || _closed || current.bytes != current.size) {
-          owner.onProgress(id, -1, current.size);
+          _progress(id, -1, current.size);
           await current.discard();
           await send({'op': 'failed', 'id': id, 'reason': '传输中断，请重试'});
           return;
@@ -666,13 +666,13 @@ extension _Transfer on _Session {
       if (inbound.canceled) return;
       if (inbound.stopwatch.elapsedMilliseconds >= 90 ||
           inbound.bytes == inbound.size) {
-        owner.onProgress(inbound.id, inbound.bytes, inbound.size);
+        _progress(inbound.id, inbound.bytes, inbound.size);
         inbound.stopwatch.reset();
       }
     } on FileSystemException catch (error) {
       _receiveFailure(error);
       _in = null;
-      owner.onProgress(inbound.id, -1, inbound.size);
+      _progress(inbound.id, -1, inbound.size);
       await inbound.discard();
       await send({
         'op': 'failed',
@@ -699,12 +699,17 @@ extension _Transfer on _Session {
       if (_closed && message.burnSeconds != 0) {
         throw const LanException('连接已断开');
       }
-      await owner.onMessage(message);
+      if (group) {
+        if (_closed || !owner.groups._current(this)) throw _invalid;
+        await owner.onGroupMessage!(route!.room, route!.member, message);
+      } else {
+        await owner.onMessage(message);
+      }
       owner.systemLog?.record(LogEvent.receive, throttle: true);
       await send({'op': 'delivered', 'id': message.id});
     } catch (error) {
       _receiveFailure(error);
-      if (message.burnSeconds != 0 && message.path != null) {
+      if ((group || message.burnSeconds != 0) && message.path != null) {
         try {
           await File(message.path!).delete();
         } on PathNotFoundException {

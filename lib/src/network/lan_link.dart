@@ -21,6 +21,8 @@ part 'session.dart';
 part 'transfer.dart';
 part 'partial_files.dart';
 part 'metadata.dart';
+part 'groups.dart';
+part 'group_transport.dart';
 
 /// A message is acknowledged only after the receiving app has persisted it.
 class LanMessage {
@@ -80,7 +82,7 @@ class TransferDeclined extends LanException {
 /// Port zero stops publication and browsing. Null means discovery unavailable.
 typedef NearbyServices = Future<List<String>?> Function(int port);
 
-/// Multiple saved pairings, one active session. Each endpoint can listen and dial.
+/// One selected private session plus independent member-to-member group links.
 /// Discovery is optional and is never used as a source of trust.
 class LanLink {
   LanLink({
@@ -94,6 +96,10 @@ class LanLink {
     LocalVault? vault,
     this.hasMessage,
     this.onReceipt,
+    this.onGroupMessage,
+    this.onGroupRead,
+    this.onGroupProgress,
+    this.onGroupsChanged,
     Uint8List? avatar,
     this.loopbackOnly = false,
     this.broadcastDiscovery = true,
@@ -125,6 +131,25 @@ class LanLink {
   final void Function(String id, int bytes, int total) onProgress;
   final bool Function(String id)? hasMessage;
   final Future<void> Function(String id, String type, DateTime at)? onReceipt;
+  final Future<void> Function(String group, String sender, LanMessage message)?
+  onGroupMessage;
+  final Future<void> Function(
+    String group,
+    String sender,
+    String id,
+    DateTime at,
+  )?
+  onGroupRead;
+  final void Function(
+    String group,
+    String sender,
+    String id,
+    int bytes,
+    int total,
+  )?
+  onGroupProgress;
+  final void Function()? onGroupsChanged;
+  late final groups = GroupLinks._(this);
   final Directory _burn;
   Uint8List? _avatar;
   final _Store _store;
@@ -144,7 +169,7 @@ class LanLink {
   bool _servicesReady = false, _published = false;
   Object? _polling;
   List<String> _resolved = const [];
-  bool get nearbyEnabled => _nearbyEnabled || paired;
+  bool get nearbyEnabled => _nearbyEnabled || paired || groups._active;
   bool get discoveryReady =>
       _discovery != null && (broadcastDiscovery || _servicesReady);
   // Both v1 peers store the listener's certificate pin. This captures the
@@ -198,7 +223,8 @@ class LanLink {
   bool get connecting => _dialing || (_session != null && !online);
   bool get busy {
     final s = _session;
-    return _switching ||
+    return groups.busy ||
+        _switching ||
         connecting ||
         (s != null &&
             (s._in != null ||
@@ -279,6 +305,7 @@ class LanLink {
     _name = label;
     _avatar = photo;
     _session?.syncProfile();
+    groups._syncProfiles();
   }
 
   void cancel(String id) => _session?.cancel(id);
@@ -297,7 +324,10 @@ class LanLink {
 
   void rename(String name) => updateProfile(name, _avatar);
 
-  Future<void> prepareStorage() => _store.upgrade();
+  Future<void> prepareStorage() async {
+    await _store.upgrade();
+    if (onGroupMessage != null) await groups._load();
+  }
 
   static bool _storageFailure(Object error) =>
       error is FileSystemException || error is VaultUnavailable;
@@ -323,11 +353,15 @@ class LanLink {
       systemLog?.record(LogEvent.listen);
       server.listen(
         (socket) {
-          if (epoch != _epoch || _switching || !_acceptsPair) {
+          if (epoch != _epoch) {
             socket.destroy();
-            return;
+          } else if (socket.selectedProtocol != null) {
+            groups._accept(socket);
+          } else if (_switching || !_acceptsPair) {
+            socket.destroy();
+          } else {
+            _accept(socket);
           }
-          _accept(socket);
         },
         onError: (Object error) {
           // An individual failed handshake must not stop other connections.
@@ -344,6 +378,7 @@ class LanLink {
       if (_useDatagrams) await _initDiscovery(epoch);
       if (epoch != _epoch) return;
       _ready = true;
+      groups._start();
       _renewTicket();
       onChanged();
       discover();
@@ -372,7 +407,7 @@ class LanLink {
   void discover() {
     if (_useDatagrams &&
         running &&
-        !online &&
+        (!online || groups._active) &&
         !connecting &&
         _discovery == null) {
       unawaited(_initDiscovery(_epoch));
@@ -654,6 +689,7 @@ class LanLink {
       try {
         await Future.wait(_finishing.toList());
         final retired = forget ? peerKey : null;
+        if (retired != null) await groups._forget(retired);
         await _store.select(key, forget: forget);
         if (retired != null) {
           _declined.removeWhere((e) => e.$1 == retired);
@@ -688,6 +724,7 @@ class LanLink {
     _discovery?.close();
     _discovery = null;
     _session?.close();
+    await groups._stop();
     _dialing = false;
     _address = null;
     _nearby.clear();

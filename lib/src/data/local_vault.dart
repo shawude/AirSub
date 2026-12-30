@@ -54,6 +54,7 @@ class LocalVault {
           databaseName,
           'link/local.vault',
           'link/paired.vault',
+          'link/groups.vault',
         ]) {
           if (await File(p.join(home.path, name)).exists()) {
             throw const VaultUnavailable();

@@ -68,10 +68,10 @@ jobs:
         with:
           name: AirSub-Windows-arm64
           path: |
-            dist/v*/AirSub-v*-windows-arm64.exe
-            dist/v*/AirSub-v*-windows-arm64.exe.sha256
-            dist/v*/AirSub-v*-windows-arm64.zip
-            dist/v*/AirSub-v*-windows-arm64.zip.sha256
+            dist/v*/Windows/AirSub-v*-windows-arm64.exe
+            dist/v*/Windows/AirSub-v*-windows-arm64.exe.sha256
+            dist/v*/Windows/AirSub-v*-windows-arm64.zip
+            dist/v*/Windows/AirSub-v*-windows-arm64.zip.sha256
           compression-level: 0
           if-no-files-found: error
           retention-days: 1

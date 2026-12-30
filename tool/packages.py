@@ -17,6 +17,14 @@ from ios.apple_build import APP_BINARIES, check, verify_archive
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"^version:\s*([\w.-]+)\+(\d+)\s*$", re.MULTILINE)
 MANIFEST = "SHA256SUMS.txt"
+PLATFORMS = ("Android", "Windows", "iOS", "Linux")
+MACHINES = {"armeabi-v7a": 40, "arm64-v8a": 183, "x86_64": 62}
+APK_INPUTS = {
+    "armeabi-v7a": "app-armeabi-v7a-release.apk",
+    "arm64-v8a": "app-arm64-v8a-release.apk",
+    "all": "app-release.apk",
+}
+ABI_OFFSETS = {"armeabi-v7a": 1000, "arm64-v8a": 2000, "all": 0}
 
 
 def digest(path):
@@ -70,7 +78,7 @@ def check_windows(exe, bundle, arch):
             check_elf(entry.read(64), 62 if arch == "x64" else 183, "data/app.so")
 
 
-def check_android_build(path, version, build):
+def check_android_build(path, version, build, variant):
     # Run the platform tools only at import time. Verification of the assembled
     # directory requires just Python, including on a machine without the SDK.
     home = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
@@ -89,20 +97,31 @@ def check_android_build(path, version, build):
     manifest = subprocess.check_output(
         [sdk / ("aapt2" + suffix), "dump", "badging", path],
         encoding="utf-8", errors="replace")
-    expected = f"package: name='dev.airsub.airsub' versionCode='{build}' versionName='{version}'"
-    check(manifest.startswith(expected), "Android package name or version mismatch")
+    # Flutter's split-per-ABI builds can apply a 1000/2000 versionCode offset.
+    allowed = {int(build), int(build) + ABI_OFFSETS[variant]}
+    check(any(manifest.startswith(
+        f"package: name='dev.airsub.airsub' versionCode='{code}' versionName='{version}'")
+        for code in allowed), "Android package name or version mismatch")
     signer = subprocess.check_output(
         [java, "-jar", sdk / "lib/apksigner.jar", "verify", "--print-certs", path],
         encoding="utf-8", errors="replace")
     check("CN=Android Debug" in signer, "Expected an Android debug certificate")
+    thumbprint = re.search(r"certificate SHA-256 digest: ([\da-fA-F]{64})", signer)
+    check(thumbprint, "Missing APK signing certificate digest")
+    return thumbprint.group(1).lower()
 
 
-def check_apk(path):
+def check_apk(path, variant):
     with ZipFile(path) as apk:
         check(apk.testzip() is None, "Damaged Android APK")
         for name in ("AndroidManifest.xml", "classes.dex", "assets/flutter_assets/AssetManifest.bin"):
             check(apk.getinfo(name).file_size > 0, f"Empty APK entry: {name}")
-        for abi, machine in (("arm64-v8a", 183), ("armeabi-v7a", 40), ("x86_64", 62)):
+        actual = {name.split("/")[1] for name in apk.namelist()
+                  if name.startswith("lib/") and name.endswith(".so")}
+        required = set(MACHINES) if variant == "all" else {variant}
+        check(actual == required, f"Wrong APK ABIs for {variant}: {sorted(actual)}")
+        for abi in required:
+            machine = MACHINES[abi]
             for lib in ("libflutter.so", "libapp.so"):
                 with apk.open(f"lib/{abi}/{lib}") as entry:
                     check_elf(entry.read(64), machine, f"{abi}/{lib}")
@@ -139,42 +158,58 @@ def collect(args):
     dest = ROOT / "dist" / f"v{version}"
     files = {}
     for arch in ("x64", "arm64"):
-        folder = getattr(args, f"windows_{arch}") or dest
+        folder = getattr(args, f"windows_{arch}") or dest / "Windows"
         name = f"{prefix}-windows-{arch}"
         exe, bundle = folder / (name + ".exe"), folder / (name + ".zip")
         for path in (exe, bundle):
             check_sidecar(path)
-            files[path.name] = path
+            files["Windows/" + path.name] = path
         check_windows(exe, bundle, arch)
 
-    apk = f"{prefix}-android-universal-test.apk"
-    ipa = f"{prefix}-ios-arm64-unsigned.ipa"
-    files[apk] = args.android_test or dest / apk
-    files[ipa] = args.ios_unsigned or dest / ipa
-    if not args.android_test or Path(str(files[apk]) + ".sha256").exists():
-        check_sidecar(files[apk])
-    check_sidecar(files[ipa])
-    if args.android_test:
-        check_android_build(files[apk].resolve(), version, build)
-    check_apk(files[apk])
-    check_ipa(files[ipa], version, build)
+    certificates = set()
+    for variant, filename in APK_INPUTS.items():
+        relative = f"Android/{prefix}-android-{variant}-test.apk"
+        path = args.android_dir / filename if args.android_dir else dest / relative
+        if not args.android_dir or path.with_name(path.name + ".sha256").exists():
+            check_sidecar(path)
+        if args.android_dir:
+            certificates.add(check_android_build(path.resolve(), version, build, variant))
+        check_apk(path, variant)
+        files[relative] = path
+    check(len(certificates) <= 1, "The Android variants use different signing certificates")
 
-    checksums = {name: f"{digest(files[name])}  {name}\n" for name in sorted(files)}
-    manifest = "".join(checksums.values()).encode("ascii")
+    relative = f"iOS/{prefix}-ios-arm64-unsigned.ipa"
+    ipa = args.ios_unsigned or dest / relative
+    check_sidecar(ipa)
+    check_ipa(ipa, version, build)
+    files[relative] = ipa
+
+    hashes = {key: digest(files[key]) for key in sorted(files)}
+    manifest = "".join(f"{value}  {key}\n" for key, value in hashes.items()).encode("ascii")
     if args.check:
         check((dest / MANIFEST).read_bytes() == manifest, "SHA256SUMS.txt is stale")
+        for folder in PLATFORMS:
+            check((dest / folder).is_dir(), f"Missing platform folder {folder}")
     else:
         dest.mkdir(parents=True, exist_ok=True)
-        # Complete every check before replacing any existing package.
+        for folder in PLATFORMS:
+            target = dest / folder
+            check(target.resolve().parent == dest.resolve(), "Unexpected platform link")
+            target.mkdir(exist_ok=True)
+        # Sidecars are relative to their own folder; the joint manifest is
+        # relative to the version directory. Never clean or overwrite Linux.
         with tempfile.TemporaryDirectory(dir=dest) as directory:
             stage = Path(directory)
-            for name, path in files.items():
-                if path.resolve() != (dest / name).resolve():
-                    shutil.copyfile(path, stage / name)
-                    check(line(stage / name) == checksums[name], f"Copy mismatch: {name}")
-                (stage / (name + ".sha256")).write_bytes(checksums[name].encode("ascii"))
-            for path in list(stage.iterdir()):
-                path.replace(dest / path.name)
+            for key, path in files.items():
+                package = stage / key
+                package.parent.mkdir(exist_ok=True)
+                if path.resolve() != (dest / key).resolve():
+                    shutil.copyfile(path, package)
+                    check(digest(package) == hashes[key], f"Copy mismatch: {key}")
+                local = f"{hashes[key]}  {package.name}\n"
+                package.with_name(package.name + ".sha256").write_bytes(local.encode("ascii"))
+            for path in list(stage.glob("*/*")):
+                path.replace(dest / path.relative_to(stage))
             (stage / MANIFEST).write_bytes(manifest)
             (stage / MANIFEST).replace(dest / MANIFEST)
     print(f"Verified {len(files)} packages in {dest}")
@@ -185,11 +220,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows-x64", type=Path, help="directory containing x64 files and digests")
     parser.add_argument("--windows-arm64", type=Path, help="directory containing ARM64 files and digests")
-    parser.add_argument("--android-test", type=Path, help="verified test-signed universal APK")
+    parser.add_argument("--android-dir", type=Path, help="directory with armv7, arm64 and universal test APKs")
     parser.add_argument("--ios-unsigned", type=Path, help="unsigned IPA beside its SHA-256 sidecar")
     parser.add_argument("--check", action="store_true", help="check the assembled directory without writing")
     args = parser.parse_args()
-    if args.check and any((args.windows_x64, args.windows_arm64, args.android_test, args.ios_unsigned)):
+    if args.check and any((args.windows_x64, args.windows_arm64, args.android_dir, args.ios_unsigned)):
         parser.error("--check only reads existing packages in dist")
     try:
         collect(args)

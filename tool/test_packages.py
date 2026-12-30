@@ -43,7 +43,7 @@ class PackageTests(unittest.TestCase):
             packages.check_elf(header, 62, "app.so")
 
     def test_read_only_check_never_imports_files(self):
-        with patch("sys.argv", ["packages.py", "--check", "--android-test", "other.apk"]), \
+        with patch("sys.argv", ["packages.py", "--check", "--android-dir", "other"]), \
                 patch.object(packages, "collect") as collect, patch("sys.stderr"):
             with self.assertRaises(SystemExit) as result:
                 packages.main()

@@ -11,9 +11,10 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\architecture.ps1"
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
-$match = [regex]::Match((Get-Content "$repo\pubspec.yaml" -Raw), '(?m)^version:\s*(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)(?:\+\d+)?\s*$')
+$match = [regex]::Match((Get-Content "$repo\pubspec.yaml" -Raw), '(?m)^version:\s*(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)(?:\+(\d+))?\s*$')
 if (!$match.Success) { throw 'Expected a version in pubspec.yaml.' }
 $version = $match.Groups[1].Value
+$assemblyVersion = ($version -split '-')[0] + '.' + [int]$match.Groups[2].Value
 if (!$Architecture) {
     $Architecture = if ($ReleaseDirectory) {
         Get-AirSubBinaryArchitecture -Path (Resolve-Path -LiteralPath "$ReleaseDirectory\airsub.exe").Path
@@ -24,7 +25,7 @@ if (!$Architecture) {
 $Architecture = $Architecture.ToLowerInvariant()
 if ($Architecture -notin 'arm64', 'x64') { throw "Unsupported Windows architecture $Architecture" }
 if (!$ReleaseDirectory) { $ReleaseDirectory = "$repo\build\windows\$Architecture\runner\Release" }
-if (!$Destination) { $Destination = "$repo\dist\v$version\AirSub-v$version-windows-$Architecture.exe" }
+if (!$Destination) { $Destination = "$repo\dist\v$version\Windows\AirSub-v$version-windows-$Architecture.exe" }
 $release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path.TrimEnd('\')
 $out = [IO.Path]::GetFullPath($Destination)
 if ($out.StartsWith($release + '\', [StringComparison]::OrdinalIgnoreCase) -or
@@ -104,6 +105,7 @@ $folder = [IO.Path]::GetDirectoryName($out)
 $temp = Join-Path $folder ('AirSub-' + [Guid]::NewGuid().ToString('N'))
 $bundle = $temp + '.zip'
 $launcher = $temp + '.exe'
+$metadata = $temp + '.cs'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
     $zip = [IO.Compression.ZipFile]::Open($bundle, [IO.Compression.ZipArchiveMode]::Create)
@@ -114,7 +116,8 @@ try {
     } finally {
         $zip.Dispose()
     }
-    & $compiler /nologo /target:winexe "/platform:$Architecture" @defines /optimize+ /codepage:65001 "/out:$launcher" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs"
+    [IO.File]::WriteAllText($metadata, ('[assembly: System.Reflection.AssemblyVersion("' + $assemblyVersion + '")]'), [Text.Encoding]::ASCII)
+    & $compiler /nologo /target:winexe "/platform:$Architecture" @defines /optimize+ /codepage:65001 "/out:$launcher" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs" "$metadata"
     if ($LASTEXITCODE) { throw 'Windows package compilation failed' }
     Assert-AirSubBinaryArchitecture -Path $launcher -Architecture $Architecture
     $check = Start-Process -FilePath $launcher -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
@@ -133,7 +136,7 @@ try {
         Get-Item -LiteralPath $item
     }
 } finally {
-    foreach ($item in $bundle,$launcher) {
+    foreach ($item in $bundle,$launcher,$metadata) {
         if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item }
     }
 }

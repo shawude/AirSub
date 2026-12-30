@@ -14,7 +14,6 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("同频 · Windows x64")]
 #endif
 [assembly: AssemblyProduct("AirSub")]
-[assembly: AssemblyVersion("0.1.0.1")]
 
 internal static class Portable
 {

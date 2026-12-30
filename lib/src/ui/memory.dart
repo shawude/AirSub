@@ -70,5 +70,56 @@ extension _WindowResources on _Home {
     // Release texture-owning children now without touching the session,
     // text controllers, current page or the selected attachment paths.
     WidgetsBinding.instance.scheduleForcedFrame();
+    if (Platform.isWindows && widget.autoStart && !c.loopback) {
+      unawaited(_tryStandby());
+    }
+  }
+
+  // Do not interrupt an authenticated session, a transfer, a dialog, or any
+  // editor state that is deliberately never persisted (e.g. a burn draft).
+  bool get _canStandby =>
+      mounted &&
+      _parked &&
+      _windowIdle &&
+      !c.foreground &&
+      !c.loopback &&
+      c.canHandOver &&
+      c.link.running &&
+      !c.paused &&
+      c.link.paired &&
+      !c.link.online &&
+      !c.burnMode &&
+      c.replyTo == null &&
+      !_changingChat &&
+      !_drawerBusy &&
+      !_submitting &&
+      !choosing &&
+      !receivingShare &&
+      !_scanning &&
+      !_selectionBusy &&
+      !selecting &&
+      !searching &&
+      page == 0 &&
+      !_secure &&
+      _viewRoutes.isEmpty &&
+      _attachments.values.every((items) => items.isEmpty) &&
+      !c.alerts.has(c.chatKey) &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _tryStandby() async {
+    if (!mounted || !_parked || !_windowIdle) return;
+    if (_canStandby) {
+      try {
+        if (await PlatformBridge.accepted('requestStandby')) return;
+      } on MissingPluginException {
+        return;
+      } on PlatformException {
+        // Keep the existing window alive if the host cannot switch.
+        return;
+      }
+    }
+    if (mounted && _parked && _windowIdle) {
+      _parkDelay = Timer(const Duration(seconds: 15), _tryStandby);
+    }
   }
 }

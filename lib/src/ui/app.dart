@@ -29,6 +29,7 @@ part 'window_strip.dart';
 part 'device.dart';
 part 'device_list.dart';
 part 'preferences.dart';
+part 'cleanup_settings.dart';
 part 'video.dart';
 part 'pairing.dart';
 part 'profile.dart';

@@ -15,6 +15,7 @@ class _PreferenceForm {
       glass = controller.liquid,
       tilt = controller.tilt,
       customBar = controller.frame.custom,
+      clearDays = controller.clearEveryDays,
       seconds = controller.burnDuration;
 
   final TransferController c;
@@ -32,7 +33,7 @@ class _PreferenceForm {
       tilt,
       customBar;
   bool picking = false;
-  int seconds;
+  int seconds, clearDays;
 
   Future<void> save() async {
     await c.configure(
@@ -49,6 +50,7 @@ class _PreferenceForm {
       customTitleBar: customBar,
     );
     if (c.burnDuration != seconds) await c.setDuration(seconds);
+    if (c.clearEveryDays != clearDays) await c.setClearInterval(clearDays);
   }
 
   Widget build(BuildContext context) => StatefulBuilder(builder: _dialog);
@@ -198,6 +200,43 @@ class _PreferenceForm {
         ]),
         const SizedBox(height: 16),
         group('存储', [
+          ListTile(
+            key: const ValueKey('periodic-cleanup'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('定期清空本机数据', style: TextStyle(fontSize: 14.5)),
+            subtitle: clearDays > 0
+                ? Text(
+                    clearDays == c.clearEveryDays && c.nextClearAt != null
+                        ? '下次  ${fullTimestamp(c.nextClearAt!).substring(0, 16)}'
+                        : '保存后开始计时',
+                    style: TextStyle(fontSize: 12, color: context.muted),
+                  )
+                : null,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  clearDays == 0 ? '关闭' : '每 $clearDays 天',
+                  style: TextStyle(color: context.muted, fontSize: 13),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right_rounded, size: 18),
+              ],
+            ),
+            onTap: () async {
+              final days = await showDialog<int>(
+                context: context,
+                builder: (_) => _CleanupPicker(
+                  clearDays,
+                  clearDays == c.clearEveryDays ? c.nextClearAt : null,
+                  c.desktop,
+                ),
+              );
+              if (days != null && context.mounted) {
+                update(() => clearDays = days);
+              }
+            },
+          ),
           ListenableBuilder(listenable: c, builder: (ctx, _) => _storage(ctx)),
         ]),
       ],

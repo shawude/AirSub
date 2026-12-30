@@ -30,6 +30,68 @@ class _ProfileStore extends Fake implements Library {
 void main() {
   for (final desktop in [true, false]) {
     final platform = desktop ? TargetPlatform.windows : TargetPlatform.android;
+    testWidgets('${platform.name} 定期清空选项、日期预览和取消保存', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('airsub-clean-ui-');
+      final store = _ProfileStore();
+      final c = TransferController(
+        desktop: desktop,
+        home: dir,
+        inbox: dir,
+        library: store,
+        loopback: true,
+        testPort: 0,
+      );
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = desktop
+          ? const Size(1460, 900)
+          : const Size(320, 680);
+      addTearDown(tester.view.reset);
+      try {
+        await tester.runAsync(c.init);
+        await tester.pumpWidget(AirSubApp(controller: c, autoStart: false));
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder f) async {
+          await tester.ensureVisible(f);
+          await tester.pumpAndSettle();
+          await tester.tap(f);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> choose() async {
+          await tap(find.byTooltip('更多'));
+          await tap(find.text('设置'));
+          await tap(find.byKey(const ValueKey('periodic-cleanup')));
+        }
+
+        await choose();
+        for (final days in [7, 10, 20]) {
+          await tap(find.byKey(ValueKey('cleanup-option-$days')));
+          expect(find.byKey(const ValueKey('next-cleanup')), findsOneWidget);
+        }
+        await tap(find.byKey(const ValueKey('cleanup-confirm')));
+        await tap(find.text('取消'));
+        expect(c.clearEveryDays, 0);
+        await choose();
+        await tap(find.byKey(const ValueKey('cleanup-option--1')));
+        final field = find.byKey(const ValueKey('cleanup-days'));
+        final done = find.byKey(const ValueKey('cleanup-confirm'));
+        await tester.enterText(field, '729');
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(done).onPressed, isNull);
+        await tester.enterText(field, '19');
+        await tester.pumpAndSettle();
+        await tap(done);
+        await tap(find.text('保存'));
+        expect(c.clearEveryDays, 19);
+        expect(store.values['clearEveryDays'], 19);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await c.shutdown();
+        c.dispose();
+        dir.deleteSync();
+      }
+    }, variant: TargetPlatformVariant.only(platform));
     testWidgets(
       '${platform.name} profile previews, cancels, persists and resets to the device',
       (tester) async {

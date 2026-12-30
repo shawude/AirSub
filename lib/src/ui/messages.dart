@@ -78,7 +78,9 @@ extension _Messages on _Home {
 
   Widget conversation({double reserve = 0}) {
     final entries = _leaving.isEmpty ? c.messages : List<Entry>.of(c.messages);
-    for (final exit in _leaving.values) {
+    for (final exit
+        in _leaving.values.toList()
+          ..sort((a, b) => a.index.compareTo(b.index))) {
       entries.insert(exit.index.clamp(0, entries.length), exit.entry);
     }
     if (entries.isEmpty) {
@@ -129,89 +131,95 @@ extension _Messages on _Home {
         ),
       );
     }
-    return Stack(
-      children: [
-        ListView.builder(
-          key: const PageStorageKey('conversation'),
-          controller: scroll,
-          reverse: true,
-          padding: EdgeInsets.fromLTRB(
-            context.compact ? 14 : 32,
-            18,
-            context.compact ? 14 : 32,
-            18 + reserve,
-          ),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          itemCount: entries.length,
-          findChildIndexCallback: (key) {
-            if (key is! ValueKey<String>) return null;
-            final idx = entries.lastIndexWhere((e) => e.id == key.value);
-            return idx == -1 ? null : entries.length - idx - 1;
-          },
-          itemBuilder: (ctx, i) {
-            final index = entries.length - i - 1;
-            final m = entries[index];
-            final day =
-                index == 0 ||
-                !DateUtils.isSameDay(m.date, entries[index - 1].date);
-            final row = Column(
-              children: [
-                if (day)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 21),
-                    child: Text(
-                      _date(m.date),
-                      style: TextStyle(color: ctx.muted, fontSize: 12),
-                    ),
-                  ),
-                _message(m, reserve),
-                const SizedBox(height: 21),
-              ],
-            );
-            if (_leaving.containsKey(m.id)) return closingRow(m, row);
-            return _Arrival(
-              key: ValueKey(m.id),
-              phase: m.id,
-              enter: _freshIds.remove(m.id),
-              offset: Offset(m.mine ? 14 : -8, m.mine ? 21 : 9),
-              grow: true,
-              millis: m.mine ? 270 : 210,
-              child: row,
-            );
-          },
-        ),
-        ListenableBuilder(
-          listenable: scroll,
-          builder: (ctx, _) {
-            final visible =
-                scroll.positions.length == 1 && scroll.offset >= 300;
-            return Positioned(
-              bottom: 12 + reserve,
-              right: 20,
-              child: IgnorePointer(
-                ignoring: !visible,
-                child: ExcludeFocus(
-                  excluding: !visible,
-                  child: AnimatedScale(
-                    scale: visible ? 1 : 0,
-                    duration: _duration(ctx, 160),
-                    curve: Curves.easeOutCubic,
-                    child: IconButton.filled(
-                      style: IconButton.styleFrom(
-                        foregroundColor: ctx.contrasting,
-                        backgroundColor: ctx.ink,
+    return selectionGesture(
+      Stack(
+        children: [
+          ListView.builder(
+            key: const PageStorageKey('conversation'),
+            controller: scroll,
+            reverse: true,
+            padding: EdgeInsets.fromLTRB(
+              context.compact ? 4 : 16,
+              18,
+              context.compact ? 4 : 16,
+              18 + reserve,
+            ),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            itemCount: entries.length,
+            findChildIndexCallback: (key) {
+              if (key is! ValueKey<String>) return null;
+              final idx = entries.lastIndexWhere((e) => e.id == key.value);
+              return idx == -1 ? null : entries.length - idx - 1;
+            },
+            itemBuilder: (ctx, i) {
+              final index = entries.length - i - 1;
+              final m = entries[index];
+              final day =
+                  index == 0 ||
+                  !DateUtils.isSameDay(m.date, entries[index - 1].date);
+              final row = Column(
+                children: [
+                  if (day)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 21),
+                      child: Text(
+                        _date(m.date),
+                        style: TextStyle(color: ctx.muted, fontSize: 12),
                       ),
-                      onPressed: toLatest,
-                      tooltip: '回到底部',
-                      icon: const Icon(Icons.arrow_downward_rounded),
+                    ),
+                  selectionRow(m, _message(m, reserve)),
+                  const SizedBox(height: 9),
+                ],
+              );
+              if (_leaving.containsKey(m.id)) return closingRow(m, row);
+              final enter = _freshIds.remove(m.id);
+              if (m.mine) {
+                return _Outgoing(key: ValueKey(m.id), enter: enter, child: row);
+              }
+              return _Arrival(
+                key: ValueKey(m.id),
+                phase: m.id,
+                enter: enter,
+                offset: const Offset(-8, 9),
+                grow: true,
+                millis: 210,
+                child: row,
+              );
+            },
+          ),
+          ListenableBuilder(
+            listenable: scroll,
+            builder: (ctx, _) {
+              final visible =
+                  scroll.positions.length == 1 && scroll.offset >= 300;
+              return Positioned(
+                bottom: 12 + reserve,
+                right: 20,
+                child: IgnorePointer(
+                  ignoring: !visible,
+                  child: ExcludeFocus(
+                    excluding: !visible,
+                    child: AnimatedScale(
+                      scale: visible ? 1 : 0,
+                      duration: _duration(ctx, 160),
+                      curve: Curves.easeOutCubic,
+                      child: IconButton.filled(
+                        style: IconButton.styleFrom(
+                          foregroundColor: ctx.contrasting,
+                          backgroundColor: ctx.ink,
+                        ),
+                        onPressed: toLatest,
+                        tooltip: '回到底部',
+                        icon: const Icon(Icons.arrow_downward_rounded),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
-        ),
-      ],
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -227,127 +235,137 @@ extension _Messages on _Home {
         MediaQuery.sizeOf(context).width * (narrow ? 0.66 : 0.49),
       ),
     );
-    final caption = TextStyle(fontSize: 12, color: context.muted);
+    final caption = TextStyle(fontSize: 12, height: 1.4, color: context.muted);
+    final name = m.mine
+        ? c.name
+        : historical
+        ? '历史设备'
+        : c.peer;
+    final diameter = narrow ? 34.0 : 40.0;
     return Row(
       textDirection: dir,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        GestureDetector(
-          onTap: m.mine
-              ? settings
-              : historical
-              ? null
-              : showDeviceList,
-          child: ProfileAvatar(
-            bytes: m.mine
-                ? c.avatar
+        _SendPart(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: m.mine
+                ? settings
                 : historical
                 ? null
-                : c.peerAvatar,
-            diameter: narrow ? 34 : 40,
+                : showDeviceList,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: diameter,
+                maxWidth: narrow ? 69 : 108,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: name,
+                    child: Text(
+                      name,
+                      key: ValueKey('nickname-${m.id}'),
+                      style: caption.copyWith(
+                        fontWeight: FontWeight.w500,
+                        fontSize: narrow ? 11 : 12,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  SizedBox(height: narrow ? 7 : 6),
+                  ProfileAvatar(
+                    key: ValueKey('avatar-${m.id}'),
+                    bytes: m.mine
+                        ? c.avatar
+                        : historical
+                        ? null
+                        : c.peerAvatar,
+                    diameter: diameter,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-        SizedBox(width: narrow ? 9 : 13),
+        SizedBox(width: narrow ? 8 : 11),
         Flexible(
           child: Column(
             crossAxisAlignment: m.mine
                 ? CrossAxisAlignment.end
                 : CrossAxisAlignment.start,
             children: [
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                textDirection: dir,
-                spacing: 6,
-                runSpacing: 2,
-                children: [
-                  if (!narrow)
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 154),
-                      child: Text(
-                        m.mine
-                            ? c.name
-                            : historical
-                            ? '历史设备'
-                            : c.peer,
-                        style: caption,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              _SendPart(
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  textDirection: dir,
+                  spacing: 6,
+                  runSpacing: 2,
+                  children: [
+                    Text(fullTimestamp(m.date), style: caption),
+                    if (m.mine)
+                      _Arrival(
+                        phase: (m.delivery, m.readAt != null),
+                        offset: const Offset(0, 3),
+                        child: Tooltip(
+                          message: m.readAt == null
+                              ? m.status
+                              : '已读  ${fullTimestamp(m.readAt!)}',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (m.delivery == Delivery.sent) ...[
+                                Icon(
+                                  m.readAt == null
+                                      ? Icons.check_rounded
+                                      : Icons.done_all_rounded,
+                                  size: 15,
+                                  color: context.muted,
+                                ),
+                                const SizedBox(width: 2),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  m.canReceipt &&
+                                          m.readAt == null &&
+                                          m.delivery == Delivery.sent
+                                      ? '未读'
+                                      : m.status,
+                                  style: caption,
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  Text(fullTimestamp(m.date), style: caption),
-                  if (m.mine)
-                    _Arrival(
-                      phase: (m.delivery, m.readAt != null),
-                      offset: const Offset(0, 3),
-                      child: Tooltip(
-                        message: m.readAt == null
-                            ? m.status
-                            : '已读  ${fullTimestamp(m.readAt!)}',
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (m.delivery == Delivery.sent) ...[
-                              Icon(
-                                m.readAt == null
-                                    ? Icons.check_rounded
-                                    : Icons.done_all_rounded,
+                    AnimatedSwitcher(
+                      duration: _duration(context, 150),
+                      transitionBuilder: (child, a) =>
+                          ScaleTransition(scale: a, child: child),
+                      child: m.star
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              child: Icon(
+                                Icons.star_rounded,
                                 size: 15,
                                 color: context.muted,
                               ),
-                              const SizedBox(width: 2),
-                            ],
-                            Flexible(
-                              child: Text(
-                                m.canReceipt &&
-                                        m.readAt == null &&
-                                        m.delivery == Delivery.sent
-                                    ? '未读'
-                                    : m.status,
-                                style: caption,
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                            )
+                          : null,
                     ),
-                  AnimatedSwitcher(
-                    duration: _duration(context, 150),
-                    transitionBuilder: (child, a) =>
-                        ScaleTransition(scale: a, child: child),
-                    child: m.star
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Icon(
-                              Icons.star_rounded,
-                              size: 15,
-                              color: context.muted,
-                            ),
-                          )
-                        : null,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              messageBody(m, reserve, width),
-              if (m.delivery != Delivery.sent)
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    if (m.active)
-                      TextButton(
-                        onPressed: () => c.cancel(m),
-                        child: const Text('取消发送'),
-                      ),
-                    if (m.delivery == Delivery.failed ||
-                        m.delivery == Delivery.cancelled)
-                      TextButton(
-                        onPressed: () => c.retry(m),
-                        child: const Text('重试'),
-                      ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 6),
+              _SendPart(bubble: true, child: messageBody(m, reserve, width)),
+              if (m.mine) _TransferAction(entry: m, controller: c),
             ],
           ),
         ),
@@ -369,10 +387,16 @@ extension _Messages on _Home {
         : child;
   }
 
-  Widget _textBubble(Entry m, String text) => Container(
+  Widget _textBubble(Entry m, String text) => AnimatedContainer(
+    duration: _duration(context, 160),
+    curve: Curves.easeOutCubic,
     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
     decoration: BoxDecoration(
-      color: m.mine ? context.ink : context.surface,
+      color: m.mine
+          ? context.ink
+          : (_leaving[m.id]?.selected ?? _selected.contains(m.id))
+          ? (context.dark ? gray(54) : Colors.white)
+          : context.surface,
       borderRadius: BorderRadius.only(
         topLeft: Radius.circular(m.mine ? 14 : 4),
         topRight: Radius.circular(m.mine ? 4 : 14),
@@ -631,6 +655,7 @@ extension _Messages on _Home {
   }
 
   Widget collection() {
+    final clipboard = page == 2;
     final text = query.text.trim().toLowerCase();
     final available = c.messages.reversed.where((m) {
       if (m.ephemeral) return false;
@@ -712,14 +737,19 @@ extension _Messages on _Home {
                       (_, element) => !element.mounted,
                     );
                     _collectionKeys[m.id] = ctx;
-                    return GestureDetector(
-                      onSecondaryTapUp: (d) => actions(m, d.globalPosition),
+                    final item = GestureDetector(
+                      onSecondaryTapUp: clipboard
+                          ? null
+                          : (d) => actions(m, d.globalPosition),
                       child: ListTile(
+                        key: ValueKey('collection-${m.id}'),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 9,
                           vertical: 6,
                         ),
-                        leading: m.picture
+                        leading: clipboard && context.compact
+                            ? null
+                            : m.picture
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(6),
                                 child: Image.file(
@@ -740,7 +770,7 @@ extension _Messages on _Home {
                               ),
                         title: Text(
                           m.preview,
-                          maxLines: 1,
+                          maxLines: clipboard ? 2 : 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
@@ -749,12 +779,12 @@ extension _Messages on _Home {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: ctx.muted, fontSize: 12),
                         ),
-                        onTap: () => view(m),
-                        onLongPress: () => actions(m),
+                        onTap: clipboard ? () => copy(m.text!) : () => view(m),
+                        onLongPress: clipboard ? null : () => actions(m),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (!context.compact || m.star)
+                            if (clipboard || !context.compact || m.star)
                               IconButton(
                                 tooltip: m.star ? '取消收藏' : '收藏',
                                 onPressed: () => c.favorite(m),
@@ -768,22 +798,46 @@ extension _Messages on _Home {
                                   ),
                                 ),
                               ),
-                            IconButton(
-                              tooltip: m.text == null ? '另存为' : '复制',
-                              onPressed: () =>
-                                  m.text == null ? save(m) : copy(m.text!),
-                              icon: Icon(
-                                m.text == null
-                                    ? Icons.download_outlined
-                                    : Icons.copy_outlined,
+                            if (!clipboard || !context.compact)
+                              IconButton(
+                                tooltip: m.text == null ? '另存为' : '复制',
+                                onPressed: () =>
+                                    m.text == null ? save(m) : copy(m.text!),
+                                icon: Icon(
+                                  m.text == null
+                                      ? Icons.download_outlined
+                                      : Icons.copy_outlined,
+                                ),
                               ),
-                            ),
-                            IconButton(
-                              tooltip: '更多',
-                              onPressed: () => actions(m),
-                              icon: const Icon(Icons.more_horiz),
-                            ),
+                            if (clipboard)
+                              IconButton(
+                                tooltip: '删除',
+                                onPressed: () => _deleteMenu(m),
+                                icon: const Icon(Icons.delete_outline_rounded),
+                              )
+                            else
+                              IconButton(
+                                tooltip: '更多',
+                                onPressed: () => actions(m),
+                                icon: const Icon(Icons.more_horiz),
+                              ),
                           ],
+                        ),
+                      ),
+                    );
+                    if (!clipboard) return item;
+                    final clearing = _clearing.contains(m.id);
+                    return IgnorePointer(
+                      key: ValueKey('clipboard-row-${m.id}'),
+                      ignoring: clearing,
+                      child: TweenAnimationBuilder<double>(
+                        duration: _duration(ctx, 205),
+                        curve: Curves.easeInCubic,
+                        tween: Tween(begin: 0, end: clearing ? 1 : 0),
+                        child: item,
+                        builder: (_, t, child) => Transform.translate(
+                          offset: Offset(12 * t, 0),
+                          child: Opacity(opacity: 1 - t, child: child),
                         ),
                       ),
                     );

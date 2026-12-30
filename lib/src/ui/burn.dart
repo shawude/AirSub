@@ -272,67 +272,27 @@ extension _BurnUI on _Home {
   }
 }
 
-class _ExpiryLine extends StatefulWidget {
+class _ExpiryLine extends StatelessWidget {
   const _ExpiryLine({required this.entry, this.onClose});
   final Entry entry;
   final VoidCallback? onClose;
 
   @override
-  State<_ExpiryLine> createState() => _ExpiryLineState();
-}
-
-class _ExpiryLineState extends State<_ExpiryLine> {
-  Timer? tick;
-
-  @override
-  void dispose() {
-    tick?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    tick?.cancel();
-    final entry = widget.entry;
-    final end = entry.expiresAt;
-    final embedded = widget.onClose == null;
+    final embedded = onClose == null;
     final ink = embedded
         ? (entry.mine ? context.contrasting : context.ink)
         : context.muted;
-    final ms = math.max(0, end?.difference(DateTime.now()).inMilliseconds ?? 0);
-    final remaining = (ms / 1000).ceil();
-    if (ms > 0) {
-      tick = Timer(Duration(milliseconds: (ms - 1) % 1000 + 1), () {
-        if (mounted) setState(() {});
-      });
-    }
+    final end = entry.expiresAt;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (end != null) ...[
-          SizedBox.square(
-            dimension: 13,
-            child: CircularProgressIndicator(
-              value: (remaining / entry.burnSeconds).clamp(0, 1),
-              strokeWidth: 1.7,
-              color: ink,
-              backgroundColor: ink.withValues(alpha: .18),
-            ),
-          ),
-          const SizedBox(width: 5),
-          Text(
-            '$remaining 秒',
-            style: TextStyle(
-              fontSize: 12,
-              fontFeatures: const [ui.FontFeature.tabularFigures()],
-              color: ink,
-            ),
-          ),
-        ],
+        if (end != null)
+          _BurnCountdown(expires: end, duration: entry.burnSeconds, ink: ink),
         if (!embedded)
           IconButton(
             tooltip: entry.mine ? '隐藏' : '提前销毁',
-            onPressed: widget.onClose,
+            onPressed: onClose,
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.all(5),
             constraints: const BoxConstraints(minWidth: 34, minHeight: 32),
@@ -345,6 +305,197 @@ class _ExpiryLineState extends State<_ExpiryLine> {
       ],
     );
   }
+}
+
+/// The expiry stored by the controller is authoritative. Only the ring paints
+/// every frame; numbers rebuild once per second without shifting the label.
+class _BurnCountdown extends StatefulWidget {
+  const _BurnCountdown({
+    required this.expires,
+    required this.duration,
+    required this.ink,
+  });
+  final DateTime expires;
+  final int duration;
+  final Color ink;
+  @override
+  State<_BurnCountdown> createState() => _BurnCountdownState();
+}
+
+class _BurnCountdownState extends State<_BurnCountdown>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final _clock = AnimationController(vsync: this)..addListener(_digit);
+  int _seconds = 0;
+  bool _synchronizing = false, _reduced = false, _canTick = true;
+  Timer? _alarm;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(_BurnCountdown old) {
+    super.didUpdateWidget(old);
+    if (old.expires != widget.expires || old.duration != widget.duration) {
+      _sync();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = MediaQuery.disableAnimationsOf(context);
+    _canTick = TickerMode.valuesOf(context).enabled;
+    _sync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (mounted) setState(_sync);
+    } else {
+      _clock.stop();
+      _alarm?.cancel();
+    }
+  }
+
+  void _digit() {
+    if (_synchronizing || !mounted) return;
+    final next = (_clock.value * widget.duration).ceil().clamp(
+      1,
+      widget.duration,
+    );
+    if (next != _seconds) setState(() => _seconds = next);
+  }
+
+  void _sync() {
+    _alarm?.cancel();
+    _clock.stop();
+    final total = widget.duration * Duration.microsecondsPerSecond;
+    final left = widget.expires
+        .difference(DateTime.now())
+        .inMicroseconds
+        .clamp(0, total);
+    _synchronizing = true;
+    _clock.value = left / total;
+    _seconds = math.max(1, (left / Duration.microsecondsPerSecond).ceil());
+    _synchronizing = false;
+    if (left <= 0 || !_canTick) return;
+    if (_reduced) {
+      _alarm = Timer(
+        Duration(microseconds: 1 + (left - 1) % Duration.microsecondsPerSecond),
+        () {
+          if (mounted) setState(_sync);
+        },
+      );
+    } else {
+      _clock.animateTo(
+        0,
+        duration: Duration(microseconds: left),
+        curve: Curves.linear,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _clock.dispose();
+    _alarm?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontSize: 12,
+      height: 1.32,
+      fontWeight: FontWeight.w500,
+      fontFeatures: const [ui.FontFeature.tabularFigures()],
+      color: widget.ink,
+    );
+    return Semantics(
+      label: '$_seconds 秒后销毁',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          RepaintBoundary(
+            child: CustomPaint(
+              key: const ValueKey('expiry-ring'),
+              size: const Size.square(14),
+              painter: _CountdownRing(_clock, widget.ink),
+            ),
+          ),
+          const SizedBox(width: 5),
+          ClipRect(
+            child: AnimatedSwitcher(
+              duration: _duration(context, 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (current, old) => Stack(
+                alignment: Alignment.center,
+                children: [
+                  Opacity(opacity: 0, child: Text('00', style: style)),
+                  ...old,
+                  ?current,
+                ],
+              ),
+              transitionBuilder: (child, animation) => AnimatedBuilder(
+                animation: animation,
+                child: child,
+                builder: (_, digit) {
+                  final t = animation.value;
+                  final going = animation.status == AnimationStatus.reverse;
+                  return FractionalTranslation(
+                    translation: Offset(0, (going ? 1 : -1) * (1 - t) * .94),
+                    child: Opacity(opacity: t, child: digit),
+                  );
+                },
+              ),
+              child: Text(
+                '$_seconds',
+                key: ValueKey('expiry-digit-$_seconds'),
+                style: style,
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          Text('秒', style: style),
+        ],
+      ),
+    );
+  }
+}
+
+class _CountdownRing extends CustomPainter {
+  _CountdownRing(this.progress, this.ink) : super(repaint: progress);
+  final Animation<double> progress;
+  final Color ink;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(1.1);
+    final line = Paint()
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawOval(rect, line..color = ink.withValues(alpha: .18));
+    if (progress.value > 0) {
+      canvas.drawArc(
+        rect,
+        -math.pi / 2,
+        math.pi * 2 * progress.value,
+        false,
+        line..color = ink,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CountdownRing old) =>
+      old.ink != ink || old.progress != progress;
 }
 
 class _PrivatePhoto extends StatefulWidget {

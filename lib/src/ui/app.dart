@@ -6,7 +6,8 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/gestures.dart' show EagerGestureRecognizer;
+import 'package:flutter/gestures.dart'
+    show EagerGestureRecognizer, LongPressGestureRecognizer;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ part 'burn.dart';
 part 'bubble_menu.dart';
 part 'particle_veil.dart';
 part 'message_actions.dart';
+part 'selection.dart';
 part 'expiry_motion.dart';
 part 'messages.dart';
 

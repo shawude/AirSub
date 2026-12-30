@@ -64,6 +64,88 @@ extension _DeviceList on _Home {
     }
   }
 
+  Widget _deviceMenu(PairedDevice device) {
+    final link = c.link;
+    final local = link.localIps.firstOrNull;
+    final remote = link.peerIp;
+    final running = link.running;
+    final online = link.online;
+    PopupMenuItem<String> action(
+      String id,
+      IconData icon,
+      String text, {
+      String? detail,
+    }) => PopupMenuItem<String>(
+      value: id,
+      key: ValueKey('device-action-$id'),
+      height: detail == null ? 44 : 60,
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: context.muted),
+          const SizedBox(width: 11),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(text, style: const TextStyle(fontSize: 14)),
+                if (detail != null)
+                  Text(
+                    detail,
+                    style: TextStyle(color: context.muted, fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return PopupMenuButton<String>(
+      key: const ValueKey('device-actions'),
+      enabled: !c.switching && !c.starting,
+      tooltip: '设备选项',
+      position: PopupMenuPosition.under,
+      icon: Icon(Icons.more_horiz_rounded, size: 20, color: context.ink),
+      constraints: const BoxConstraints(minWidth: 185, maxWidth: 264),
+      padding: EdgeInsets.zero,
+      onSelected: (value) async {
+        if (!mounted || device.key != c.link.peerKey) return;
+        switch (value) {
+          case 'local':
+            if (local != null) await copy(local);
+          case 'remote':
+            if (remote != null) await copy(remote);
+          case 'toggle':
+            await toggleNetwork();
+          case 'retry':
+            await reconnect();
+          case 'manual':
+            await _manualAddress();
+          case 'unlink':
+            await unlinkSelected();
+        }
+      },
+      itemBuilder: (_) => [
+        if (!online && running) action('retry', Icons.refresh_rounded, '重新连接'),
+        if (!online && !c.desktop && running)
+          action('manual', Icons.keyboard_rounded, '手动输入地址'),
+        action(
+          'toggle',
+          running
+              ? Icons.pause_circle_outline_rounded
+              : Icons.play_circle_outline_rounded,
+          running ? '暂停连接' : '启用连接',
+        ),
+        if (local != null)
+          action('local', Icons.copy_rounded, '复制本机地址', detail: local),
+        if (remote != null)
+          action('remote', Icons.devices_rounded, '复制对方地址', detail: remote),
+        const PopupMenuDivider(),
+        action('unlink', Icons.link_off_rounded, '解除配对'),
+      ],
+    );
+  }
+
   Widget _deviceRow(PairedDevice device) {
     final current = device.key == c.link.peerKey;
     final count = c.unreadCount(device.key);
@@ -86,7 +168,7 @@ extension _DeviceList on _Home {
                 unawaited(_switchDevice(device.key));
               },
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          padding: EdgeInsets.fromLTRB(10, 8, current ? 3 : 10, 8),
           child: Row(
             children: [
               ProfileAvatar(bytes: device.avatar, diameter: 32),
@@ -114,11 +196,10 @@ extension _DeviceList on _Home {
                   ],
                 ),
               ),
-              if (count > 0)
-                _unreadBadge(count)
-              else if (current)
-                Icon(Icons.check_rounded, color: context.ink, size: 17)
-              else
+              if (count > 0) _unreadBadge(count),
+              if (current)
+                SizedBox.square(dimension: 38, child: _deviceMenu(device))
+              else if (count == 0)
                 Icon(
                   Icons.chevron_right_rounded,
                   color: context.muted,

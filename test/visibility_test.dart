@@ -155,8 +155,8 @@ void main() {
         Future<void> tap(Finder finder) async {
           await tester.tap(finder);
           await tester.pump();
-          for (int i=0;i<7;i++){
-            await tester.pump(const Duration(milliseconds:50));
+          for (int i = 0; i < 7; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
           }
         }
 

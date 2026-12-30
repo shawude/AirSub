@@ -58,61 +58,141 @@ extension _MessageActions on _Home {
   }
 
   Future<void> _deleteMenu(Entry e) async {
-    final both =
-        c.belongsToPeer(e) &&
-        (!c.link.online ||
-            c.link.supportsActions ||
-            e.ephemeral && c.link.supportsBurn);
+    await _deleteItems([e]);
+  }
+
+  Future<bool> _deleteItems(List<Entry> rows) async {
+    if (rows.isEmpty || !mounted) return false;
+    final single = rows.length == 1;
+    final key = c.chatKey;
+    final both = rows.every(
+      (e) =>
+          c.belongsToPeer(e) &&
+          (!c.link.online ||
+              c.link.supportsActions ||
+              e.ephemeral && c.link.supportsBurn),
+    );
+    // Only an explicit press on Delete can confirm. The scope is private
+    // to this particular dialog and resets to local-only on each invocation.
+    var everyone = false;
+    ModalRoute<dynamic>? confirmation;
     final choice = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text(
-          '删除消息？',
-          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-        ),
-        content: SizedBox(
-          width: 330,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.person_outline_rounded),
-                  title: const Text('仅为自己删除'),
-                  subtitle: const Text('另一台设备保留这条消息'),
-                  onTap: () => Navigator.pop(ctx, false),
-                ),
-                if (both)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.delete_outline_rounded),
-                    title: const Text('为双方删除'),
-                    subtitle: Text(
-                      c.link.online ? '从两台设备的聊天记录中移除' : '设备重连后同步删除',
-                    ),
-                    onTap: () => Navigator.pop(ctx, true),
-                  ),
-                if (!e.ephemeral && e.fileName != null)
-                  Text(
-                    '不会删除原文件或已下载的文件。',
-                    style: TextStyle(color: ctx.muted, fontSize: 12),
-                  ),
-              ],
+      builder: (ctx) {
+        confirmation = ModalRoute.of(ctx);
+        if (single) _viewRoutes[rows.first] = confirmation!;
+        final danger = ctx.dark
+            ? const Color(0xffff7777)
+            : const Color(0xffc6323a);
+        final textStyle = TextStyle(color: ctx.ink, fontSize: 15, height: 1.45);
+        return StatefulBuilder(
+          builder: (ctx, change) => AlertDialog(
+            key: const ValueKey('delete-message-dialog'),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 22,
+              vertical: 18,
             ),
+            titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 0),
+            contentPadding: const EdgeInsets.fromLTRB(22, 12, 22, 2),
+            actionsPadding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+            title: const Text(
+              '删除消息',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 19),
+            ),
+            content: SizedBox(
+              width: 300,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      single ? '确定要删除这条消息吗？' : '确定要删除选中的 ${rows.length} 条消息吗？',
+                      style: textStyle,
+                    ),
+                    if (both) ...[
+                      const SizedBox(height: 7),
+                      MergeSemantics(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(7),
+                          onTap: () => change(() => everyone = !everyone),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 23,
+                                  child: Checkbox(
+                                    key: const ValueKey('delete-for-both'),
+                                    value: everyone,
+                                    onChanged: (v) =>
+                                        change(() => everyone = v ?? false),
+                                    activeColor: ctx.ink,
+                                    checkColor: ctx.contrasting,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Text('同时为对方删除', style: textStyle),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (rows.any((e) => !e.ephemeral && e.fileName != null))
+                      Text(
+                        '已保存的文件会保留。',
+                        style: TextStyle(fontSize: 12.5, color: ctx.muted),
+                      ),
+                    if (everyone && !c.link.online)
+                      Text(
+                        '重连后同步删除。',
+                        style: TextStyle(fontSize: 12.5, color: ctx.muted),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                autofocus: c.desktop,
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                key: const ValueKey('confirm-delete'),
+                onPressed: () => Navigator.pop(ctx, everyone && both),
+                style: TextButton.styleFrom(foregroundColor: danger),
+                child: const Text(
+                  '删除',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-        ],
-      ),
+        );
+      },
     );
-    if (choice == null || !mounted || !c.messages.contains(e)) return;
-    await c.delete(e, forBoth: choice);
-    if (choice && !c.link.online) notice('另一台设备重连后将同步删除');
+    if (single) _viewRoutes.remove(rows.first);
+    if (choice != null) await confirmation?.completed;
+    if (choice == null || !mounted || c.chatKey != key) return false;
+    final client = c;
+    if (single) {
+      if (!client.messages.contains(rows.first)) return false;
+      await client.delete(rows.first, forBoth: choice);
+    } else {
+      await client.deleteBatch(rows, forBoth: choice);
+    }
+    if (choice && !client.link.online) notice('另一台设备重连后将同步删除');
+    return true;
   }
 
   Rect _anchorFor(Entry e, Offset? position) {
@@ -152,6 +232,8 @@ extension _MessageActions on _Home {
           ),
       ],
       if (c.link.paired) const BubbleAction('reply', '回复', Icons.reply_rounded),
+      if (page == 0 && !searching)
+        const BubbleAction('select', '选择', Icons.check_circle_outline_rounded),
       if (e.active) const BubbleAction('cancel', '取消发送', Icons.cancel_outlined),
       if (e.delivery == Delivery.failed || e.delivery == Delivery.cancelled)
         const BubbleAction('retry', '重试', Icons.refresh_rounded),
@@ -185,6 +267,8 @@ extension _MessageActions on _Home {
           await c.retry(e);
         case 'delete':
           await _deleteMenu(e);
+        case 'select':
+          selectOne(e);
         case 'reply':
           if (page != 0 || searching) navigate(0);
           c.chooseReply(e);
@@ -219,7 +303,9 @@ extension _MessageActions on _Home {
           key: ValueKey('bubble-${e.id}'),
           behavior: HitTestBehavior.opaque,
           onSecondaryTapUp: (d) => actions(e, d.globalPosition),
-          onLongPressStart: (d) => actions(e, d.globalPosition),
+          onLongPressStart: c.desktop
+              ? null
+              : (d) => actions(e, d.globalPosition),
           child: _visibleMessageHost(
             e,
             reserve,

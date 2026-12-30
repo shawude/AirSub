@@ -323,10 +323,11 @@ void main() {
         c.messages.addAll([normal, secret]);
         Future<void> settleMotion() async {
           await t.pump();
-          for (int i=0;i<9;i++) {
-            await t.pump(const Duration(milliseconds:80));
+          for (int i = 0; i < 9; i++) {
+            await t.pump(const Duration(milliseconds: 80));
           }
         }
+
         await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
         await settleMotion();
         final trigger = find.byKey(const ValueKey('compose-burn'));
@@ -335,7 +336,10 @@ void main() {
         expect(c.burnMode, isTrue);
         expect(find.byType(DurationSelector), findsNothing);
         expect(find.byType(TextField), findsOneWidget);
-        expect(t.widget<TextField>(find.byType(TextField)).controller!.text, '普通消息草稿');
+        expect(
+          t.widget<TextField>(find.byType(TextField)).controller!.text,
+          '普通消息草稿',
+        );
         await t.longPress(trigger);
         await settleMotion();
         expect(find.byType(DurationSelector), findsOneWidget);

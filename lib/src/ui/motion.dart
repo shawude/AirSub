@@ -138,6 +138,119 @@ class _ArrivalState extends State<_Arrival>
   }
 }
 
+/// Reserve the row and lift the outgoing bubble on the same timeline. An
+/// acknowledgement can replace its metadata without restarting the flight.
+class _Outgoing extends StatefulWidget {
+  const _Outgoing({super.key, required this.enter, required this.child});
+  final bool enter;
+  final Widget child;
+
+  @override
+  State<_Outgoing> createState() => _OutgoingState();
+}
+
+class _OutgoingState extends State<_Outgoing>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _clock;
+  bool _initialized = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final still = MediaQuery.disableAnimationsOf(context);
+    if (!_initialized && widget.enter && !still) {
+      _clock = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 330),
+      )..forward();
+    } else if (still) {
+      _clock?.value = 1;
+    }
+    _initialized = true;
+  }
+
+  @override
+  void dispose() {
+    _clock?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final clock = _clock;
+    if (clock == null) return widget.child;
+    return SizeTransition(
+      alignment: Alignment.bottomCenter,
+      sizeFactor: clock.drive(
+        CurveTween(
+          curve: const Interval(0, .88, curve: Cubic(.18, .72, .22, 1)),
+        ),
+      ),
+      child: _SendTimeline(clock: clock.view, child: widget.child),
+    );
+  }
+}
+
+class _SendTimeline extends InheritedWidget {
+  const _SendTimeline({required this.clock, required super.child});
+  final Animation<double> clock;
+
+  @override
+  bool updateShouldNotify(_SendTimeline oldWidget) => oldWidget.clock != clock;
+}
+
+/// The profile and timestamp stay aligned while the bubble settles. Only
+/// transforms and opacity change; text and textures are not rebuilt per frame.
+class _SendPart extends StatelessWidget {
+  const _SendPart({required this.child, this.bubble = false});
+  final Widget child;
+  final bool bubble;
+  @override
+  Widget build(BuildContext context) {
+    final clock = context
+        .dependOnInheritedWidgetOfExactType<_SendTimeline>()
+        ?.clock;
+    if (clock == null) return child;
+    final narrow = context.compact;
+    return AnimatedBuilder(
+      animation: clock,
+      child: child,
+      builder: (_, content) {
+        final t = clock.value;
+        if (!bubble) {
+          final a = const Interval(
+            .21,
+            .92,
+            curve: Curves.easeOutCubic,
+          ).transform(t);
+          return Transform.translate(
+            offset: Offset(0, 6 * (1 - a)),
+            child: Opacity(opacity: a, child: content),
+          );
+        }
+        final lift = const Cubic(.18, .87, .24, 1).transform(t);
+        final spring = Curves.easeOutBack.transform(t);
+        final alpha = const Interval(
+          0,
+          .50,
+          curve: Curves.easeOut,
+        ).transform(t);
+        return Transform.translate(
+          offset: Offset(
+            (narrow ? 7 : 12) * (1 - lift),
+            (narrow ? 23 : 30) * (1 - spring),
+          ),
+          child: Transform.scale(
+            alignment: Alignment.bottomRight,
+            scale: .9 + .1 * spring,
+            child: Opacity(opacity: alpha, child: content),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// Optional rows slide closed with their previous content. Never animate the
 /// identity of a file by its percentage or recreate an input while hiding it.
 class _Band extends StatefulWidget {
@@ -219,6 +332,73 @@ class _ImeBar extends StatelessWidget {
           child: Opacity(opacity: fraction, child: child),
         ),
       ),
+    );
+  }
+}
+
+/// Fast sends are normally acknowledged during the entry animation. Only
+/// reserve space for a cancel button if the transfer is still in progress.
+class _TransferAction extends StatefulWidget {
+  const _TransferAction({required this.entry, required this.controller});
+  final Entry entry;
+  final TransferController controller;
+  @override
+  State<_TransferAction> createState() => _TransferActionState();
+}
+
+class _TransferActionState extends State<_TransferAction> {
+  Timer? _delay;
+  bool _showCancel = false;
+
+  void _update() {
+    if (!widget.entry.active) {
+      _delay?.cancel();
+      _delay = null;
+      _showCancel = false;
+    } else if (!widget.controller.link.online) {
+      _delay?.cancel();
+      _delay = null;
+      _showCancel = true;
+    } else if (!_showCancel) {
+      _delay ??= Timer(const Duration(milliseconds: 350), () {
+        _delay = null;
+        if (mounted && widget.entry.active) setState(() => _showCancel = true);
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _update();
+  }
+
+  @override
+  void didUpdateWidget(_TransferAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _update();
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.entry;
+    final retry =
+        m.delivery == Delivery.failed || m.delivery == Delivery.cancelled;
+    return _Band(
+      child: retry || _showCancel
+          ? TextButton(
+              onPressed: () => retry
+                  ? widget.controller.retry(m)
+                  : widget.controller.cancel(m),
+              child: Text(retry ? '重试' : '取消发送'),
+            )
+          : null,
     );
   }
 }

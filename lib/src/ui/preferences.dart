@@ -2,11 +2,8 @@ part of 'app.dart';
 
 /// Each dialog owns its draft. The existing theme button applies immediately.
 class _PreferenceForm {
-  _PreferenceForm(
-    TransferController controller,
-    this.openFolder,
-    this.deviceControls,
-  ) : c = controller,
+  _PreferenceForm(TransferController controller, this.openFolder)
+    : c = controller,
       nickname = controller.nickname,
       avatar = controller.avatar,
       showArt = controller.art,
@@ -21,7 +18,6 @@ class _PreferenceForm {
 
   final TransferController c;
   final Future<void> Function() openFolder;
-  final WidgetBuilder deviceControls;
   final editor = GlobalKey();
   String nickname;
   Uint8List? avatar;
@@ -122,8 +118,6 @@ class _PreferenceForm {
           ),
         ]),
         const SizedBox(height: 22),
-        group('设备管理', [deviceControls(context)]),
-        const SizedBox(height: 16),
         group('外观', [
           ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),

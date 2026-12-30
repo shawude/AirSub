@@ -38,6 +38,15 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   final _disclosed = <Entry, _Payload>{};
   final _loadingPrivate = <Entry>{};
   final _bubbles = <String, BuildContext>{};
+  final _selectionViewport = GlobalKey();
+  final _selected = <String>{};
+  final _selectionRows = <String, BuildContext>{};
+  _DragRange? _drag;
+  int? _edgeFrame;
+  Duration? _edgeTime;
+  final _clearing = <String>{};
+  bool _selectionBusy = false;
+  bool get selecting => _selected.isNotEmpty || _drag != null;
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
   bool _secure = false;
   bool _changingChat = false;
@@ -63,14 +72,20 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     query.addListener(refresh);
     c.onNotice = notice;
     c.onRemoving = (e, i) {
+      _selectionRows.remove(e.id);
+      if (_drag?.anchor == e.id) endDrag(rebuild: false);
       hideContent(e);
       stageRemoval(e, i);
+      _selected.remove(e.id);
+      _drag?.original.remove(e.id);
     };
     c.onSealing = hideContent;
     c.releaseVideo = _InlineVideoState.release;
     c.onChatReset = () {
       if (!mounted) return;
       dismissDisclosures();
+      resetSelection(rebuild: false);
+      _selectionRows.clear();
       _changingChat = true;
       draftSave?.cancel();
       editor.text = c.draft;
@@ -101,6 +116,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
     c.onNewEntry = () {
       if (page == 0 &&
+          !selecting &&
           !searching &&
           (c.messages.last.mine ||
               !scroll.hasClients ||
@@ -117,6 +133,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         if (call.method == 'foregroundChanged') {
           c.foreground = call.arguments == true;
           if (!c.foreground) {
+            endDrag();
             resetReadTimers();
             dismissDisclosures();
           }
@@ -236,6 +253,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     c.foreground = state == AppLifecycleState.resumed;
     if (!c.foreground) {
+      endDrag();
       resetReadTimers();
       dismissDisclosures();
     }
@@ -265,6 +283,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     _dismissFocus.dispose();
     _readTimer?.cancel();
     _insetsIdle?.cancel();
+    stopEdgeScroll();
     for (final timer in _exitTimers.values) {
       timer.cancel();
     }
@@ -339,6 +358,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   void navigate(int index) {
     resetReadTimers();
     if (!mounted) return;
+    resetSelection(rebuild: false);
     if (index != page || searching) dismissDisclosures();
     if (!c.desktop) dismissKeyboard();
     setState(() {
@@ -357,6 +377,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void toggleSearch() {
+    resetSelection(rebuild: false);
     dismissDisclosures();
     resetReadTimers();
     _freshIds.clear();
@@ -411,6 +432,26 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       return false;
     }
     final keyboard = HardwareKeyboard.instance;
+    if (selecting) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        resetSelection();
+        return true;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.delete) {
+        unawaited(batchDelete());
+        return true;
+      }
+      if (keyboard.isControlPressed &&
+          event.logicalKey == LogicalKeyboardKey.keyA) {
+        selectAll();
+        return true;
+      }
+      if (keyboard.isControlPressed &&
+          event.logicalKey == LogicalKeyboardKey.keyC) {
+        unawaited(batchCopy());
+        return true;
+      }
+    }
     if (!keyboard.isControlPressed ||
         keyboard.isAltPressed ||
         keyboard.isShiftPressed ||
@@ -441,7 +482,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void closePanel() {
-    if (scaffold.currentState?.isDrawerOpen ?? false) {
+    if (selecting) {
+      resetSelection();
+    } else if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState!.closeDrawer();
     } else if (searching) {
       toggleSearch();
@@ -489,6 +532,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final body = Scaffold(
         key: scaffold,
         onDrawerChanged: drawerChanged,
+        drawerEnableOpenDragGesture: !selecting,
         resizeToAvoidBottomInset: !phone,
         extendBody: phone,
         drawer: !rail
@@ -593,9 +637,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                                         : null,
                                   ),
                                   if (c.link.paired)
-                                    TextFieldTapRegion(
-                                      child: composer(
-                                        tiny: phone && chatHeight < 175,
+                                    selectionDock(
+                                      TextFieldTapRegion(
+                                        child: composer(
+                                          tiny: phone && chatHeight < 175,
+                                        ),
                                       ),
                                     ),
                                 ] else
@@ -650,7 +696,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           const SingleActivator(LogicalKeyboardKey.escape): closePanel,
         },
         child: PopScope(
-          canPop: page == 0 && !searching,
+          canPop: page == 0 && !searching && !selecting,
           onPopInvokedWithResult: (ok, _) {
             if (!ok) closePanel();
           },
@@ -973,146 +1019,176 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: context.line)),
       ),
-      child: Row(
-        children: [
-          if (railAmount < 1)
-            ClipRect(
-              child: Align(
-                widthFactor: 1 - railAmount,
-                alignment: Alignment.centerRight,
-                child: Opacity(
-                  opacity: 1 - railAmount,
-                  child: IconButton(
-                    tooltip: '展开侧栏',
-                    onPressed: () => compact
-                        ? openSide()
-                        : setState(() => collapsed = false),
-                    icon: const Icon(Icons.menu_rounded),
+      child: AnimatedSwitcher(
+        duration: _duration(context, 195),
+        reverseDuration: _duration(context, 135),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInQuad,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween(
+              begin: const Offset(0, .16),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+        ),
+        child: selecting
+            ? selectionHeader()
+            : Row(
+                key: const ValueKey('normal-heading'),
+                children: [
+                  if (railAmount < 1)
+                    ClipRect(
+                      child: Align(
+                        widthFactor: 1 - railAmount,
+                        alignment: Alignment.centerRight,
+                        child: Opacity(
+                          opacity: 1 - railAmount,
+                          child: IconButton(
+                            tooltip: '展开侧栏',
+                            onPressed: () => compact
+                                ? openSide()
+                                : setState(() => collapsed = false),
+                            icon: const Icon(Icons.menu_rounded),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: chat ? showDeviceList : null,
+                      child: _Arrival(
+                        phase: (page, c.stateLabel, c.peer),
+                        offset: const Offset(0, 3),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    chat ? c.peer : _tabs[page].$1,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: compact ? 18 : 20,
+                                    ),
+                                  ),
+                                ),
+                                if (chat)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 4),
+                                    child: Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 18,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                if (chat) ...[
+                                  Icon(
+                                    c.link.online
+                                        ? Icons.wifi_rounded
+                                        : Icons.wifi_find_rounded,
+                                    size: 15,
+                                    color: context.muted,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    chat
+                                        ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
+                                        : [
+                                            '',
+                                            '本机收发的文件',
+                                            '互传过的文字与链接',
+                                            '已收藏的消息和文件',
+                                          ][page],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: context.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: chat ? showDeviceList : null,
-              child: _Arrival(
-                phase: (page, c.stateLabel, c.peer),
-                offset: const Offset(0, 3),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            chat ? c.peer : _tabs[page].$1,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: compact ? 18 : 20,
-                            ),
-                          ),
+                  IconButton(
+                    tooltip: '搜索 (Ctrl+K)',
+                    onPressed: toggleSearch,
+                    icon: const Icon(Icons.search_rounded),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '更多',
+                    icon: Icon(phone ? Icons.more_vert : Icons.more_horiz),
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'add':
+                          if (page == 0) unawaited(_switchDevice(null));
+                        case 'network':
+                          if (page == 0) unawaited(toggleNetwork());
+                        case 'clear':
+                          if (page == 2) unawaited(clearClipboard());
+                        case 'settings':
+                          settings();
+                        case 'folder':
+                          if (page == 1 && c.desktop) folder();
+                        case 'tray':
+                          unawaited(PlatformBridge.call('minimizeToTray'));
+                        case 'quit':
+                          unawaited(PlatformBridge.call('quit'));
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (page == 0 && c.link.paired)
+                        const PopupMenuItem(value: 'add', child: Text('添加设备')),
+                      if (page == 0 && !c.starting)
+                        PopupMenuItem(
+                          value: 'network',
+                          child: Text(c.link.running ? '暂停连接' : '启用连接'),
                         ),
-                        if (chat)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 4),
-                            child: Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 18,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        if (chat) ...[
-                          Icon(
-                            c.link.online
-                                ? Icons.wifi_rounded
-                                : Icons.wifi_find_rounded,
-                            size: 15,
-                            color: context.muted,
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        Flexible(
-                          child: Text(
-                            chat
-                                ? '${c.stateLabel}${c.link.online && !compact ? '  ·  ${c.link.peerIp}' : ''}'
-                                : [
-                                    '',
-                                    '本机收发的文件',
-                                    '互传过的文字与链接',
-                                    '已收藏的消息和文件',
-                                  ][page],
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: context.muted,
-                              fontSize: 12,
-                            ),
-                          ),
+                      if (page == 1 && c.desktop)
+                        const PopupMenuItem(
+                          value: 'folder',
+                          child: Text('打开接收目录'),
                         ),
+                      if (page == 2)
+                        PopupMenuItem(
+                          key: const ValueKey('clear-clipboard'),
+                          enabled:
+                              _clearing.isEmpty &&
+                              c.clipboardEntries.isNotEmpty,
+                          value: 'clear',
+                          child: const Text('清空全部'),
+                        ),
+                      const PopupMenuItem(value: 'settings', child: Text('设置')),
+                      if (c.desktop) ...[
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(
+                          value: 'tray',
+                          child: Text('最小化到托盘'),
+                        ),
+                        const PopupMenuItem(value: 'quit', child: Text('退出同频')),
                       ],
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
               ),
-            ),
-          ),
-          if (c.desktop && page == 1 && !compact)
-            IconButton(
-              tooltip: '打开接收目录',
-              onPressed: () => folder(),
-              icon: const Icon(Icons.folder_open_outlined),
-            ),
-          IconButton(
-            tooltip: '搜索 (Ctrl+K)',
-            onPressed: toggleSearch,
-            icon: const Icon(Icons.search_rounded),
-          ),
-          PopupMenuButton<String>(
-            tooltip: '更多',
-            icon: Icon(phone ? Icons.more_vert : Icons.more_horiz),
-            onSelected: (value) {
-              switch (value) {
-                case 'add':
-                  unawaited(_switchDevice(null));
-                case 'network':
-                  unawaited(toggleNetwork());
-                case 'settings':
-                  settings();
-                case 'folder':
-                  folder();
-                case 'tray':
-                  unawaited(PlatformBridge.call('minimizeToTray'));
-                case 'quit':
-                  unawaited(PlatformBridge.call('quit'));
-              }
-            },
-            itemBuilder: (_) => [
-              if (c.link.paired)
-                const PopupMenuItem(value: 'add', child: Text('添加设备')),
-              if (!c.starting)
-                PopupMenuItem(
-                  value: 'network',
-                  child: Text(c.link.running ? '暂停连接' : '启用连接'),
-                ),
-              if (c.desktop)
-                const PopupMenuItem(value: 'folder', child: Text('打开接收目录')),
-              const PopupMenuItem(value: 'settings', child: Text('设置')),
-              if (c.desktop) ...[
-                const PopupMenuDivider(),
-                const PopupMenuItem(value: 'tray', child: Text('最小化到托盘')),
-                const PopupMenuItem(value: 'quit', child: Text('退出同频')),
-              ],
-            ],
-          ),
-        ],
       ),
     );
   }

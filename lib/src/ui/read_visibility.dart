@@ -75,6 +75,7 @@ extension _Reading on _Home {
       mounted &&
       c.foreground &&
       !_drawerBusy &&
+      !selecting &&
       !_insetsMoving &&
       !c.switching &&
       !searching &&
@@ -144,9 +145,10 @@ extension _Reading on _Home {
 /// A discarded message is absent from storage and the controller immediately.
 /// A short-lived visual shell occupies its place while neighbouring rows settle.
 class _ExitRow {
-  const _ExitRow(this.entry, this.index);
+  _ExitRow(this.entry, this.index, this.selecting, this.selected);
   final Entry entry;
-  final int index;
+  int index;
+  final bool selecting, selected;
 }
 
 extension _Exits on _Home {
@@ -205,10 +207,16 @@ extension _Exits on _Home {
       }
       return;
     }
-    _leaving[e.id] = _ExitRow(
-      e,
-      index + _leaving.values.where((x) => x.index <= index).length,
-    );
+    // A large batch may include thousands of offscreen entries. Keep
+    // visual exit shells only for rows that have actually been laid out.
+    if (_bubbles[e.id]?.mounted != true) return;
+    var original = index;
+    for (final other
+        in _leaving.values.toList()
+          ..sort((a, b) => a.index.compareTo(b.index))) {
+      if (other.index <= original) original++;
+    }
+    _leaving[e.id] = _ExitRow(e, original, selecting, _selected.contains(e.id));
     _exitTimers[e.id] = Timer(
       const Duration(milliseconds: 620),
       () => finishRemoval(e.id),
@@ -217,7 +225,12 @@ extension _Exits on _Home {
 
   void finishRemoval(String id) {
     _exitTimers.remove(id)?.cancel();
-    if (_leaving.remove(id) != null) refresh();
+    final removed = _leaving.remove(id);
+    if (removed == null) return;
+    for (final other in _leaving.values) {
+      if (other.index > removed.index) other.index--;
+    }
+    refresh();
   }
 
   // Keep the exact row dimensions and bubble origin. Only the sealed cover

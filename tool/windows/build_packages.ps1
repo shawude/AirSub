@@ -10,6 +10,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
+$flags = @(if ($Offline) { '--offline' })
+python -B "$repo\tool\prepare_emoji.py" @flags
+if ($LASTEXITCODE) { throw 'Pairing artwork check failed.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -notin 'x64', 'arm64') { throw "Unsupported Windows host: $arch" }
 if (!$Flutter) { $Flutter = (Get-Command flutter.bat -CommandType Application).Source }
@@ -64,7 +67,6 @@ try {
     }
     Push-Location -LiteralPath "$root\build\$stageName"
     try {
-        $flags = if ($Offline) { @('--offline') } else { @() }
         & $cli pub get @flags
         if ($LASTEXITCODE) { throw 'Dependency resolution failed.' }
         & $cli build windows --release --no-pub

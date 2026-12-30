@@ -7,12 +7,9 @@ import '../particles/particle_cloud.dart';
 
 enum PairingQrStyle { liquidDot, nebulaHalo, liquidGlass, oledLuminous }
 
-/// Interactive showcase comparing 4 scannable AirSub pairing QR code designs.
+/// Visual samples only. Never advertise a device address or pairing ticket.
 class PairingQrShowcase extends StatefulWidget {
-  const PairingQrShowcase({
-    super.key,
-    this.data = 'airsub://pair?v=1&host=192.168.1.24&port=52840&code=849201',
-  });
+  const PairingQrShowcase({super.key, this.data = 'AirSub · 二维码外观示例，仅供识别测试。'});
 
   final String data;
 
@@ -52,12 +49,12 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
   static const _meta = {
     PairingQrStyle.liquidDot: (
       title: '方案一 · Apple 极简液态圆点',
-      subtitle: '相邻码点液态平滑融合 + 嵌套圆角定位眼 + 中心同频徽标，高对比秒扫',
+      subtitle: '相邻码点平滑连接，三个圆角定位点围绕中心图案。',
       tag: '最稳妥百搭',
     ),
     PairingQrStyle.nebulaHalo: (
       title: '方案二 · Watch 星云光环融合',
-      subtitle: '3D 细密流光星云在暗底环绕流动，中央高对比圆角岛确保手机瞬间对焦',
+      subtitle: '粒子环绕码面流动，中央保留静止的高对比区域。',
       tag: '推荐融合款',
     ),
     PairingQrStyle.liquidGlass: (
@@ -88,7 +85,7 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
               ),
               const SizedBox(height: 6),
               const Text(
-                '四款均为 H 级（30%）高容错真实二维码，可直接用手机相机对准屏幕测试识别速度。点击卡片可高亮对比。',
+                '这四个示例只用于比较扫码效果，不会连接设备。实际配对请扫描电脑端「连接手机」页面的二维码。',
                 style: TextStyle(fontSize: 13.5, color: Color(0xff9a9ca6)),
               ),
               const SizedBox(height: 20),
@@ -102,10 +99,7 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
                     runSpacing: gap,
                     children: [
                       for (final style in PairingQrStyle.values)
-                        SizedBox(
-                          width: cardWidth,
-                          child: _buildCard(style),
-                        ),
+                        SizedBox(width: cardWidth, child: _buildCard(style)),
                     ],
                   );
                 },
@@ -182,10 +176,7 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
               ],
             ),
             const SizedBox(height: 18),
-            SizedBox(
-              height: 276,
-              child: Center(child: _buildPreview(style)),
-            ),
+            SizedBox(height: 276, child: Center(child: _buildPreview(style))),
             const SizedBox(height: 14),
             Text(
               info.subtitle,
@@ -303,10 +294,7 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
               decoration: BoxDecoration(
                 color: const Color(0xf7ffffff),
                 borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: const Color(0x998fe0ff),
-                  width: 1.2,
-                ),
+                border: Border.all(color: const Color(0x998fe0ff), width: 1.2),
               ),
               child: CustomPaint(
                 painter: _StyledQrPainter(
@@ -552,11 +540,7 @@ class _StyledQrPainter extends CustomPainter {
     if (showCenterBadge) {
       final center = Offset(size.width / 2, size.height / 2);
       final badgeR = n * unit * .115;
-      canvas.drawCircle(
-        center,
-        badgeR,
-        Paint()..color = background,
-      );
+      canvas.drawCircle(center, badgeR, Paint()..color = background);
       final ringPaint = Paint()
         ..color = eyeAccent
         ..style = PaintingStyle.stroke

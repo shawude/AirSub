@@ -403,17 +403,28 @@ class LanLink {
     await _connect(known?.key ?? qr.address, scan: qr);
   }
 
-  Future<void> connect(String address) => _connect(address);
-
-  Future<void> _connect(String address, {_Scan? scan}) async {
-    if (host || !running || _switching || connecting || online) return;
-    final ip = InternetAddress.tryParse(address.trim());
+  /// Use the same validation in the manual-entry form and before dialing.
+  InternetAddress? parseAddress(String address) {
+    final value = address.trim();
+    final ip = InternetAddress.tryParse(value);
     if (ip == null ||
         ip.type != InternetAddressType.IPv4 ||
+        ip.address != value ||
         ip.isMulticast ||
         ip.address == '0.0.0.0' ||
         ip.address == '255.255.255.255' ||
         (loopbackOnly && !ip.isLoopback)) {
+      return null;
+    }
+    return ip;
+  }
+
+  Future<void> connect(String address) => _connect(address);
+
+  Future<void> _connect(String address, {_Scan? scan}) async {
+    if (host || !running || _switching || connecting || online) return;
+    final ip = parseAddress(address);
+    if (ip == null) {
       _error = '请输入电脑的 IPv4 地址';
       onChanged();
       return;

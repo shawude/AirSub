@@ -1,6 +1,17 @@
 part of 'app.dart';
 
 extension _Pairing on _Home {
+  Future<void> _openPairingSettings() async {
+    try {
+      if (await PlatformBridge.accepted('appPermissions')) return;
+    } on PlatformException {
+      // Fall through to the manual path.
+    } on MissingPluginException {
+      // The host may not implement a settings shortcut.
+    }
+    if (mounted) notice('请打开系统设置，在「同频」中检查相机和本地网络权限。');
+  }
+
   Future<void> _scan() async {
     if (_scanning || c.link.paired || c.link.connecting) return;
     _scanning = true;
@@ -64,7 +75,7 @@ extension _Pairing on _Home {
             ],
           ),
         );
-        if (settings == true) await PlatformBridge.call('appPermissions');
+        if (settings == true && mounted) await _openPairingSettings();
       } else if (mounted) {
         notice(e.message ?? '无法使用相机，可手动输入电脑地址');
       }
@@ -76,15 +87,27 @@ extension _Pairing on _Home {
   }
 
   Future<void> _manualAddress() async {
+    final field = GlobalKey<FormFieldState<String>>();
+    void submit(BuildContext ctx) {
+      if (field.currentState?.validate() == true &&
+          ModalRoute.isCurrentOf(ctx) == true) {
+        Navigator.pop(ctx, address.text.trim());
+      }
+    }
+
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('输入电脑地址', style: TextStyle(fontSize: 19)),
         content: SizedBox(
           width: 310,
-          child: TextField(
+          child: TextFormField(
+            key: field,
             autofocus: true,
             controller: address,
+            validator: (value) => c.link.parseAddress(value ?? '') == null
+                ? '请输入电脑的 IPv4 地址'
+                : null,
             decoration: const InputDecoration(hintText: '电脑的 IPv4 地址'),
             textInputAction: TextInputAction.go,
             // iOS decimal pads localize the separator and may allow only one dot.
@@ -93,7 +116,7 @@ extension _Pairing on _Home {
                 : const TextInputType.numberWithOptions(decimal: true),
             autocorrect: false,
             enableSuggestions: false,
-            onSubmitted: (v) => Navigator.pop(ctx, v),
+            onFieldSubmitted: (_) => submit(ctx),
           ),
         ),
         actions: [
@@ -101,18 +124,17 @@ extension _Pairing on _Home {
             onPressed: () => Navigator.pop(ctx),
             child: const Text('取消'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, address.text),
-            child: const Text('连接'),
-          ),
+          FilledButton(onPressed: () => submit(ctx), child: const Text('连接')),
         ],
       ),
     );
-    if (!mounted || result == null || c.link.online) return;
+    if (!mounted || result == null || c.link.online || c.link.pendingApproval) {
+      return;
+    }
     address.clear();
     // A new manual address has priority over a retry to the last Wi-Fi.
     if (c.link.paired && c.link.connecting) await c.link.reject();
-    if (mounted) await c.link.connect(result.trim());
+    if (mounted) await c.link.connect(result);
   }
 
   Widget _pairHeading(String text) => Text(
@@ -151,21 +173,9 @@ extension _Pairing on _Home {
           _pairHint('这台手机刚刚扫描了二维码。请确认是你的设备。'),
         ] else ...[
           const SizedBox(height: 15),
-          FittedBox(
-            child: SelectableText(
-              c.link.code ?? '',
-              style: const TextStyle(
-                fontSize: 36,
-                letterSpacing: 7,
-                fontWeight: FontWeight.w600,
-                fontFeatures: [ui.FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-          const SizedBox(height: 9),
-          _pairHint('请确认两台设备上的数字一致'),
+          PairingComparison(code: c.link.code!),
         ],
-        const SizedBox(height: 22),
+        SizedBox(height: scanned ? 22 : 8),
         Wrap(
           alignment: WrapAlignment.center,
           spacing: 12,
@@ -313,10 +323,10 @@ extension _Pairing on _Home {
                   label: const Text('手动输入地址'),
                   style: TextButton.styleFrom(foregroundColor: context.muted),
                 ),
-              if (error != null && error.isNotEmpty)
+              if (c.ios && error != null && error.isNotEmpty)
                 TextButton(
-                  onPressed: () => PlatformBridge.call('appPermissions'),
-                  child: const Text('检查局域网权限'),
+                  onPressed: _openPairingSettings,
+                  child: const Text('检查本地网络权限'),
                 ),
             ],
           ],
@@ -615,7 +625,9 @@ class _PairingCodeState extends State<_PairingCode> {
           child: Stack(
             alignment: Alignment.center,
             children: [
-              Positioned.fill(child: CustomPaint(painter: _CodePainter(_matrix))),
+              Positioned.fill(
+                child: CustomPaint(painter: _CodePainter(_matrix)),
+              ),
               Container(
                 width: 46,
                 height: 46,
@@ -650,9 +662,7 @@ class _CodePainter extends CustomPainter {
   static const _eyeAccent = Color(0xff0a84ff);
 
   static bool _inFinder(int r, int c, int n) {
-    return (r < 7 && c < 7) ||
-        (r < 7 && c >= n - 7) ||
-        (r >= n - 7 && c < 7);
+    return (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
   }
 
   static bool _inLogoHole(int r, int c, int n) {

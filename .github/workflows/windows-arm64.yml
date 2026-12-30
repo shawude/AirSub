@@ -38,11 +38,17 @@ jobs:
           . .\tool\windows\architecture.ps1
           Assert-AirSubBinaryArchitecture -Path "$sdk\bin\cache\dart-sdk\bin\dart.exe" -Architecture arm64
 
+      - name: 准备配对表情
+        run: python -B tool/prepare_emoji.py
+
       - name: 恢复依赖和静态检查
         run: |
           flutter pub get
           if ($LASTEXITCODE) { throw 'Dependency resolution failed' }
           flutter analyze --no-pub
+
+      - name: 检查系统日志、ZIP 导出和配对表情
+        run: flutter test --no-pub --concurrency=1 test/data/system_log_test.dart test/ui/system_log_ui_test.dart test/ui/pairing_comparison_test.dart
 
       - name: 编译主程序、托盘进程和原生 DLL
         run: flutter build windows --release --no-pub

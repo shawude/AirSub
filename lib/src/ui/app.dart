@@ -38,6 +38,7 @@ part 'cleanup_settings.dart';
 part 'permission_guide.dart';
 part 'video.dart';
 part 'pairing.dart';
+part 'pairing_comparison.dart';
 part 'profile.dart';
 part 'read_visibility.dart';
 part 'burn.dart';
@@ -158,13 +159,13 @@ class _AirSubAppState extends State<AirSubApp>
     vsync: this,
     duration: const Duration(milliseconds: 490),
   );
-  // The previous single-question prompt also saved this preference. An
-  // upgrade respects that decision, with a manual entry in Settings.
+  // Android respects the earlier background opt-in. iOS tracks completion
+  // independently and never offers the Android resident service.
   late bool _showGuide =
       widget.autoStart &&
-      Platform.isAndroid &&
+      (Platform.isAndroid || widget.controller.ios) &&
       !widget.controller.loopback &&
-      !widget.controller.askedForBackground;
+      !widget.controller.permissionGuideCompleted;
   late Appearance mode = widget.controller.appearance;
   bool get dark => mode == Appearance.system
       ? WidgetsBinding.instance.platformDispatcher.platformBrightness ==
@@ -260,12 +261,12 @@ class _AirSubAppState extends State<AirSubApp>
     final night = dark;
     final c = widget.controller;
     final home = _showGuide
-        ? AndroidPermissionGuide(
+        ? MobilePermissionGuide(
+            ios: c.ios,
             notifications: c.notifications,
             keepConnected: c.keepConnected,
             onFinish: (notify, keep) async {
-              c.notifications = notify;
-              await c.chooseBackground(keep, requestPermission: false);
+              await c.completePermissionGuide(notify, keep);
               if (mounted) setState(() => _showGuide = false);
             },
           )

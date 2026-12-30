@@ -119,6 +119,8 @@ extension _DeviceList on _Home {
             await reconnect();
           case 'manual':
             await _manualAddress();
+          case 'permissions':
+            await _openPairingSettings();
           case 'unlink':
             await unlinkSelected();
         }
@@ -127,6 +129,8 @@ extension _DeviceList on _Home {
         if (!online && running) action('retry', Icons.refresh_rounded, '重新连接'),
         if (!online && !c.desktop && running)
           action('manual', Icons.keyboard_rounded, '手动输入地址'),
+        if (!online && c.ios && running)
+          action('permissions', Icons.settings_outlined, '检查本地网络权限'),
         action(
           'toggle',
           running

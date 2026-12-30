@@ -6,6 +6,8 @@
 .pub/
 .pub-cache/
 **/ephemeral/
+# Pinned pairing artwork is materialized locally by tool/prepare_emoji.py.
+/assets/pairing-*.png
 **/GeneratedPluginRegistrant.*
 /build/
 /coverage/

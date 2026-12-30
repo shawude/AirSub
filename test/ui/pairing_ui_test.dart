@@ -104,7 +104,14 @@ void main() {
       if (call.method == 'scanPairingCode') {
         throw PlatformException(code: 'camera-denied');
       }
-      if (call.method == 'appPermissions') opened = true;
+      if (call.method == 'appPermissions') return opened = true;
+      if (call.method == 'permissionStatus') {
+        return {
+          'cameraAvailable': true,
+          'cameraDenied': true,
+          'notifications': false,
+        };
+      }
       return null;
     });
     addTearDown(
@@ -130,6 +137,16 @@ void main() {
     await t.tap(find.text('设置'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('keep-connected')), findsNothing);
+    expect(find.text('系统通知设置'), findsOneWidget);
+    final permissions = find.byKey(const ValueKey('permission-guide-settings'));
+    await t.ensureVisible(permissions);
+    await t.pumpAndSettle();
+    await t.tap(permissions);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ios-permission-guide')), findsOneWidget);
+    expect(find.text('本地网络'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('guide-skip')));
+    await t.pumpAndSettle();
     expect(find.text('系统通知设置'), findsOneWidget);
     expect(t.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
@@ -221,8 +238,40 @@ void main() {
     await t.tap(find.byKey(const ValueKey('manual-pair')));
     await t.pumpAndSettle();
     expect(find.text('输入电脑地址'), findsOneWidget);
-    await t.tap(find.text('取消'));
+    await t.enterText(find.byType(TextField), '300.1.1.1');
+    await t.tap(find.text('连接'));
     await t.pumpAndSettle();
+    expect(find.text('请输入电脑的 IPv4 地址'), findsOneWidget);
+    expect(phone.link.connecting, isFalse);
+    await t.enterText(find.byType(TextField), ' 127.0.0.1 ');
+    await t.tap(find.text('连接'));
+    await until(() => pc.link.code != null && phone.link.code != null);
+    await t.pumpAndSettle();
+    final comparison = find.byType(PairingComparison);
+    final code = t.widget<PairingComparison>(comparison).code;
+    expect(find.text(code), findsNothing);
+    final order = t
+        .widget<Semantics>(find.byKey(const ValueKey('pairing-comparison')))
+        .properties
+        .label;
+    await render(pc, const Size(1460, 900));
+    expect(t.widget<PairingComparison>(comparison).code, code);
+    expect(
+      t
+          .widget<Semantics>(find.byKey(const ValueKey('pairing-comparison')))
+          .properties
+          .label,
+      order,
+    );
+    await t.tap(find.text('相同，确认配对'));
+    await t.pumpAndSettle();
+    expect(pc.link.online, isFalse);
+    await render(phone, const Size(360, 754));
+    await t.tap(find.text('拒绝'));
+    await until(() => !phone.link.connecting && !pc.link.connecting);
+    await t.pumpAndSettle();
+    expect(phone.link.paired || pc.link.paired, isFalse);
+    expect(comparison, findsNothing);
     phone.canScanPairingCode = true;
     await render(phone, const Size(360, 754));
     expect(find.text('扫码配对'), findsOneWidget);
@@ -248,6 +297,7 @@ void main() {
     await until(() => pc.link.qrRequest);
     await render(pc, const Size(1460, 900));
     expect(find.text('允许配对'), findsOneWidget);
+    expect(comparison, findsNothing);
     expect(find.text('相同，确认配对'), findsNothing);
     await t.tap(find.text('允许配对'));
     await until(() => phone.link.online && pc.link.online);

@@ -91,6 +91,21 @@ void main() {
     await _until(() => desktop.online && phone.online);
   }
 
+  void expectPairedOnce() {
+    expect(desktop.peerKey, isNotNull);
+    for (final link in [desktop, phone]) {
+      expect(link.paired && link.online, isTrue);
+      expect(
+        link.connecting || link.pendingApproval || link.qrRequest,
+        isFalse,
+      );
+      expect(link.code, isNull);
+      expect(link.error, isNull);
+      expect(link.peerKey, desktop.peerKey);
+      expect(link.pairedDevices.single.key, desktop.peerKey);
+    }
+  }
+
   setUp(() async {
     beforeSave = null;
     saveReceipt = null;
@@ -185,6 +200,58 @@ void main() {
     await pair();
     expect(phone.discoveryReady, isFalse);
     expect(phone.paired, isTrue);
+  });
+
+  for (final phoneFirst in [true, false]) {
+    test('手动配对由${phoneFirst ? '手机' : '电脑'}先确认，另一端仍可核对，双方同意后才上线', () async {
+      await dial();
+      final first = phoneFirst ? phone : desktop;
+      final second = phoneFirst ? desktop : phone;
+      final comparison = first.code;
+      expect(first.pendingApproval && second.pendingApproval, isTrue);
+      expect(desktop.pairingQr, isNull);
+      await first.confirm();
+      expect(first.code, isNull);
+      expect(first.pendingApproval, isFalse);
+      expect(second.pendingApproval, isTrue);
+      expect(second.code, comparison);
+      for (final link in [first, second]) {
+        expect(link.connecting, isTrue);
+        expect(link.paired || link.online || link.qrRequest, isFalse);
+        expect(link.pairedDevices, isEmpty);
+      }
+      await second.confirm();
+      await _until(() => desktop.online && phone.online);
+      expectPairedOnce();
+      await desktop.sendText('to-phone', '电脑已就绪');
+      await phone.sendText('to-desktop', '手机已就绪');
+      expect(receivedPhone.single.text, '电脑已就绪');
+      expect(receivedDesktop.single.text, '手机已就绪');
+    });
+  }
+
+  test('电脑先同意、手机拒绝，重启两端后没有残留配对，重新核对后正常连接', () async {
+    await dial();
+    await desktop.confirm();
+    await phone.reject();
+    await _until(() => !desktop.connecting && !phone.connecting);
+    for (final link in [desktop, phone]) {
+      expect(link.pendingApproval || link.online || link.paired, isFalse);
+      expect(link.peerKey, isNull);
+      expect(link.pairedDevices, isEmpty);
+    }
+    final port = desktop.port;
+    await phone.stop();
+    await desktop.stop();
+    desktop = makeLink(true, port: port);
+    await desktop.start();
+    phone = makeLink(false);
+    await phone.start();
+    expect(desktop.pairingQr, isNotNull);
+    expect(desktop.pairedDevices, isEmpty);
+    expect(phone.pairedDevices, isEmpty);
+    await pair();
+    expectPairedOnce();
   });
 
   test('仅通过本机 UDP 回环发现在线电脑，不触碰外部网络', () async {
@@ -282,7 +349,8 @@ void main() {
     await expectLater(phone.sendText('pre', '未确认'), blocked);
     await desktop.confirm();
     await _until(() => phone.online && desktop.online);
-    expect(phone.peerKey, desktop.peerKey);
+    expectPairedOnce();
+    final key = desktop.peerKey;
     expect(phone.supportsActions && desktop.supportsActions, isTrue);
     expect(desktop.pairingQr, isNull);
     await phone.sendText('post', '已扫码');
@@ -294,6 +362,32 @@ void main() {
     await desktop.start();
     await phone.start();
     await _until(() => phone.online && desktop.online);
+    expectPairedOnce();
+    expect(desktop.peerKey, key);
+  });
+
+  test('扫码等待电脑同意时手机取消，双方回到待配对状态，再扫新码即可连接', () async {
+    final first = desktop.pairingQr!;
+    await phone.connectQr(first);
+    await _until(() => desktop.qrRequest);
+    expect(desktop.pairingQr, isNull);
+    expect(phone.connecting, isTrue);
+    expect(phone.pendingApproval, isFalse);
+    await phone.reject();
+    await _until(() => !desktop.connecting && !phone.connecting);
+    for (final link in [desktop, phone]) {
+      expect(link.pendingApproval || link.paired || link.online, isFalse);
+      expect(link.pairedDevices, isEmpty);
+    }
+    final next = desktop.pairingQr!;
+    expect(next, isNot(first));
+    await phone.connectQr(next);
+    await _until(() => desktop.qrRequest);
+    expect(desktop.code, isNull);
+    expect(phone.code, isNull);
+    await desktop.confirm();
+    await _until(() => phone.online && desktop.online);
+    expectPairedOnce();
   });
 
   test('拒绝、刷新后二维码立即失效，手动配对仍可用', () async {

@@ -38,6 +38,7 @@ fi
 prepare_build() {
   flutter --version
   xcodebuild -version
+  python3 tool/prepare_emoji.py
   python3 -m unittest discover -s tool/ios -p 'test_*.py'
   plutil -lint ios/Runner/Info.plist ios/Runner/PrivacyInfo.xcprivacy
   flutter pub get

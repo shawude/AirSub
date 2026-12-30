@@ -181,6 +181,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_globalKeys);
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'prepareQuit') {
+          draftSave?.cancel();
+          _readTimer?.cancel();
+          dismissDisclosures(rebuild: false);
+          await c.shutdown();
+          return true;
+        }
         if (call.method == 'residentStopped') {
           await c.chooseBackground(false);
           return null;

@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <flutter/standard_method_codec.h>
+#include <flutter/method_result_functions.h>
 
 #include <cstring>
 #include <utility>
@@ -22,6 +23,8 @@ constexpr UINT kTrayCallback = WM_APP + 0x422;
 constexpr UINT kCopyFinished = WM_APP + 0x423;
 constexpr UINT kCheckForeground = WM_APP + 0x424;
 constexpr UINT kThumbnailReady = WM_APP + 0x425;
+constexpr UINT kFinishQuit = WM_APP + 0x429;
+constexpr UINT_PTR kQuitTimer = 0xA517;
 constexpr int kMenuShow = 1;
 constexpr int kMenuQuit = 2;
 constexpr DWORD kDarkTitleBar = 20;
@@ -332,8 +335,22 @@ void DesktopBridge::ShowWindowAgain() {
 }
 
 void DesktopBridge::Quit() {
-  quitting_ = true;
-  PostMessageW(window_, WM_CLOSE, 0, 0);
+  if (quit_pending_ || quitting_) return;
+  quit_pending_ = true;
+  // Give Dart a chance to persist drafts, release viewers and close the DB.
+  // Never strand the tray icon if the engine cannot answer during shutdown.
+  const auto done = [owner = window_]() {
+    PostMessageW(owner, kFinishQuit, 0, 0);
+  };
+  if (!SetTimer(window_, kQuitTimer, 8000, nullptr)) {
+    done();
+    return;
+  }
+  channel_.InvokeMethod("prepareQuit", nullptr,
+      std::make_unique<flutter::MethodResultFunctions<Value>>(
+          [done](const Value*) { done(); },
+          [done](const std::string&, const std::string&, const Value*) { done(); },
+          done));
 }
 
 void DesktopBridge::ShowTrayMenu() {
@@ -590,7 +607,19 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
         PostMessageW(window_, kCheckForeground, 0, 0);
       }
       break;
+    case WM_TIMER:
+      if (wparam != kQuitTimer) break;
+      [[fallthrough]];
+    case kFinishQuit:
+      if (quit_pending_) {
+        KillTimer(window_, kQuitTimer);
+        quit_pending_ = false;
+        quitting_ = true;
+        PostMessageW(window_, WM_CLOSE, 0, 0);
+      }
+      return 0;
     case WM_CLOSE:
+      if (quit_pending_) return 0;
       if (!quitting_ && HideToTray()) return 0;
       break;
     case WM_GETMINMAXINFO: {

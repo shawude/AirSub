@@ -282,6 +282,27 @@ void main() {
     expect(pc.chatKey, key);
   });
 
+  test('重复退出只关闭一次，等待已提交的批次和输入草稿写入再释放数据库', () async {
+    await pc.pause();
+    final name = pc.chatKey;
+    final sample = File(p.join(root.path, 'exit-sample.txt'))
+      ..writeAsStringSync('own file');
+    final send = pc.enqueueBatch('退出前发送', [sample.path]);
+    pc.draft = '尚未发送的草稿';
+    final stop = pc.shutdown();
+    expect(identical(stop, pc.shutdown()), isTrue);
+    await Future.wait([stop, send]);
+    clients.remove(pc);
+    final after = await Library.open(pc.home);
+    final saved = await after.read();
+    expect(saved, hasLength(2));
+    expect(saved.every((m) => m.delivery == Delivery.queued), isTrue);
+    final prefs = await after.prefs();
+    expect((prefs['drafts'] as Map)[name], '尚未发送的草稿');
+    await after.close();
+    expect(await sample.readAsString(), 'own file');
+  });
+
   test('批量先检查文件，失败不发出半批，重试按顺序入库且保留原件', () async {
     final first = await File(p.join(root.path, '第一份.txt')).writeAsString('one');
     final second = File(p.join(root.path, '第二份.txt'));

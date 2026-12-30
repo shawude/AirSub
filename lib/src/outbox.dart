@@ -61,12 +61,18 @@ extension ComposerOutbox on TransferController {
     int seconds, {
     bool mergePhotos = true,
   }) async {
+    if (_closing != null) throw const LanException('正在退出');
     if (clearing) throw const LanException('正在清理，请稍后再发');
+    if (_preparing == 0) _outboxIdle = Completer<void>();
     _preparing++;
     try {
       await _buildBatch(content, paths, seconds, mergePhotos: mergePhotos);
     } finally {
       _preparing--;
+      if (_preparing == 0) {
+        _outboxIdle?.complete();
+        _outboxIdle = null;
+      }
     }
   }
 

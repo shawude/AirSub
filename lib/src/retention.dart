@@ -70,7 +70,7 @@ extension LocalRetention on TransferController {
   }
 
   Future<bool> checkRetention({DateTime? now}) {
-    if (_closed) return Future.value(false);
+    if (_closed || _closing != null) return Future.value(false);
     if (_cleanupTask case final task?) return task;
     final time = now ?? DateTime.now();
     final target = nextClearAt;

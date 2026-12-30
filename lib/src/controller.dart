@@ -61,6 +61,9 @@ class TransferController extends ChangeNotifier {
   DateTime? nextClearAt, lastClearAt;
   Timer? _cleanupTimer;
   int _preparing = 0;
+  Completer<void>? _outboxIdle;
+  Future<void>? _closing;
+  final _releasingVideo = <Entry, Future<void>>{};
   bool _sweepPending = false;
   Future<bool>? _cleanupTask;
   bool get clearing => _cleanupTask != null;
@@ -330,7 +333,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> start() async {
-    if (clearing || starting || link.running) return;
+    if (_closing != null || clearing || starting || link.running) return;
     starting = true;
     networkDenied = false;
     paused = false;
@@ -414,7 +417,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> savePrefs() async {
-    if (clearing) return;
+    if (clearing || _closed) return;
     _saveDraft();
     await library.writePrefs(_profile());
   }
@@ -663,10 +666,10 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> _drain() async {
-    if (clearing || _draining != null || _closed) return;
+    if (_closing != null || clearing || _draining != null || _closed) return;
     _draining = Completer<void>();
     try {
-      while (link.online && !_closed && !switching) {
+      while (link.online && _closing == null && !_closed && !switching) {
         final e = messages
             .where(
               (m) =>
@@ -965,9 +968,13 @@ class TransferController extends ChangeNotifier {
     }
   }
 
-  Future<void> shutdown() async {
+  Future<void> shutdown() => _closing ??= Future<void>.microtask(_shutdown);
+
+  Future<void> _shutdown() async {
+    foreground = false;
     await _cleanupTask;
     _cleanupTimer?.cancel();
+    await _outboxIdle?.future;
     for (final e in _playback.keys.toList()) {
       await closeVideo(e);
     }
@@ -987,8 +994,10 @@ class TransferController extends ChangeNotifier {
     for (final t in _expiry.values) {
       t.cancel();
     }
-    await savePrefs();
+    _saveDraft();
+    await library.writePrefs(_profile());
     await link.stop();
+    await Future.wait(_releasingVideo.values.toList());
     // An ACK or disconnect can finish while the last outbox update is pending.
     await _draining?.future;
     await library.close();

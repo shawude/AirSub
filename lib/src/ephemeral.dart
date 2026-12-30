@@ -131,7 +131,14 @@ extension MessageLifecycle on TransferController {
     onNotice?.call('播放临时文件将在下次启动时清理');
   }
 
-  Future<void> closeVideo(Entry e) async {
+  Future<void> closeVideo(Entry e) => _releasingVideo.putIfAbsent(
+    e,
+    () => _finishVideo(e).whenComplete(() {
+      _releasingVideo.remove(e);
+    }),
+  );
+
+  Future<void> _finishVideo(Entry e) async {
     if (_opening.contains(e.id)) _abandoned.add(e);
     final temporary = _playback.remove(e);
     await releaseVideo?.call(e);

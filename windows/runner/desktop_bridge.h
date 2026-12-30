@@ -53,6 +53,7 @@ class DesktopBridge {
   bool tray_menu_open_ = false;
   bool tray_visible_ = false;
   std::optional<std::string> notification_peer_;
+  bool quit_pending_ = false;
   bool quitting_ = false;
   std::thread copy_worker_;
   Reply copy_reply_;

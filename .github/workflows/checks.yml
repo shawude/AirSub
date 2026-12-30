@@ -1,0 +1,62 @@
+name: 配对与项目回归
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 准备 Flutter 3.50.4
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --quiet --depth 1 --single-branch --branch 3.50.4 https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -ne 'fd84ba6db81a704a5cc59ea539c3ecc244c930b3') {
+            throw 'Unexpected Flutter SDK revision'
+          }
+          Join-Path $sdk 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: 准备配对表情
+        run: python -B tool/prepare_emoji.py
+
+      - name: 恢复锁定依赖
+        run: flutter pub get --enforce-lockfile
+
+      - name: 检查 Dart 格式
+        run: dart format --output=none --set-exit-if-changed lib test tool
+
+      - name: 静态分析
+        run: flutter analyze --no-pub
+
+      - name: 配对、权限引导和完整 Flutter 回归
+        run: flutter test --no-pub --concurrency=1 --reporter=expanded
+
+      - name: 独立托盘配对与重连
+        run: dart tool/windows/standby_check.dart
+
+      - name: 校验分发工具
+        run: python -B -m unittest discover -s tool -p "test_packages.py"
+
+      - name: 校验 iOS 打包工具
+        run: python -B -m unittest discover -s tool/ios -p "test_*.py"

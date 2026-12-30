@@ -16,15 +16,17 @@ Windows 浅色与 Android 深色预览使用同一段示例会话。点击图片
 | 平台 | 支持情况 |
 | --- | --- |
 | Windows | 支持 x64 和 ARM64，提供单文件 EXE 和便携 ZIP。自动选择局域网地址，支持系统通知和轻量托盘 |
-| Android | 首次使用可逐项授权。支持扫码、附近发现、手动配对和可选后台常驻。当前 APK 使用测试签名 |
+| Android | 首次使用可逐项授权。支持扫码、附近发现、手动配对和可选后台常驻。提供 ARMv7、ARM64 和通用 APK，均使用测试签名 |
 | iOS | 面向 iOS 15 及以上的 iPhone 和 iPad。已通过 Xcode 编译与模拟器测试，签名安装和真机互传待验证 |
 
-本仓库保存源码、资源和构建脚本。本地安装包和 SHA-256 按版本整理到 `dist/v<版本号>/`，参阅[构建、打包与校验](docs/DEVELOPMENT.md)。Windows ARM64 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 手动构建。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。已验证的版本可勾选 `quick_build` 快速打包。详见[iOS 构建与签名](docs/IOS.md)。
+本仓库保存源码、资源和构建脚本。本地安装包按版本和平台整理到 `dist/v<版本号>/<平台>/`，校验清单位于版本目录。参阅[构建、打包与校验](docs/DEVELOPMENT.md#统一整理和校验安装包)。
+
+Windows ARM64 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 手动构建。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。已验证的版本可勾选 `quick_build` 快速打包。详见[iOS 构建与签名](docs/IOS.md)。
 
 ## 第一次互传
 
-1. 电脑和手机接入同一局域网，打开同频。Android 在首次引导中允许局域网访问，相机和通知可按需开启。
-2. 手机点「扫码配对」，扫描电脑显示的二维码。在电脑上核对手机名称并确认。也可手动输入电脑地址，在两端核对六位确认码。
+1. 电脑和手机接入同一局域网，打开同频。Android 和 iOS 都提供两步权限引导。连接需要局域网访问，相机和通知可按需开启。
+2. 手机点「扫码配对」，扫描电脑显示的二维码。在电脑上核对手机名称并确认。手动输入地址或从附近设备配对时，从左到右核对两端的六个表情，完全一致后再分别确认。
 3. 选择设备，输入文字或添加附件。检查输入框上方的暂存内容，点「发送」。
 
 ## 常用功能
@@ -43,6 +45,7 @@ Windows 浅色与 Android 深色预览使用同一段示例会话。点击图片
 使用 Flutter 3.50.4 和 Dart 3.14.4。在项目根目录执行以下检查。
 
 ```sh
+python -B tool/prepare_emoji.py
 flutter pub get
 flutter analyze --no-pub
 flutter test --no-pub --concurrency=1
@@ -51,5 +54,7 @@ flutter test --no-pub --concurrency=1
 应用入口在 [lib/main.dart](lib/main.dart)，轻量托盘入口在 [lib/standby.dart](lib/standby.dart)。平台依赖和分模块测试见[开发文档](docs/DEVELOPMENT.md)。修改代码时可参考[提交规范](CONTRIBUTING.md)。
 
 ## 第三方组件与设计参考
+
+配对核对页使用 [emoji-data 的 Apple 图案](https://github.com/iamcal/emoji-data#image-sets)。图案版权归 Apple Inc. 所有，上游注明未授权商用。构建脚本按固定版本准备十个图案并校验，运行时不联网加载。
 
 Android 扫码使用 [ZXing Core](android/app/src/main/assets/licenses/zxing-core.txt)。悬浮底栏的交互参考 [KernelSU Manager](https://github.com/tiann/KernelSU)，由 Flutter 组件和[片段着色器](shaders/glass.frag)实现。

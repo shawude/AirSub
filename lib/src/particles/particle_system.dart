@@ -153,7 +153,8 @@ class ParticleSystem {
         // Intertwined 3D loxodrome / spiral ribbons wrapping the sphere.
         _layer[i] = 1;
         final stream = i % streams;
-        final t = (i ~/ streams + random.nextDouble()) /
+        final t =
+            (i ~/ streams + random.nextDouble()) /
             math.max(1, _ribbonCount / streams);
         // Smooth latitude sweep concentrated slightly more around mid-latitudes.
         final lat = (t * 2 - 1) * 1.44;
@@ -323,7 +324,8 @@ class ParticleSystem {
       _flash = _from.flash * (1 - t);
 
       final spinBoost = 1 + 1.05 * _focus;
-      _angle = (_angle + dtSeconds * _rotationSpeed * spinBoost) % (2 * math.pi);
+      _angle =
+          (_angle + dtSeconds * _rotationSpeed * spinBoost) % (2 * math.pi);
       _time += dtSeconds;
       _flow();
     }
@@ -357,7 +359,9 @@ class ParticleSystem {
 
       // Flowing differential swirl along the ribbon streams.
       final twist =
-          (.32 * _swirlRate[i] * math.sin(twistPhase + by * 2.5 + _ribbonPhase[i] * .22) +
+          (.32 *
+                  _swirlRate[i] *
+                  math.sin(twistPhase + by * 2.5 + _ribbonPhase[i] * .22) +
               .18 * _swirlRate[i] * math.cos(twistPhase * .7 - by * 1.8)) *
           ramp;
       final ct = math.cos(twist), st = math.sin(twist);
@@ -430,7 +434,9 @@ class ParticleSystem {
           .84 +
           .16 *
               math.sin(
-                _time * (2.0 + _swirlRate[i]) + _ribbonPhase[i] + _phase[i] * .3,
+                _time * (2.0 + _swirlRate[i]) +
+                    _ribbonPhase[i] +
+                    _phase[i] * .3,
               );
       final layerBoost = switch (_layer[i]) {
         0 => .86,

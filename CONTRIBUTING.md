@@ -9,14 +9,14 @@
 | 客户端入口、会话、传输、存储和界面 | `lib/`，按职责放入对应模块 |
 | 系统接口、权限和平台工程 | `android/`、`ios/`、`windows/` |
 | 应用运行时需要的图片和着色器 | `assets/`、`shaders/` |
-| 回归测试 | `test/data/`、`test/network/`、`test/session/`、`test/ui/` |
+| 回归测试 | `test/data/`、`test/network/`、`test/session/`、`test/ui/`、`test/particles/` |
 | 构建、打包和基准测试 | `tool/`，平台专属工具放在对应子目录 |
 | 操作说明、开发文档和示例图片 | `docs/`、`docs/images/` |
 | 问题与合并请求模板 | `.github/` |
 
 保留 `pubspec.lock`、`.metadata`、受版本管理的平台工程文件和依赖许可。使用 UTF-8，换行和缩进遵循 [.gitattributes](.gitattributes) 与 [.editorconfig](.editorconfig)。
 
-**源码库不存放安装包和个人数据。** 本机构建使用 `build/`，整理好的分发包放在 `dist/`。签名证书、私钥、描述文件、环境变量文件、聊天库、配对材料和运行日志留在本地。文档图片只使用示例数据。
+**源码库不存放安装包和个人数据。** 本机构建使用 `build/`，分发包按[归档约定](docs/DEVELOPMENT.md#统一整理和校验安装包)放在 `dist/v<版本号>/<平台>/`。签名证书、私钥、描述文件、环境变量文件、聊天库、配对材料和运行日志留在本地。文档图片只使用示例数据。
 
 ## 提交方式
 
@@ -36,7 +36,7 @@ fix(windows): 避免离屏窗口发送已读回执
 ## 提交前检查
 
 1. 查看 `git status --short` 和 `git diff`，只暂存本次变更。重命名时同步更新导入、构建脚本、文档链接与命令示例。
-2. 按[验证清单](docs/DEVELOPMENT.md)运行受影响的检查。Dart 改动可使用 `dart format --output=none --set-exit-if-changed lib test tool` 检查格式。
+2. 按[验证清单](docs/DEVELOPMENT.md#按改动选择验证)运行受影响的检查。Dart 改动可使用 `dart format --output=none --set-exit-if-changed lib test tool` 检查格式。
 3. 查看 `git diff --cached --stat`，运行 `git diff --cached --check`。如有新文件，确认没有把密钥、真实聊天内容或构建目录加入索引。
 4. 说明验证环境。Flutter 组件预览、本机回环、原生模拟器和真机结果分开记录，避免将单一环境的结果外推到其他平台。
 

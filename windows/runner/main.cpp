@@ -33,6 +33,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   SetCurrentProcessExplicitAppUserModelID(L"AirSub.TongPin");
 
   flutter::DartProject project(L"data");
+  // On Windows the Impeller resource pools remain resident after the window
+  // is hidden. Skia honors the foreground/tray cache budget set in Dart.
+  // Keep the GPU compositor for textures, video playback and transitions.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 
   if (tray_only) command_line_arguments.clear();
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));

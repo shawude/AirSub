@@ -872,6 +872,96 @@ void main() {
     }
   });
 
+  for (final changed in [false, true]) {
+    test('普通大文件断线后保留进度，校验前缀并重连，替换同样大小源文件=$changed', () async {
+      await pair();
+      const size = 20 * 1024 * 1024 + 321;
+      const id = 'resume';
+      final temp = Directory(p.join(root.path, 'phone', 'partial'));
+      final source = await File(p.join(root.path, 'resumable.zip'))
+          .writeAsBytes(
+            Uint8List(size)
+              ..[0] = 66
+              ..[size - 1] = 120,
+          );
+      final disconnected = Completer<void>();
+      Timer? cut;
+      sentProgress = (key, bytes, total) {
+        if (key != id || bytes != 0 || cut != null) return;
+        cut = Timer.periodic(const Duration(milliseconds: 3), (timer) {
+          if (!temp.existsSync()) return;
+          final parts = temp.listSync(recursive: true).whereType<File>();
+          if (parts.isEmpty || parts.first.lengthSync() < 1024 * 1024) return;
+          timer.cancel();
+          unawaited(phone.stop().whenComplete(disconnected.complete));
+        });
+      };
+      try {
+        await expectLater(
+          desktop.sendFile(id, source.path),
+          throwsA(isA<LanException>()),
+        );
+        await disconnected.future.timeout(const Duration(seconds: 4));
+      } finally {
+        cut?.cancel();
+      }
+      expect(receivedPhone, isEmpty);
+      final partial = temp.listSync(recursive: true).whereType<File>().single;
+      final retained = await partial.length();
+      expect(retained, inExclusiveRange(0, size));
+      expect(await phone.inbox.list().length, 0);
+      if (changed) {
+        await source.writeAsBytes(
+          Uint8List(size)
+            ..[0] = 71
+            ..[size - 1] = 33,
+        );
+      }
+      phone = makeLink(false);
+      await phone.start();
+      await phone.connect('127.0.0.1');
+      await _until(() => phone.online && desktop.online);
+      int? initial;
+      sentProgress = (key, bytes, total) {
+        initial ??= bytes;
+      };
+      await desktop.sendFile(id, source.path);
+      expect(initial, changed ? 0 : retained);
+      expect(receivedPhone, hasLength(1));
+      final copy = File(receivedPhone.single.path!);
+      expect(await copy.length(), size);
+      expect(
+        await sha256.bind(copy.openRead()).first,
+        await sha256.bind(source.openRead()).first,
+      );
+      expect(await partial.exists(), isFalse);
+    });
+  }
+
+  test('主动取消大文件丢弃断点，重新发送从零开始', () async {
+    await pair();
+    final file = await File(p.join(root.path, 'stop.bin'))
+        .writeAsBytes(Uint8List(8 * 1024 * 1024 + 1));
+    sentProgress = (id, bytes, total) {
+      if (bytes == 0) desktop.cancel(id);
+    };
+    await expectLater(
+      phone.sendFile('cancel-in', file.path),
+      throwsA(isA<TransferDeclined>()),
+    );
+    await phone.sendText('after-decline', '确认取消');
+    final temp = Directory(p.join(root.path, 'pc', 'partial'));
+    expect(temp.listSync(recursive: true).whereType<File>(), isEmpty);
+    expect(receivedDesktop, hasLength(1));
+    int? initial;
+    sentProgress = (id, bytes, total) {
+      initial ??= bytes;
+    };
+    await phone.sendFile('cancel-in', file.path);
+    expect(initial, 0);
+    expect(receivedDesktop.last.size, await file.length());
+  });
+
   test('接收方取消后清理临时文件，发送端得到失败结果', () async {
     await pair();
     final source = await File(p.join(root.path, '取消.bin'))

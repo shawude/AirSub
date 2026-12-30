@@ -4,6 +4,8 @@ class _Outbound {
   _Outbound(this.id);
   final String id;
   final accepted = Completer<void>();
+  int offset = 0;
+  String? prefix;
   final result = Completer<String?>();
 
   void finish([String? reason]) {
@@ -24,6 +26,10 @@ class _Incoming {
     this.replyTo,
     this.video,
     this.photoGroup,
+    this.destination,
+    this.resumable,
+    this.bytes,
+    this.prefix,
   );
   final DateTime? sentAt;
   final int burnSeconds;
@@ -34,7 +40,10 @@ class _Incoming {
   final int size;
   final File part;
   final RandomAccessFile writer;
-  int bytes = 0;
+  final Directory destination;
+  final bool resumable;
+  int bytes;
+  String? prefix;
   bool closed = false;
   bool canceled = false;
   final stopwatch = Stopwatch()..start();
@@ -82,12 +91,37 @@ class _Incoming {
     String? replyTo,
     bool video,
     PhotoGroup? photoGroup,
+    File? retained,
   ) async {
     await inbox.create(recursive: true);
-    final file = File(p.join(inbox.path, '.airsub-${_random(18)}.part'));
-    await file.create(exclusive: true);
+    final file =
+        retained ?? File(p.join(inbox.path, '.airsub-${_random(18)}.part'));
+    var offset = 0;
+    String? digest;
+    if (retained != null) {
+      await file.parent.create(recursive: true);
+      final kind = await FileSystemEntity.type(file.path, followLinks: false);
+      if (kind == FileSystemEntityType.file) {
+        final info = await file.stat();
+        if (info.size > 0 &&
+            info.size <= size &&
+            DateTime.now().difference(info.modified) < _keepPartial) {
+          offset = info.size;
+          digest = await _prefixDigest(file, offset);
+          if (digest == null) offset = 0;
+        }
+      } else if (kind != FileSystemEntityType.notFound) {
+        throw const FileSystemException('无法使用暂存目录');
+      } else {
+        await file.create(exclusive: true);
+      }
+    } else {
+      await file.create(exclusive: true);
+    }
     try {
-      final writer = await file.open(mode: FileMode.writeOnly);
+      final writer = await file.open(
+        mode: offset == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend,
+      );
       return _Incoming(
         id,
         name,
@@ -99,14 +133,41 @@ class _Incoming {
         replyTo,
         video,
         photoGroup,
+        inbox,
+        retained != null,
+        offset,
+        digest,
       );
     } catch (_) {
-      try {
-        await file.delete();
-      } on FileSystemException {
-        /* Gone already. */
+      if (offset == 0) {
+        try {
+          await file.delete();
+        } on FileSystemException {
+          // Already removed.
+        }
       }
       rethrow;
+    }
+  }
+
+  Future<void> reset() async {
+    if (!resumable || prefix == null || _pendingWrite != null) throw _invalid;
+    await writer.truncate(0);
+    await writer.setPosition(0);
+    bytes = 0;
+    prefix = null;
+    stopwatch.reset();
+  }
+
+  Future<void> disconnected() async {
+    if (!resumable || canceled || bytes == 0) return discard();
+    try {
+      await drain();
+      await writer.flush();
+      await writer.close();
+      closed = true;
+    } on FileSystemException {
+      await discard();
     }
   }
 
@@ -125,7 +186,7 @@ class _Incoming {
       final candidate = i == 0 ? name : '$base ($i)$ext';
       final target = File(
         p.join(
-          part.parent.path,
+          destination.path,
           burnSeconds == 0 ? candidate : '${_random(18)}${ext.toLowerCase()}',
         ),
       );
@@ -137,7 +198,7 @@ class _Incoming {
         continue;
       }
       try {
-        return await part.rename(target.path);
+        return await _moveCompleted(part, target);
       } catch (_) {
         try {
           await target.delete();
@@ -214,6 +275,9 @@ extension _Transfer on _Session {
       final reason = await outbound.result.future.timeout(
         const Duration(seconds: 45),
       );
+      if (reason == const TransferDeclined().message) {
+        throw const TransferDeclined();
+      }
       if (reason != null) throw LanException(reason);
     } on TimeoutException {
       await _abort(id);
@@ -270,6 +334,7 @@ extension _Transfer on _Session {
       throw const LanException('当前连接不支持阅后即焚视频');
     }
     final size = await file.length();
+    final resumable = burnSeconds == 0 && size >= _resumeMinimum;
     var wireName = _fileName(name);
     if (burnSeconds != 0) {
       final ext = p.extension(name).toLowerCase();
@@ -294,6 +359,7 @@ extension _Transfer on _Session {
       'id': id,
       'name': wireName,
       if (burnSeconds == 0) 'photos': ?photoGroup?.toMap(),
+      if (resumable) 'resume': true,
       'size': size,
     });
     await outbound.accepted.future.timeout(const Duration(seconds: 30));
@@ -301,8 +367,18 @@ extension _Transfer on _Session {
     final reader = await file.open();
     try {
       var bytes = 0;
+      if (resumable && outbound.offset > 0) {
+        if (outbound.offset <= size &&
+            await _prefixDigest(file, outbound.offset) == outbound.prefix) {
+          await reader.setPosition(outbound.offset);
+          bytes = outbound.offset;
+        } else {
+          await send({'op': 'restart', 'id': id});
+        }
+        if (outbound.result.isCompleted) return;
+      }
       final timer = Stopwatch()..start();
-      owner.onProgress(id, 0, size);
+      owner.onProgress(id, bytes, size);
       // On the phone, keep single-frame writes: large bursts hurt Wi-Fi
       // upload latency. Desktop can read ahead while a batch is flushing.
       final batch = Platform.isAndroid ? _chunk : _fileBatch;
@@ -355,8 +431,17 @@ extension _Transfer on _Session {
       current.finish('传输已取消');
       unawaited(_abort(id));
     } else if (_in?.id == id) {
+      if (_in!.canceled) return;
       _in!.canceled = true;
-      unawaited(send({'op': 'failed', 'id': id, 'reason': '对方取消了传输'}));
+      owner._declined.add((owner.peerKey, id));
+      owner.onProgress(id, -1, _in!.size);
+      unawaited(
+        send({
+          'op': 'failed',
+          'id': id,
+          'reason': const TransferDeclined().message,
+        }),
+      );
     }
   }
 
@@ -368,8 +453,22 @@ extension _Transfer on _Session {
         if (outgoing != null &&
             outgoing.id == id &&
             !outgoing.accepted.isCompleted) {
+          final offset = record['offset'];
+          final prefix = record['prefix'];
+          if (offset is int &&
+              offset > 0 &&
+              prefix is String &&
+              _hashText.hasMatch(prefix)) {
+            outgoing.offset = offset;
+            outgoing.prefix = prefix;
+          }
           outgoing.accepted.complete();
         }
+      case 'restart':
+        final current = _in;
+        if (current == null || current.id != id) return;
+        await current.reset();
+        owner.onProgress(id, 0, current.size);
       case 'delivered':
         if (outgoing?.id == id) outgoing!.finish();
       case 'failed':
@@ -396,6 +495,14 @@ extension _Transfer on _Session {
                 ? (!_privateMessages || !_validDuration(seconds) || at == null)
                 : seconds != 0)) {
           await send({'op': 'failed', 'id': id, 'reason': '不支持此阅后即焚设置'});
+          return;
+        }
+        if (owner._declined.contains((owner.peerKey, id))) {
+          await send({
+            'op': 'failed',
+            'id': id,
+            'reason': const TransferDeclined().message,
+          });
           return;
         }
         if (owner.hasMessage?.call(id) == true) {
@@ -440,16 +547,27 @@ extension _Transfer on _Session {
               replyTo,
               video,
               private ? null : PhotoGroup.parse(record['photos']),
+              !private && record['resume'] == true
+                  ? owner._checkpoint(id, name, size)
+                  : null,
             );
-            owner.onProgress(id, 0, size);
-            await send({'op': 'ready', 'id': id});
+            final offset = _in!.bytes;
+            owner.onProgress(id, offset, size);
+            if (_in!.canceled) return;
+            await send({
+              'op': 'ready',
+              'id': id,
+              if (offset > 0) 'offset': offset,
+              if (offset > 0) 'prefix': _in!.prefix,
+            });
           } on FileSystemException {
             await send({'op': 'failed', 'id': id, 'reason': '接收端无法创建文件'});
           }
         }
       case 'abort':
+        owner._declined.remove((owner.peerKey, id));
         if (_in?.id == id) {
-          owner.onProgress(id, -1, _in!.size);
+          if (!_in!.canceled) owner.onProgress(id, -1, _in!.size);
           await _in!.discard();
           _in = null;
         }
@@ -500,7 +618,9 @@ extension _Transfer on _Session {
     }
     if (inbound.bytes + data.length > inbound.size) throw _invalid;
     try {
+      inbound.prefix = null;
       await inbound.append(data);
+      if (inbound.canceled) return;
       if (inbound.stopwatch.elapsedMilliseconds >= 90 ||
           inbound.bytes == inbound.size) {
         owner.onProgress(inbound.id, inbound.bytes, inbound.size);

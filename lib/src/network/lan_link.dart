@@ -16,6 +16,7 @@ part 'identity.dart';
 part 'discovery.dart';
 part 'session.dart';
 part 'transfer.dart';
+part 'partial_files.dart';
 part 'metadata.dart';
 
 /// A message is acknowledged only after the receiving app has persisted it.
@@ -62,6 +63,10 @@ class LanException implements Exception {
   String toString() => message;
 }
 
+class TransferDeclined extends LanException {
+  const TransferDeclined() : super('对方取消了传输');
+}
+
 /// Multiple saved pairings, one active session. Desktops listen, phones dial.
 /// Discovery is optional and is never used as a source of trust.
 class LanLink {
@@ -100,6 +105,7 @@ class LanLink {
   String _name;
   _Peer? get _peer => _store.selected;
   final _finishing = <Future<void>>{};
+  final _declined = <(String?, String)>{};
   bool _switching = false;
   Future<void> _selection = Future<void>.value();
   _Session? _session;
@@ -234,6 +240,7 @@ class LanLink {
     try {
       await _store.folder.create(recursive: true);
       await _store.loadPeers();
+      await _cleanPartials();
       await _refreshIps(epoch);
       if (epoch != _epoch) return;
       if (host) {
@@ -450,7 +457,12 @@ class LanLink {
       _session?.close();
       try {
         await Future.wait(_finishing.toList());
+        final retired = forget ? peerKey : null;
         await _store.select(key, forget: forget);
+        if (retired != null) {
+          _declined.removeWhere((e) => e.$1 == retired);
+          await _cleanPartials(forget: retired);
+        }
         _error = null;
       } finally {
         _switching = false;

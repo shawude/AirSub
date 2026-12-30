@@ -216,7 +216,7 @@ class _Session {
       close();
       final current = _in;
       _in = null;
-      await current?.discard();
+      await current?.disconnected();
       await _receiptQueue;
     }
   }

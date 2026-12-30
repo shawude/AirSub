@@ -214,8 +214,12 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           }
         }
         if (call.method == 'dropFiles') {
-          if (ModalRoute.of(context)?.isCurrent != true) return null;
-          await receiveFiles(List<String>.from(call.arguments as List));
+          final paths = List<String>.from(call.arguments as List);
+          if (ModalRoute.of(context)?.isCurrent != true || _submitting) {
+            if (c.ios) await discardPickerFiles(paths, c.home);
+            return null;
+          }
+          await receiveFiles(paths);
         }
         if (call.method == 'sharedReady') await shared();
         if (call.method == 'shareFailed') notice('无法读取分享的文件，请重试');

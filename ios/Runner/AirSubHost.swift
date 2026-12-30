@@ -7,6 +7,17 @@ final class AirSubHost: NSObject {
   let channel: FlutterMethodChannel
   let store = try? AirSubStore()
   private let key = DeviceKey()
+  private lazy var files: AttachmentPicker? = {
+    guard let store else { return nil }
+    let picker = AttachmentPicker(store: store)
+    picker.didDrop = { [weak self] paths in
+      self?.channel.invokeMethod("dropFiles", arguments: paths)
+    }
+    picker.dropFailed = { [weak self] in
+      self?.channel.invokeMethod("shareFailed", arguments: nil)
+    }
+    return picker
+  }()
 
   init(registrar: FlutterApplicationRegistrar) {
     channel = FlutterMethodChannel(name: "airsub/platform", binaryMessenger: registrar.messenger())
@@ -29,12 +40,14 @@ final class AirSubHost: NSObject {
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
     switch call.method {
     case "dataDir", "downloads":
       guard let store else {
         result(FlutterError(code: "folder", message: "无法访问应用存储", details: nil))
         return
       }
+      files?.attach(to: window?.rootViewController)
       result((call.method == "dataDir" ? store.home : store.inbox).path)
     case "protectDataKey", "unprotectDataKey":
       do {
@@ -55,6 +68,20 @@ final class AirSubHost: NSObject {
     case "isForeground":
       result(window?.windowScene?.activationState == .foregroundActive &&
         presenter is FlutterViewController)
+    case "pickFiles", "openFile", "saveAs":
+      guard let files else {
+        result(FlutterError(code: "storage", message: "应用存储不可用", details: nil))
+        return
+      }
+      let path = args["path"] as? String ?? ""
+      if call.method == "pickFiles" {
+        files.pick(from: presenter, avatar: args["images"] as? Bool == true,
+                   media: args["media"] as? Bool == true, result: result)
+      } else if call.method == "saveAs" {
+        files.exportFile(path, from: presenter, result: result)
+      } else {
+        files.open(path, from: presenter, result: result)
+      }
     case "scanPairingCode":
       PairScanner.open(from: presenter, result: result)
     case "appPermissions":

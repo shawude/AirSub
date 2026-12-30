@@ -19,6 +19,13 @@ struct RunnerTests {
     #expect(try DeviceKey(service: service).unprotect(wrapped) == original)
   }
 
+  @Test func stagedMediaNamesFollowTheActualRepresentation() {
+    let source = URL(fileURLWithPath: "/tmp/picker-1.jpeg")
+    #expect(AttachmentPicker.fileName(source, suggested: "旅途.heic") == "旅途.jpeg")
+    #expect(AttachmentPicker.fileName(source, suggested: "../照片") == "照片.jpeg")
+    #expect(AttachmentPicker.fileName(source, suggested: nil) == "picker-1.jpeg")
+  }
+
   @Test func privatePlaybackIsNeverAnExport() throws {
     let store = try AirSubStore()
     let folder = try AirSubStore.privateDirectory(

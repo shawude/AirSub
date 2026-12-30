@@ -213,6 +213,17 @@ void main() {
     expect(pc.link.pairingQr, isNot(initial));
     await render(pc, const Size(820, 620));
     expect(find.byKey(const ValueKey('pair-qr')), findsOneWidget);
+    phone.canScanPairingCode = false;
+    await render(phone, const Size(360, 754));
+    expect(find.text('扫码配对'), findsNothing);
+    expect(find.text('手动输入地址'), findsOneWidget);
+    expect(find.text('附近的电脑'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('manual-pair')));
+    await t.pumpAndSettle();
+    expect(find.text('输入电脑地址'), findsOneWidget);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    phone.canScanPairingCode = true;
     await render(phone, const Size(360, 754));
     expect(find.text('扫码配对'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);

@@ -53,10 +53,7 @@ class _AndroidPermissionGuideState extends State<AndroidPermissionGuide>
   Future<void> _refresh() async {
     final attempt = ++_request;
     try {
-      final data = await PlatformBridge.channel.invokeMapMethod<String, bool>(
-        'permissionStatus',
-      );
-      if (data == null) throw const FormatException();
+      final data = await PlatformBridge.androidPermissions();
       if (!mounted || attempt != _request) return;
       setState(() {
         _status = data;

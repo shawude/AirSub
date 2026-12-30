@@ -24,6 +24,14 @@ class PlatformBridge {
     );
   }
 
+  static Future<Map<String, bool>> androidPermissions() async {
+    final status = await channel.invokeMapMethod<String, bool>(
+      'permissionStatus',
+    );
+    if (status == null) throw const FormatException();
+    return status;
+  }
+
   static Future<List<LanInterface>?> lanInterfaces() async {
     try {
       final rows = await channel.invokeListMethod<Object?>('lanInterfaces');

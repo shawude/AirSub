@@ -269,12 +269,22 @@ extension _Pairing on _Home {
               width: double.infinity,
               height: 49,
               child: FilledButton.icon(
-                key: const ValueKey('scan-pair'),
-                onPressed: _scan,
-                icon: const Icon(Icons.qr_code_scanner_rounded, size: 21),
-                label: const Text(
-                  '扫码配对',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                key: ValueKey(
+                  c.canScanPairingCode ? 'scan-pair' : 'manual-pair',
+                ),
+                onPressed: c.canScanPairingCode ? _scan : _manualAddress,
+                icon: Icon(
+                  c.canScanPairingCode
+                      ? Icons.qr_code_scanner_rounded
+                      : Icons.keyboard_rounded,
+                  size: 21,
+                ),
+                label: Text(
+                  c.canScanPairingCode ? '扫码配对' : '手动输入地址',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 style: FilledButton.styleFrom(
                   shape: RoundedRectangleBorder(
@@ -287,12 +297,13 @@ extension _Pairing on _Home {
             if (link.broadcastDiscovery)
               _nearby()
             else ...[
-              TextButton.icon(
-                onPressed: _manualAddress,
-                icon: const Icon(Icons.keyboard_rounded, size: 20),
-                label: const Text('手动输入地址'),
-                style: TextButton.styleFrom(foregroundColor: context.muted),
-              ),
+              if (c.canScanPairingCode)
+                TextButton.icon(
+                  onPressed: _manualAddress,
+                  icon: const Icon(Icons.keyboard_rounded, size: 20),
+                  label: const Text('手动输入地址'),
+                  style: TextButton.styleFrom(foregroundColor: context.muted),
+                ),
               if (error != null && error.isNotEmpty)
                 TextButton(
                   onPressed: () => PlatformBridge.call('appPermissions'),
@@ -529,7 +540,7 @@ extension _Pairing on _Home {
             ],
           ),
         ),
-        if (!desktop) ...[
+        if (!desktop && c.canScanPairingCode) ...[
           const SizedBox(height: 10),
           TextButton(
             onPressed: _manualAddress,

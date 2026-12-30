@@ -250,6 +250,7 @@ class TransferController extends SessionEvents {
   void Function(List<Entry>)? onNewEntry;
   bool foreground = true;
   bool notificationPreview = false;
+  bool canScanPairingCode = true;
   bool _checkedAppleNotices = false;
   bool askedForBackground = false,
       keepConnected = false,
@@ -376,21 +377,21 @@ class TransferController extends SessionEvents {
     try {
       if (Platform.isAndroid && !loopback) {
         // A skipped or denied guide must not immediately reopen system dialogs.
-        final method = requestNetwork
-            ? 'requestNetworkPermission'
-            : 'networkAllowed';
-        if (!await PlatformBridge.accepted(method)) {
+        if (requestNetwork) {
+          await PlatformBridge.accepted('requestNetworkPermission');
+        }
+        final access = await PlatformBridge.androidPermissions();
+        canScanPairingCode = access['cameraAvailable'] != false;
+        if (access['network'] != true) {
           networkDenied = true;
           return;
         }
-        if (notifications || keepConnected) {
-          final allowed = await PlatformBridge.accepted('notificationsAllowed');
-          if (!allowed) {
-            notifications = false;
-            if (keepConnected) onNotice?.call('系统通知未获允许，暂未开启常驻');
-            keepConnected = false;
-            await savePrefs();
-          }
+        if ((notifications || keepConnected) &&
+            access['notifications'] != true) {
+          notifications = false;
+          if (keepConnected) onNotice?.call('系统通知未获允许，暂未开启常驻');
+          keepConnected = false;
+          await savePrefs();
         }
       }
       await link.start();

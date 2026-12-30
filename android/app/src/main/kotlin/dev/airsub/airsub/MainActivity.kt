@@ -14,6 +14,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -198,13 +199,12 @@ class MainActivity : FlutterActivity() {
             }
             "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
             "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
-            "permissionStatus" -> result.success(permissionStatus())
+            "permissionStatus" -> io(result) { permissionStatus() }
             "requestCameraPermission" -> request(android.Manifest.permission.CAMERA, result)
             "requestPermission" -> {
                 if (Build.VERSION.SDK_INT >= 33) request(POST, result)
                 else result.success(notificationsAllowed())
             }
-            "notificationsAllowed" -> result.success(notificationsAllowed())
             "requestNetworkPermission" -> {
                 if (Build.VERSION.SDK_INT >= 37) request(LOCAL_NETWORK, result)
                 else result.success(true)
@@ -342,11 +342,19 @@ class MainActivity : FlutterActivity() {
         (Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST) == PackageManager.PERMISSION_GRANTED) &&
             getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
+    // Some system images declare a camera even when no camera is attached.
+    // Read the same public device list that the QR scanner uses, without opening it.
+    private fun hasCamera(): Boolean = try {
+        getSystemService(CameraManager::class.java).cameraIdList.isNotEmpty()
+    } catch (_: Exception) {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
+
     // Read-only. Only an explicit tap can open a runtime permission dialog.
     private fun permissionStatus(): Map<String, Boolean> = mapOf(
         "networkRuntime" to (Build.VERSION.SDK_INT >= 37),
         "network" to networkAllowed(),
-        "cameraAvailable" to packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+        "cameraAvailable" to hasCamera(),
         "camera" to (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED),
         "notificationRuntime" to (Build.VERSION.SDK_INT >= 33),
         "notifications" to notificationsAllowed(),

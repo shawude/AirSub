@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:airsub/src/network/lan_link.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -838,6 +839,37 @@ void main() {
     expect(receivedPhone.last.name, '文件 (1).bin');
     expect(await File(saved.path!).length(), bytes.length);
     expect(await phone.inbox.list().length, 2);
+  });
+
+  test('并行双向发送跨分块边界的多批文件，落盘内容和末尾长度保持一致', () async {
+    await pair();
+    const batch = 512 * 1024;
+    for (final delta in [-1, 0, 1, 131071]) {
+      Future<File> sample(String name, int length, int seed) async {
+        final payload = Uint8List(length);
+        for (var i = 0; i < length; i++) {
+          payload[i] = (i * 17 + (i >> 15) * 19 + seed) & 255;
+        }
+        return File(p.join(root.path, name)).writeAsBytes(payload);
+      }
+
+      final pcFile = await sample('pc$delta.bin', batch * 3 + delta, 2);
+      final mobileFile = await sample('phone$delta.bin', batch * 2 - delta, 59);
+      await Future.wait([
+        desktop.sendFile('a$delta', pcFile.path),
+        phone.sendFile('b$delta', mobileFile.path),
+      ]);
+      for (final (file, item) in [
+        (pcFile, receivedPhone.last),
+        (mobileFile, receivedDesktop.last),
+      ]) {
+        expect(item.size, await file.length());
+        expect(
+          await sha256.bind(File(item.path!).openRead()).first,
+          await sha256.bind(file.openRead()).first,
+        );
+      }
+    }
   });
 
   test('接收方取消后清理临时文件，发送端得到失败结果', () async {

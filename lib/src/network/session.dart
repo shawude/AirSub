@@ -2,6 +2,9 @@ part of 'lan_link.dart';
 
 typedef _Json = Map<String, dynamic>;
 const _chunk = 128 * 1024;
+// Keep v1 framing while reading several chunks from disk per request.
+// One batch may be flushing while the following batch is being read.
+const _fileBatch = 4 * _chunk;
 const _maxText = 1024 * 1024;
 const _invalid = LanException('设备发送的数据格式异常');
 const _credentialError = LanException('请确认两台设备都已选择对方');
@@ -19,7 +22,10 @@ String _field(_Json json, String key, {int max = 256}) {
 Stream<({bool binary, Uint8List data})> _decode(
   Stream<Uint8List> socket,
 ) async* {
-  var buffer = Uint8List(4);
+  final prefixBytes = Uint8List(4);
+  final binaryBuffers = <Uint8List?>[null, null];
+  var slot = 0;
+  var buffer = prefixBytes;
   var header = true;
   var binary = false;
   var used = 0;
@@ -39,11 +45,19 @@ Stream<({bool binary, Uint8List data})> _decode(
         if (size < 1 || size > (binary ? _chunk : _maxText + 1024)) {
           throw _invalid;
         }
-        buffer = Uint8List(size);
+        if (binary) {
+          // append() waits for the previous disk operation before handing
+          // off the current frame. The alternate slot is now safe to reuse.
+          final data = binaryBuffers[slot] ??= Uint8List(_chunk);
+          slot = 1 - slot;
+          buffer = size == _chunk ? data : Uint8List.sublistView(data, 0, size);
+        } else {
+          buffer = Uint8List(size);
+        }
         header = false;
       } else {
         yield (binary: binary, data: buffer);
-        buffer = Uint8List(4);
+        buffer = prefixBytes;
         header = true;
       }
     }
@@ -90,10 +104,19 @@ class _Session {
     return _writes = _writes
         .then((_) async {
           if (_closed) return;
-          final head = ByteData(4)
-            ..setUint32(0, bytes.length | (binary ? 0x80000000 : 0));
-          socket.add(head.buffer.asUint8List());
-          socket.add(bytes);
+          // Batch several v1 frames per flush without a second full-file-block copy.
+          final stride = binary ? _chunk : bytes.length;
+          for (int offset = 0; offset < bytes.length; offset += stride) {
+            final end = min(bytes.length, offset + stride);
+            final head = ByteData(4)
+              ..setUint32(0, (end - offset) | (binary ? 0x80000000 : 0));
+            socket.add(head.buffer.asUint8List());
+            socket.add(
+              offset == 0 && end == bytes.length
+                  ? bytes
+                  : Uint8List.sublistView(bytes, offset, end),
+            );
+          }
           await socket.flush().timeout(const Duration(seconds: 25));
         })
         .catchError((Object _) {
@@ -106,6 +129,32 @@ class _Session {
   void _timeout(int seconds) {
     _deadline?.cancel();
     _deadline = Timer(Duration(seconds: seconds), () => close(_tooSlow));
+  }
+
+  // Grow a small Winsock send buffer to hold the in-flight file batch.
+  // Leave TCP receive window auto-tuning and adapter settings alone.
+  void _sizeSendBuffer() {
+    if (!Platform.isWindows) return;
+    const sendBuffer = 0x1001; // Winsock SO_SNDBUF
+    const capacity = 2 * _fileBatch;
+    try {
+      final level = RawSocketOption.levelSocket;
+      final data = socket.getRawOption(
+        RawSocketOption.fromInt(level, sendBuffer, 0),
+      );
+      final current = ByteData.sublistView(data).getInt32(0, Endian.host);
+      if (current > 0 && current < capacity) {
+        socket.setRawOption(
+          RawSocketOption.fromInt(level, sendBuffer, capacity),
+        );
+      }
+    } on OSError {
+      // Socket buffer tuning is optional.
+    } on SocketException {
+      return;
+    } on UnsupportedError {
+      return;
+    }
   }
 
   Future<void> run() async {
@@ -348,6 +397,7 @@ class _Session {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
+    _sizeSendBuffer();
     owner._nearby.clear();
     owner._qrTicket = null;
     if (_profileDirty) syncProfile();

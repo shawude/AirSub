@@ -36,6 +36,32 @@ class _Incoming {
   bool closed = false;
   bool canceled = false;
   final stopwatch = Stopwatch()..start();
+  Future<void>? _pendingWrite;
+  FileSystemException? _writeError;
+
+  Future<void> drain() async {
+    await _pendingWrite;
+    _pendingWrite = null;
+    if (_writeError case final error?) throw error;
+  }
+
+  // _decode alternates between two buffers. Hold only the last frame
+  // until its disk write completes, overlapping I/O with TLS reception.
+  Future<void> append(Uint8List frame) async {
+    if (_pendingWrite != null) await drain();
+    if (canceled) return;
+    _pendingWrite = writer
+        .writeFrom(frame)
+        .then<void>(
+          (_) {},
+          onError: (Object err) {
+            _writeError = err is FileSystemException
+                ? err
+                : const FileSystemException('写入失败');
+          },
+        );
+    bytes += frame.length;
+  }
 
   static Future<_Incoming> open(
     Directory inbox,
@@ -74,6 +100,7 @@ class _Incoming {
   }
 
   Future<File> commit() async {
+    await drain();
     await writer.flush();
     await writer.close();
     closed = true;
@@ -113,6 +140,7 @@ class _Incoming {
   }
 
   Future<void> discard() async {
+    await _pendingWrite;
     if (!closed) {
       try {
         await writer.close();
@@ -262,19 +290,41 @@ extension _Transfer on _Session {
       var bytes = 0;
       final timer = Stopwatch()..start();
       owner.onProgress(id, 0, size);
+      // On the phone, keep single-frame writes: large bursts hurt Wi-Fi
+      // upload latency. Desktop can read ahead while a batch is flushing.
+      final batch = Platform.isAndroid ? _chunk : _fileBatch;
+      Future<void>? flushing;
+      void report() {
+        if ((timer.elapsedMilliseconds >= 90 || bytes == size) &&
+            !outbound.result.isCompleted) {
+          owner.onProgress(id, bytes, size);
+          timer.reset();
+        }
+      }
+
       while (bytes < size && !outbound.result.isCompleted) {
-        final data = await reader.read(min(size - bytes, _chunk));
+        final data = await reader.read(min(size - bytes, batch));
+        if (flushing != null) {
+          await flushing;
+          report();
+        }
         if (outbound.result.isCompleted) return;
         if (data.isEmpty) {
           await _abort(id);
           throw const LanException('传输期间源文件发生变化');
         }
-        await _write(data, binary: true);
+        final write = _write(data, binary: true);
         bytes += data.length;
-        if (timer.elapsedMilliseconds >= 90 || bytes == size) {
-          owner.onProgress(id, bytes, size);
-          timer.reset();
+        if (Platform.isAndroid) {
+          await write;
+          report();
+        } else {
+          flushing = write;
         }
+      }
+      if (flushing != null) {
+        await flushing;
+        report();
       }
       if (!outbound.result.isCompleted) {
         await send({'op': 'end', 'id': id});
@@ -427,11 +477,15 @@ extension _Transfer on _Session {
   Future<void> _receiveBytes(Uint8List data) async {
     final inbound = _in;
     // Ignore bytes already in flight when the receiver canceled a transfer.
-    if (inbound == null || inbound.canceled) return;
+    if (inbound == null) return;
+    if (inbound.canceled) {
+      // The next decode may reuse the previous frame's backing storage.
+      await inbound._pendingWrite;
+      return;
+    }
     if (inbound.bytes + data.length > inbound.size) throw _invalid;
     try {
-      await inbound.writer.writeFrom(data);
-      inbound.bytes += data.length;
+      await inbound.append(data);
       if (inbound.stopwatch.elapsedMilliseconds >= 90 ||
           inbound.bytes == inbound.size) {
         owner.onProgress(inbound.id, inbound.bytes, inbound.size);

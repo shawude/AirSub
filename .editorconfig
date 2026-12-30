@@ -8,8 +8,12 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 2
 
-[*.{kt,kts}]
+[*.{kt,kts,java,xml,cs,ps1,py}]
 indent_size = 4
+
+[*.{plist,xcprivacy,pbxproj}]
+indent_style = tab
+tab_width = 4
 
 [*.{bat,cmd}]
 end_of_line = crlf

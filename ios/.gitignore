@@ -19,6 +19,12 @@ Flutter/App.framework
 Flutter/Flutter.framework
 Flutter/Flutter.podspec
 Flutter/Generated.xcconfig
+Flutter/Local.xcconfig
+Flutter/BuildOverride.xcconfig
+*.xcarchive/
+*.dSYM/
+*.xcresult/
+/build/
 Flutter/ephemeral/
 Flutter/app.flx
 Flutter/app.zip

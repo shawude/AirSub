@@ -1,6 +1,18 @@
+# Preserve reproducible line endings on Windows, macOS and Linux.
 * text=auto eol=lf
+*.sh text eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
 *.png binary
+*.jpg binary
+*.webp binary
 *.ico binary
 *.jar binary
+*.otf binary
+*.ttf binary
+
+# Keep Flutter's checked-in registrants but omit generated code from language stats.
+windows/flutter/generated_* linguist-generated=true
+pubspec.lock linguist-generated=true
+docs/images/** linguist-documentation=true

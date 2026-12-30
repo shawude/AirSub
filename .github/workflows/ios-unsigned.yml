@@ -1,0 +1,55 @@
+name: iOS · 未签名 IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 应用标识（留空使用 dev.airsub.airsub，请勿填写证书或密钥）
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: iPhone 模拟器验证与真机包构建
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      IOS_BUNDLE_ID: ${{ inputs.bundle_id }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 准备 Flutter 3.50.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/flutter"
+          git clone --quiet --depth 1 --single-branch --branch 3.50.4 https://github.com/flutter/flutter.git "$sdk"
+          test "$(git -C "$sdk" rev-parse HEAD)" = "fd84ba6db81a704a5cc59ea539c3ecc244c930b3"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          "$sdk/bin/flutter" precache --ios
+
+      - name: 运行回归测试、验证模拟器并编译未签名 IPA
+        run: bash tool/ios/build_unsigned.sh
+
+      - name: 核对 IPA 摘要
+        working-directory: build/airsub-ios
+        run: shasum -a 256 -c AirSub-iOS-unsigned.ipa.sha256
+
+      - name: 上传未签名 IPA 和校验文件（保留 1 天）
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AirSub-iOS-unsigned
+          path: |
+            build/airsub-ios/AirSub-iOS-unsigned.ipa
+            build/airsub-ios/AirSub-iOS-unsigned.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

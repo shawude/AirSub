@@ -22,7 +22,7 @@ flutter test --no-pub --concurrency=1
 
 | 构建目标 | 环境与依赖 | 入口 |
 | --- | --- | --- |
-| Windows x64 | Windows、Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK | [环境准备](https://docs.flutter.dev/platform-integration/windows/setup) |
+| Windows x64 或 ARM64 | 与目标架构相同的 Windows，Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。ARM64 还需对应的 C++ 工具和原生 Flutter SDK | [环境准备](https://docs.flutter.dev/platform-integration/windows/setup) |
 | Android | Android SDK 37、支持 Java 17 的 JDK、NDK。当前 Flutter 默认使用 NDK 28.2.13676358，最低系统 API 为 24 | [环境准备](https://docs.flutter.dev/platform-integration/android/setup) · [项目配置](../android/app/build.gradle.kts) |
 | iPhone 和 iPad | GitHub Actions、Codemagic，或安装 Xcode 和模拟器运行时的 Mac | [云端与本地构建步骤](IOS.md) |
 
@@ -50,18 +50,26 @@ flutter run -d windows
 flutter build windows --release
 ```
 
-Release 目录为 `build\windows\x64\runner\Release`。CMake 同时构建界面与托盘。保留 `airsub.exe`、`airsub_tray.exe`、`airsub_tray.dll`、`flutter_windows.dll`、`data` 及其他运行依赖，复制单个主程序将无法完整运行。
+Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `build\windows\arm64\runner\Release`。界面和托盘使用同一架构。手工复制时保留整个目录，包括 `data`、托盘进程和 DLL。
 
-### 单文件便携版
+### 生成单文件 EXE 和便携 ZIP
 
-检查 Release 目录中只有预期运行文件。向未安装 VC++ 运行库的电脑分发时，先准备所需的运行库。用 PowerShell 在根目录执行以下命令。
+在项目根目录用 PowerShell 运行[本机打包脚本](../tool/windows/build_packages.ps1)。脚本读取已保存的本地代码，按需用临时盘符处理中文路径，在 `build/` 内隔离编译，测试网卡优先级、托盘加密存储和回环传输。成功后自动清理本次中间目录。用 `-Offline` 只从本机恢复 Dart 依赖，`-KeepBuild` 可保留本轮构建目录。
 
 ```powershell
-.\tool\windows\package.ps1 -ReleaseDirectory .\build\windows\x64\runner\Release
-.\dist\AirSub-Windows-x64.exe --verify
+.\tool\windows\build_packages.ps1
 ```
 
-[打包脚本](../tool/windows/package.ps1)使用 .NET Framework 的 C# 编译器，默认输出 `dist\AirSub-Windows-x64.exe`。脚本会运行一次 `--verify`，可用第二条命令单独复查解包。`--verify` 不启动聊天会话。
+已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以 x64 为例，`-Architecture` 用于校验产物，不会跨架构编译。
+
+```powershell
+.\tool\windows\package.ps1 -Architecture x64 -IncludeRuntime -IncludeZip
+.\dist\v0.1.0\AirSub-v0.1.0-windows-x64.exe --verify
+```
+
+脚本从 Visual Studio 选择目标架构的 VC++ 运行库，逐个校验程序、DLL 和 Dart 快照，生成 EXE、ZIP 和各自的 `.sha256`。单文件启动器依赖 .NET Framework，ARM64 使用支持原生 Arm64 的 [4.8.1](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/)。`--verify` 只测试解包，不启动聊天会话。
+
+没有 ARM64 电脑时，可在 [Windows · ARM64](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 点「Run workflow」。[工作流](../.github/workflows/windows-arm64.yml)只接受手动触发，在 Windows 11 ARM64 上编译和验证，临时产物保留 1 天。下载并解压后，含有 EXE、ZIP 和两份校验文件的目录可以直接传给 `--windows-arm64`。
 
 ### 窗口和托盘如何交接
 
@@ -86,6 +94,28 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 从 [GitHub Actions](../.github/workflows/ios-unsigned.yml) 或 [Codemagic](../codemagic.yaml) 手动启动未签名构建。两者共用 macOS 脚本。完整模式包含 Flutter 检查、原生测试与模拟器冷启动。对已验证的客户端，可在 GitHub 勾选 `quick_build` 或在 Codemagic 选择 `ios-quick`，直接执行打包工具自测和真机包构建。详见 [iOS 构建与真机验收](IOS.md)。Windows 上的目标资源编译无法验证 Apple SDK 或生成可安装的应用。
 
+## 统一整理和校验安装包
+
+版本来自 [pubspec.yaml](../pubspec.yaml)。本机临时文件放在 `build/`，归档和本机工具分别放在 `artifacts/` 和 `work/`。这三个目录和 `dist/` 都由 Git 忽略。`flutter clean` 会清理构建目录，先把需要的包整理到 `dist/`。
+
+[整理工具](../tool/packages.py)使用 Python 3。先在本机打包 Windows x64，将下载的 ARM64 构建解压到 `build/imports/arm64/`，把 IPA 和同名校验文件放到 `build/imports/ios/`。以版本 0.1.0 为例，在仓库根目录执行以下命令。路径按实际解压位置调整。
+
+```powershell
+python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.0 --android-test build/app/outputs/flutter-apk/app-release.apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
+python -B tool/packages.py --check
+```
+
+| `dist/v0.1.0/` 内的包 | 用途 |
+| --- | --- |
+| `AirSub-v0.1.0-windows-x64.exe` 和 `.zip` | x64 Windows 单文件和解压版 |
+| `AirSub-v0.1.0-windows-arm64.exe` 和 `.zip` | ARM64 Windows 单文件和解压版 |
+| `AirSub-v0.1.0-android-universal-test.apk` | Android 测试签名，包含 ARM64、ARMv7 和 x86_64 |
+| `AirSub-v0.1.0-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
+
+每个包都有同名 `.sha256`，六份摘要汇总到 `SHA256SUMS.txt`。更新单个平台时只传该平台的参数，其余包从当前版本目录读取。导入 Android 包时如配置了 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，工具会调用 Android Build Tools 和 Java 核对包名、版本及调试签名。没有 SDK 时需另外验证签名。`--check` 只检查本地包结构和校验值，整个流程不会创建 Git 标签或上传文件。
+
+下载后可在版本目录中用 `Get-FileHash -Algorithm SHA256 .\AirSub-v0.1.0-windows-x64.exe` 与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验六个包。
+
 ## 按改动选择验证
 
 | 改动 | 推荐命令 |
@@ -94,9 +124,10 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 | 发现、配对、文件传输 | `flutter test --no-pub test/network` |
 | 会话、离线队列、已读、阅后与清理 | `flutter test --no-pub --concurrency=1 test/session` |
 | 布局、键盘、交互、动效 | `flutter test --no-pub --concurrency=1 test/ui` |
-| 独立托盘逻辑 | `dart tool/windows/standby_check.dart` |
+| 独立托盘逻辑与条件导入 | `dart tool/windows/standby_check.dart` |
+| 本地打包与 SHA-256 | `python -B -m unittest discover -s tool -p "test_packages.py"` |
 | iOS 打包辅助工具 | `python -B -m unittest discover -s tool/ios -p "test_*.py"` |
 
-- 跨模块改动建议执行完整套件。桌面窗口测试需要 Windows，原生 iOS 测试需要 Xcode。
+- 跨模块改动建议执行完整套件。Flutter 测试使用界面进程的适配器，改动共享控制器或系统接口后还需单独运行托盘测试。桌面窗口测试需要 Windows，原生 iOS 测试需要 Xcode。
 - `dart run tool/transfer_benchmark.dart 64 5` 使用临时目录和本机回环，双向各预热后测试 5 轮，每轮 64 MiB。计时到接收端落盘应答，并验证内容摘要。结果不代表 Wi-Fi 实际吞吐量。
 - 调整原生通道时，同时核对 Dart 调用、对应平台实现和失败路径。涉及配对、回执、通知或附件时，补一次双端验证并说明使用的是回环、模拟器还是真机。

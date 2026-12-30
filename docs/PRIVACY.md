@@ -6,6 +6,10 @@
 
 ## 配对与网络
 
+Windows 通过[系统网络连接状态接口](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getnetworkconnectivityhintforinterface)读取每张网卡的联网状态。应用不为选网额外访问外部站点，也不修改系统路由。系统状态可能有延迟，缺少状态时仍会参考本地地址和路由。
+
+Android 首次进入只读取授权状态。点击相应按钮后才会请求[局域网访问](https://developer.android.com/privacy-and-security/local-network-permission)、相机或通知权限。查询相机列表不会开启相机。添加图片或文件使用系统选择器，应用不申请全盘读取权限。
+
 | 阶段 | 处理方式 | 使用时注意 |
 | --- | --- | --- |
 | 局域网发现 | Windows 和 Android 通过 UDP 47871 查找设备。iOS 只提供扫码和手动地址 | 发现请求不含聊天正文，但同网设备可能看到地址、设备类型和待配对名称。已配对端在发现阶段使用通用名称 |

@@ -15,15 +15,15 @@ Windows 浅色与 Android 深色预览使用同一段示例会话。点击图片
 
 | 平台 | 支持情况 |
 | --- | --- |
-| Windows | 可构建 x64 桌面版和单文件便携版。提供扫码配对入口、系统通知和轻量托盘 |
-| Android | 支持扫码、附近发现、手动配对和可选后台常驻。当前 Release 使用调试签名 |
+| Windows | 支持 x64 和 ARM64，提供单文件 EXE 和便携 ZIP。自动选择局域网地址，支持系统通知和轻量托盘 |
+| Android | 首次使用可逐项授权。支持扫码、附近发现、手动配对和可选后台常驻。当前 APK 使用测试签名 |
 | iOS | 面向 iOS 15 及以上的 iPhone 和 iPad。已通过 Xcode 编译与模拟器测试，签名安装和真机互传待验证 |
 
-本仓库保存源码、资源和构建脚本。需要安装包时，参阅 [Windows 和 Android 构建步骤](docs/DEVELOPMENT.md)。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。已验证的版本可勾选 `quick_build` 快速打包。详见[iOS 构建与签名](docs/IOS.md)。
+本仓库保存源码、资源和构建脚本。本地安装包和 SHA-256 按版本整理到 `dist/v<版本号>/`，参阅[构建、打包与校验](docs/DEVELOPMENT.md)。Windows ARM64 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 手动构建。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。已验证的版本可勾选 `quick_build` 快速打包。详见[iOS 构建与签名](docs/IOS.md)。
 
 ## 第一次互传
 
-1. 电脑和手机接入同一局域网，打开同频，按系统提示允许局域网访问。
+1. 电脑和手机接入同一局域网，打开同频。Android 在首次引导中允许局域网访问，相机和通知可按需开启。
 2. 手机点「扫码配对」，扫描电脑显示的二维码。在电脑上核对手机名称并确认。也可手动输入电脑地址，在两端核对六位确认码。
 3. 选择设备，输入文字或添加附件。检查输入框上方的暂存内容，点「发送」。
 

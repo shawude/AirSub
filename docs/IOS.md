@@ -4,12 +4,22 @@
 
 同频使用 Flutter 3.50.4，最低支持 iOS 15。Windows 用户可在浏览器中启动云端 Mac 构建。GitHub Actions 和 Codemagic 共用[构建脚本](../tool/ios/build_unsigned.sh)，不要求把签名证书、私钥或描述文件交给构建平台。
 
+## 选完整验证还是快速打包
+
+| 用途 | GitHub Actions | Codemagic | 本地 Mac |
+| --- | --- | --- | --- |
+| 修改了客户端、依赖或原生权限，需要完整验证 | 默认，保持 `quick_build` 关闭 | `ios-unsigned` | `bash tool/ios/build_unsigned.sh` |
+| 已验证同一版客户端，只需再次导出 IPA | 勾选 `quick_build` | `ios-quick` | `bash tool/ios/build_unsigned.sh quick` |
+
+快速打包省去静态分析、Flutter 回归和模拟器启动，仍会执行打包工具测试、权限清单检查和真机编译，并核对应用标识、ARM64、执行权限与 SHA-256。它缩短分到机器后的工作时间，无法保证排队时长。快速打包成功不代表这一轮运行了模拟器测试。
+
 ## 直接在 GitHub 编译
 
-1. 打开 [Actions → iOS · 未签名 IPA](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml)，点击 **Run workflow**。需要有仓库写入权限。
-2. 选择 `main` 分支。默认使用 Apple Silicon Mac。若排队超时，可勾选 `use_intel` 改用标准 Intel Mac，生成的真机包仍需通过 ARM64 校验。应用标识 `bundle_id` 可留空，默认使用 `dev.airsub.airsub`。如果你的描述文件要求匹配另一个标识，只填对应的字符串，例如 `com.example.airsub`。
-3. 点击 **Run workflow** 确认。打开这次运行，查看构建进度和结果。
-4. 成功后，在运行摘要的 **Artifacts** 中下载 `AirSub-iOS-unsigned`，解压得到 `AirSub-iOS-unsigned.ipa` 和 `AirSub-iOS-unsigned.ipa.sha256`。下载需登录 GitHub。
+1. 打开 [Actions → iOS · 未签名 IPA](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml)，点击 **Run workflow**，选择 `main`。需要有仓库写入权限。
+2. 根据上表选择是否勾选 `quick_build`。默认使用 Apple Silicon Mac。若排队超时，可勾选 `use_intel` 改用标准 Intel Mac，输出仍为 ARM64 真机包。
+3. 应用标识 `bundle_id` 可留空，默认使用 `dev.airsub.airsub`。如果描述文件要求另一个标识，只填对应的字符串，例如 `com.example.airsub`。
+4. 点击 **Run workflow** 确认。在新运行的详情页查看当前执行步骤。
+5. 成功后，在运行摘要的 **Artifacts** 中下载 `AirSub-iOS-unsigned`，解压得到 `AirSub-iOS-unsigned.ipa` 和 `AirSub-iOS-unsigned.ipa.sha256`。下载需登录 GitHub。
 
 [GitHub 工作流](../.github/workflows/ios-unsigned.yml)仅手动触发，使用标准 macOS 构建机。推送代码不会启动构建，不会发布 GitHub Release。只上传上述两个文件，**产物保留 1 天**。到期前请下载到本地。
 
@@ -17,11 +27,12 @@
 
 ## 使用 Codemagic
 
-如已使用 GitHub Actions，可以跳过本节。
+当 GitHub 的 Mac 排队较长时，也可以切换到另一家构建平台。两边独立分配机器，通常只需选一个平台运行。
 
-1. 在 [Codemagic](https://codemagic.io/apps) 中选择 **Add application**，添加 [shawude/AirSub](https://github.com/shawude/AirSub)。通过 GitHub 应用接入时只授权所需仓库，参见[官方接入说明](https://docs.codemagic.io/getting-started/adding-apps/)。
-2. 选择 Flutter 项目，使用根目录的 [codemagic.yaml](../codemagic.yaml)。如需覆盖应用标识，设置 `IOS_BUNDLE_ID` 环境变量。
-3. 在 **Start new build** 中选择 `main` 分支和 `ios-unsigned` 工作流。构建完成后下载 IPA 和校验文件。Codemagic 配置还保留了测试日志和模拟器明暗截图。
+1. 打开 [Codemagic Applications](https://codemagic.io/apps)，点击 **Add application**。
+2. 公开仓库可选 **HTTPS/SSH**，填 `https://github.com/shawude/AirSub.git` 并选择 **Public repository**。私有仓库可通过 GitHub 应用接入，只授权所需仓库，详见[官方接入说明](https://docs.codemagic.io/getting-started/adding-apps/)。
+3. 选择 Flutter 项目，使用根目录的 [codemagic.yaml](../codemagic.yaml)。如需覆盖应用标识，设置 `IOS_BUNDLE_ID` 环境变量。
+4. 在 **Start new build** 中选择 `main` 分支，再选 `ios-quick` 或 `ios-unsigned`。完成后下载 IPA 和校验文件。只有完整流程会生成并在 Codemagic 保留测试日志和模拟器截图。GitHub 的 1 天保留设置不适用于其他平台。
 
 ## 在 Windows 校验并自行签名
 
@@ -36,7 +47,7 @@ Write-Output 'IPA 校验通过'
 
 确认来源和摘要后，用自己的签名工具为内嵌框架和应用签名，再安装到匹配描述文件的设备。未签名 IPA 无法直接安装。覆盖安装时应保持相同的应用标识、签名团队和钥匙串访问组。
 
-## 云端验证与产物
+## 完整验证与产物
 
 | 环节 | 实际操作 | 输出或判定 |
 | --- | --- | --- |
@@ -56,7 +67,7 @@ Write-Output 'IPA 校验通过'
 | 修复已推送，任务仍报同一个错误 | [重新运行旧任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)会使用原提交。要使用修复后的代码，请在工作流首页选择 `main` 并点 **Run workflow**，核对新记录的提交号 |
 | 任务排队后取消，提示 `The job was not acquired` | 构建机没有接到任务。确认旧任务已经结束，再从 **Run workflow** 切换 `use_intel` 重试，无需改签名信息 |
 | GitHub 下载项已过期 | 再次手动构建，并在 1 天内下载 |
-| Codemagic 看不到 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
+| Codemagic 看不到 `ios-quick` 或 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
 | 找不到可用的模拟器 | 检查 macOS 构建机的 Xcode 和 iOS Simulator 运行时 |
 | 原生测试或冷启动失败 | 先查看运行日志中的首条错误。确认相机、局域网权限说明和 Keychain 初始化 |
 | 已编译但没拿到 IPA | 检查真机目标构建与[打包校验](../tool/ios/apple_build.py)。模拟器应用不能打包为真机 IPA |
@@ -70,7 +81,7 @@ Write-Output 'IPA 校验通过'
 IOS_BUNDLE_ID=com.example.airsub bash tool/ios/build_unsigned.sh
 ```
 
-使用 [Runner.xcworkspace](../ios/Runner.xcworkspace) 在 Xcode 手工调试时，可在忽略提交的 `ios/Flutter/Local.xcconfig` 写入 `AIRSUB_BUNDLE_ID = com.example.airsub`。云端脚本仅在指定 `IOS_BUNDLE_ID` 时临时覆盖该值。
+使用 [Runner.xcworkspace](../ios/Runner.xcworkspace) 在 Xcode 手工调试时，可在忽略提交的 `ios/Flutter/Local.xcconfig` 写入 `AIRSUB_BUNDLE_ID = com.example.airsub`。云端脚本仅在指定 `IOS_BUNDLE_ID` 时临时覆盖该值。如果本地覆盖了默认标识，运行快速模式时也请传入相同的 `IOS_BUNDLE_ID`。
 
 ## Windows 本地检查
 

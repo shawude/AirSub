@@ -84,7 +84,7 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 ## iOS
 
-从 [GitHub Actions](../.github/workflows/ios-unsigned.yml) 或 [Codemagic](../codemagic.yaml) 手动启动未签名构建。两者共用 macOS 脚本，执行 Flutter 检查、原生测试、模拟器冷启动和真机目标打包。详见 [iOS 构建与真机验收](IOS.md)。Windows 上的目标资源编译无法验证 Apple SDK 或生成可安装的应用。
+从 [GitHub Actions](../.github/workflows/ios-unsigned.yml) 或 [Codemagic](../codemagic.yaml) 手动启动未签名构建。两者共用 macOS 脚本。完整模式包含 Flutter 检查、原生测试与模拟器冷启动。对已验证的客户端，可在 GitHub 勾选 `quick_build` 或在 Codemagic 选择 `ios-quick`，直接执行打包工具自测和真机包构建。详见 [iOS 构建与真机验收](IOS.md)。Windows 上的目标资源编译无法验证 Apple SDK 或生成可安装的应用。
 
 ## 按改动选择验证
 

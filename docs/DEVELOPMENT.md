@@ -16,7 +16,7 @@ flutter analyze --no-pub
 flutter test --no-pub --concurrency=1
 ```
 
-仓库为私有，克隆前需要相应的 GitHub 访问权限。如果 Git 设置过地址重写，先用 `git ls-remote --get-url https://github.com/shawude/AirSub.git` 检查实际目标，避免把私有仓库交给第三方镜像。
+如果 Git 设置过地址重写，先用 `git ls-remote --get-url https://github.com/shawude/AirSub.git` 检查实际目标，避免把私有仓库交给第三方镜像。
 
 开发和云端构建使用 Flutter **3.50.4**，对应 Dart **3.14.4**。优先使用 Flutter 自带的 Dart。版本约束见 [pubspec.yaml](../pubspec.yaml)，已解析的依赖版本见 [pubspec.lock](../pubspec.lock)。
 
@@ -24,7 +24,7 @@ flutter test --no-pub --concurrency=1
 | --- | --- | --- |
 | Windows x64 | Windows、Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK | [环境准备](https://docs.flutter.dev/platform-integration/windows/setup) |
 | Android | Android SDK 37、支持 Java 17 的 JDK、NDK。当前 Flutter 默认使用 NDK 28.2.13676358，最低系统 API 为 24 | [环境准备](https://docs.flutter.dev/platform-integration/android/setup) · [项目配置](../android/app/build.gradle.kts) |
-| iPhone 和 iPad | macOS、Xcode、iOS 模拟器运行时，或配置好的 Codemagic 构建机 | [云端与本地构建步骤](IOS.md) |
+| iPhone 和 iPad | GitHub Actions、Codemagic，或安装 Xcode 和模拟器运行时的 Mac | [云端与本地构建步骤](IOS.md) |
 
 ## 目录与职责
 
@@ -84,7 +84,7 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 ## iOS
 
-[Codemagic 工作流](../codemagic.yaml)的标识为 `ios-unsigned`。它在 macOS 上执行 Flutter 检查、原生测试、模拟器冷启动和真机目标打包。详见 [iOS 构建与真机验收](IOS.md)。Windows 上的目标资源编译无法验证 Apple SDK 或生成可安装的应用。
+从 [GitHub Actions](../.github/workflows/ios-unsigned.yml) 或 [Codemagic](../codemagic.yaml) 手动启动未签名构建。两者共用 macOS 脚本，执行 Flutter 检查、原生测试、模拟器冷启动和真机目标打包。详见 [iOS 构建与真机验收](IOS.md)。Windows 上的目标资源编译无法验证 Apple SDK 或生成可安装的应用。
 
 ## 按改动选择验证
 

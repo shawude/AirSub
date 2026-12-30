@@ -2,24 +2,39 @@
 
 [项目首页](../README.md) · [开发与构建](DEVELOPMENT.md) · [数据与隐私](PRIVACY.md)
 
-同频使用 Flutter 3.50.4，iPhone 和 iPad 最低支持 iOS 15。工程入口在 [Runner.xcworkspace](../ios/Runner.xcworkspace)，云端工作流在 [codemagic.yaml](../codemagic.yaml)。签名证书、私钥和描述文件留在自己的签名环境中。
+同频使用 Flutter 3.50.4，最低支持 iOS 15。Windows 用户可在浏览器中启动云端 Mac 构建。GitHub Actions 和 Codemagic 共用[构建脚本](../tool/ios/build_unsigned.sh)，不要求把签名证书、私钥或描述文件交给构建平台。
 
-## 在 Windows 上启动云端构建
+## 直接在 GitHub 编译
 
-**本机不需要安装 Xcode。** 使用浏览器操作 Codemagic，由云端 Mac 编译应用。工作流只生成未签名包，不读取或上传个人签名材料。
+1. 打开 [Actions → iOS · 未签名 IPA](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml)，点击 **Run workflow**。需要有仓库写入权限。
+2. 选择 `main` 分支。应用标识 `bundle_id` 可留空，默认使用 `dev.airsub.airsub`。如果你的描述文件要求匹配另一个标识，只填对应的字符串，例如 `com.example.airsub`。
+3. 点击 **Run workflow** 确认。打开这次运行，查看构建进度和结果。
+4. 成功后，在运行摘要的 **Artifacts** 中下载 `AirSub-iOS-unsigned`，解压得到 `AirSub-iOS-unsigned.ipa` 和 `AirSub-iOS-unsigned.ipa.sha256`。下载需登录 GitHub。
 
-1. 在 [Codemagic](https://codemagic.io/) 进入 **Applications → Add application**，选 GitHub。授权时只选择需要构建的私有仓库 [shawude/AirSub](https://github.com/shawude/AirSub)。首次连接可参考[添加 GitHub 应用](https://docs.codemagic.io/partials/github/)。
-2. 选择 Flutter 项目，使用仓库根目录的 [codemagic.yaml](../codemagic.yaml)。在 **Start new build** 中选择 `main` 分支和 `ios-unsigned` 工作流。没有设置推送触发、定时触发或自动发布。
-3. 核对应用标识。默认值为 `dev.airsub.airsub`。如果描述文件使用其他标识，在构建环境中设置 `IOS_BUNDLE_ID`，例如 `com.example.airsub`。这里只填写标识字符串。
-4. 手动开始构建。成功后在构建产物中下载 `AirSub-iOS-unsigned.ipa` 和 `AirSub-iOS-unsigned.ipa.sha256`，同时检查两张模拟器截图和测试日志。
-5. 在本地核对摘要后，用自己的签名工具对内嵌框架和应用签名，再安装到匹配描述文件的设备。未签名 IPA 无法直接安装。覆盖安装时应保持相同的应用标识、签名团队和钥匙串访问组。
+[GitHub 工作流](../.github/workflows/ios-unsigned.yml)仅手动触发，使用标准 macOS 构建机。推送代码不会启动构建，不会发布 GitHub Release。只上传上述两个文件，**产物保留 1 天**。到期前请下载到本地。
 
-Windows 可用以下命令计算下载文件的摘要，与随包的校验文件比对。
+> 公开仓库中，登录 GitHub 且有读取权限的用户可以[下载构建产物](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。不要在输入框中填写密钥或个人信息。一天的期限仅适用于这份产物，运行日志和别人保存的副本另行管理。
+
+## 使用 Codemagic
+
+如已使用 GitHub Actions，可以跳过本节。
+
+1. 在 [Codemagic](https://codemagic.io/apps) 中选择 **Add application**，添加 [shawude/AirSub](https://github.com/shawude/AirSub)。通过 GitHub 应用接入时只授权所需仓库，参见[官方接入说明](https://docs.codemagic.io/getting-started/adding-apps/)。
+2. 选择 Flutter 项目，使用根目录的 [codemagic.yaml](../codemagic.yaml)。如需覆盖应用标识，设置 `IOS_BUNDLE_ID` 环境变量。
+3. 在 **Start new build** 中选择 `main` 分支和 `ios-unsigned` 工作流。构建完成后下载 IPA 和校验文件。Codemagic 配置还保留了测试日志和模拟器明暗截图。
+
+## 在 Windows 校验并自行签名
+
+将 IPA 和校验文件放在同一目录，在此目录中打开 PowerShell。
 
 ```powershell
-Get-FileHash -LiteralPath .\AirSub-iOS-unsigned.ipa -Algorithm SHA256
-Get-Content -LiteralPath .\AirSub-iOS-unsigned.ipa.sha256
+$expected = ((Get-Content -LiteralPath .\AirSub-iOS-unsigned.ipa.sha256 -Raw) -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath .\AirSub-iOS-unsigned.ipa -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'IPA SHA-256 不匹配，请重新下载并检查来源' }
+Write-Output 'IPA 校验通过'
 ```
+
+确认来源和摘要后，用自己的签名工具为内嵌框架和应用签名，再安装到匹配描述文件的设备。未签名 IPA 无法直接安装。覆盖安装时应保持相同的应用标识、签名团队和钥匙串访问组。
 
 ## 云端验证与产物
 
@@ -27,19 +42,21 @@ Get-Content -LiteralPath .\AirSub-iOS-unsigned.ipa.sha256
 | --- | --- | --- |
 | Flutter | 解析依赖，静态分析，运行单元、组件与回环通信测试 | 失败时停止 |
 | 原生代码 | 新建临时 iPhone 模拟器，编译 Debug 工程，执行 RunnerTests | `RunnerTests.log` 包括钥匙串、私密文件边界和媒体命名测试 |
-| 冷启动 | 重装模拟器应用，检查进程、密钥文件和历史库初始化 | 保存 `iPhone-light.png` 和 `iPhone-dark.png`，供人工核对 |
+| 冷启动 | 重装模拟器应用，检查进程、密钥文件和历史库初始化 | 生成 `iPhone-light.png` 和 `iPhone-dark.png`，仅 Codemagic 将其作为产物保留 |
 | 真机目标 | 执行 `flutter build ios --release --no-codesign --no-pub` | 输出 `build/ios/iphoneos/Runner.app` |
 | 打包 | 检查 iPhoneOS、ARM64、主程序、资源、内嵌框架、执行权限和签名材料 | 生成 `build/airsub-ios/AirSub-iOS-unsigned.ipa` 及 SHA-256 |
 
-[构建脚本](../tool/ios/build_unsigned.sh)只删除本次创建的临时模拟器。运行日志和截图可帮助排查故障。截图需要人工核对布局。拿到 IPA 后，仍需签名安装和局域网真机验收。
+[构建脚本](../tool/ios/build_unsigned.sh)只删除本次创建的临时模拟器。运行日志和截图可帮助排查故障。GitHub 上可直接查看步骤日志，截图与单独的日志文件只在 Codemagic 构建中发布。拿到 IPA 后，仍需签名安装和局域网真机验收。
 
 ### 构建失败时
 
 | 现象 | 检查位置 |
 | --- | --- |
-| 看不到 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
+| GitHub 上没有 **Run workflow** | 打开对应工作流页面，确认 Actions 已启用、默认分支含工作流文件且账号有写入权限 |
+| GitHub 下载项已过期 | 再次手动构建，并在 1 天内下载 |
+| Codemagic 看不到 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
 | 找不到可用的模拟器 | 检查 macOS 构建机的 Xcode 和 iOS Simulator 运行时 |
-| 原生测试或冷启动失败 | 先查看构建日志中的首条错误、`RunnerTests.log` 及已生成的截图。确认相机、局域网权限说明和 Keychain 初始化 |
+| 原生测试或冷启动失败 | 先查看运行日志中的首条错误。确认相机、局域网权限说明和 Keychain 初始化 |
 | 已编译但没拿到 IPA | 检查真机目标构建与[打包校验](../tool/ios/apple_build.py)。模拟器应用不能打包为真机 IPA |
 | 签名后不能安装或覆盖 | 核对描述文件、设备、应用标识与签名身份。重要文件未另存前不要卸载旧版 |
 
@@ -51,7 +68,7 @@ Get-Content -LiteralPath .\AirSub-iOS-unsigned.ipa.sha256
 IOS_BUNDLE_ID=com.example.airsub bash tool/ios/build_unsigned.sh
 ```
 
-在 Xcode 手工调试时，可在忽略提交的 `ios/Flutter/Local.xcconfig` 写入 `AIRSUB_BUNDLE_ID = com.example.airsub`。云端脚本仅在指定 `IOS_BUNDLE_ID` 时临时覆盖该值。
+使用 [Runner.xcworkspace](../ios/Runner.xcworkspace) 在 Xcode 手工调试时，可在忽略提交的 `ios/Flutter/Local.xcconfig` 写入 `AIRSUB_BUNDLE_ID = com.example.airsub`。云端脚本仅在指定 `IOS_BUNDLE_ID` 时临时覆盖该值。
 
 ## Windows 本地检查
 

@@ -19,7 +19,7 @@ Windows 浅色与 Android 深色预览使用同一段示例会话。点击图片
 | Android | 支持扫码、附近发现、手动配对和可选后台常驻。当前 Release 使用调试签名 |
 | iOS | 已接入 iOS 15 及以上的 iPhone 和 iPad 工程。支持扫码或手动直连，待 Xcode 编译和真机验收 |
 
-本仓库保存源码、资源和构建脚本。需要安装包时，参阅 [Windows 和 Android 构建步骤](docs/DEVELOPMENT.md)或[在 Windows 上启动 iOS 云端构建](docs/IOS.md)。
+本仓库保存源码、资源和构建脚本。需要安装包时，参阅 [Windows 和 Android 构建步骤](docs/DEVELOPMENT.md)。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。详见[iOS 构建与签名](docs/IOS.md)。
 
 ## 第一次互传
 

@@ -66,7 +66,9 @@ class LocalVault {
           if (sealed.length <= 32 || sealed.length > 16384) {
             throw const VaultUnavailable();
           }
-          opened = await unwrap(sealed);
+          // Flutter may return a read-only platform-message buffer. Wipe
+          // an owned copy, never mutate the native transport's view.
+          opened = Uint8List.fromList(await unwrap(sealed));
           if (opened.length != raw.length) throw const VaultUnavailable();
           for (var i = 0; i < raw.length; ++i) {
             if (raw[i] != opened[i]) throw const VaultUnavailable();
@@ -79,7 +81,7 @@ class LocalVault {
       }
       final len = await file.length();
       if (len <= 32 || len > 16384) throw const VaultUnavailable();
-      final key = await unwrap(await file.readAsBytes());
+      final key = Uint8List.fromList(await unwrap(await file.readAsBytes()));
       if (key.length != 32) throw const VaultUnavailable();
       return LocalVault._(key);
     } on VaultUnavailable {

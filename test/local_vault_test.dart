@@ -65,6 +65,18 @@ void main() {
     expect(read.process(current.sublist(13)), orderedEquals(sample));
     vault.dispose();
   });
+  test('首次解封时原生通道交回只读字节也能直接启动并安全释放', () async {
+    final vault = await LocalVault.open(
+      root,
+      wrap: host.protect,
+      unwrap: (bytes) async =>
+          (await host.unprotect(bytes)).asUnmodifiableView(),
+    );
+    final checked = vault.sealJson('cold start', 'history.record');
+    expect(vault.readJson(checked, 'history.record'), 'cold start');
+    vault.dispose();
+  });
+
   test('首次托管前先确认系统能解开，重启后同一安装可解锁', () async {
     final vault = await host.open(root);
     final data = <String, Object>{'value': '普通消息 · 资料集', 'n': 123};

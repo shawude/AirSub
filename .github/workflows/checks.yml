@@ -55,6 +55,9 @@ jobs:
       - name: 独立托盘配对与重连
         run: dart tool/windows/standby_check.dart
 
+      - name: 检查 Windows 单文件启动器的缓存清理
+        run: .\tool\windows\test_runtime.ps1
+
       - name: 校验分发工具
         run: python -B -m unittest discover -s tool -p "test_packages.py"
 

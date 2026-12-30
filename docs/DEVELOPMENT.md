@@ -56,7 +56,7 @@ flutter build windows --release
 
 Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `build\windows\arm64\runner\Release`。界面和托盘使用同一架构。手工复制时保留整个目录，包括 `data`、托盘进程和 DLL。
 
-### 生成单文件 EXE 和便携 ZIP
+### 生成单文件 EXE
 
 在项目根目录用 PowerShell 运行[本机打包脚本](../tool/windows/build_packages.ps1)。脚本读取已保存的本地代码，按需用临时盘符处理中文路径，在 `build/` 内隔离编译，测试网卡优先级、托盘加密存储和回环传输。成功后自动清理本次中间目录。用 `-Offline` 只从本机恢复 Dart 依赖，`-KeepBuild` 可保留本轮构建目录。
 
@@ -64,16 +64,22 @@ Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `buil
 .\tool\windows\build_packages.ps1
 ```
 
-如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.1 为例，`-Architecture` 用于校验产物，不会跨架构编译。
+如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.2 为例，`-Architecture` 用于校验产物，不会跨架构编译。
 
 ```powershell
-.\tool\windows\package.ps1 -Architecture x64 -IncludeRuntime -IncludeZip
-.\dist\v0.1.1\Windows\AirSub-v0.1.1-windows-x64.exe --verify
+.\tool\windows\package.ps1 -Architecture x64 -IncludeRuntime
+.\dist\v0.1.2\Windows\AirSub-v0.1.2-windows-x64.exe --verify
 ```
 
-脚本从 Visual Studio 选择目标架构的 VC++ 运行库，逐个校验程序、DLL 和 Dart 快照，生成 EXE、ZIP 和各自的 `.sha256`。单文件启动器依赖 .NET Framework，ARM64 使用支持原生 Arm64 的 [4.8.1](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/)。`--verify` 只测试解包，不启动聊天会话。
+脚本从 Visual Studio 选择目标架构的 VC++ 运行库，逐个校验程序、DLL 和 Dart 快照，每种架构只输出单文件 EXE 和同名 `.sha256`，运行文件内嵌在 EXE 中。单文件启动器依赖 .NET Framework，ARM64 使用支持原生 Arm64 的 [4.8.1](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/)。`--verify` 只测试解包，不启动聊天会话，也不访问本机运行缓存。
 
-没有 ARM64 电脑时，可在 [Windows · ARM64](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 点「Run workflow」。[工作流](../.github/workflows/windows-arm64.yml)只接受手动触发，在 Windows 11 ARM64 上编译和验证，临时产物保留 1 天。下载并解压后，含有 EXE、ZIP 和两份校验文件的目录可以直接传给 `--windows-arm64`。
+没有 ARM64 电脑时，可在 [Windows · ARM64](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 点「Run workflow」。[工作流](../.github/workflows/windows-arm64.yml)只接受手动触发，在 Windows 11 ARM64 上编译和验证，临时产物保留 1 天。下载 GitHub 构建产物后，含有 EXE 和同名校验文件的目录可以直接传给 `--windows-arm64`。
+
+### 单文件启动器的缓存清理
+
+[启动器](../tool/windows/Portable.cs)用内嵌运行包摘要的前 24 个十六进制字符区分构建。成功启动客户端后，[缓存维护逻辑](../tool/windows/RuntimeCache.cs)在缓存目录内记录包内文件的相对路径、摘要和启动时间。保留当前构建及最近启动的另一个构建。旧启动器没有使用记录，首次迁移时按目录创建时间选择保留项。
+
+清理前逐个核对运行目录，独占检查全部文件。主进程或托盘仍在运行、另一个启动器正在解压、目录含链接、文件被修改或存在未知内容时，跳过整份缓存。清理失败不影响启动，后续启动再试。可在 Windows 上运行 `.\tool\windows\test_runtime.ps1`，在隔离目录复测版本切换、旧版迁移、文件占用、链接和用户数据保护。
 
 ### 窗口和托盘如何交接
 
@@ -108,27 +114,27 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 版本来自 [pubspec.yaml](../pubspec.yaml)。本机临时文件放在 `build/`，归档和本机工具分别放在 `artifacts/` 和 `work/`。这三个目录和 `dist/` 都由 Git 忽略。`flutter clean` 会清理构建目录，先把需要的包整理到 `dist/`。
 
-[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 8 个包。以版本 0.1.1 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将 ARM64 构建解压后，把直接包含 EXE、ZIP 和两份 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
+[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 6 个包。以版本 0.1.2 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将直接包含 ARM64 EXE 和同名 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
 
 ```powershell
-python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.1/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
+python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.2/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
 python -B tool/packages.py --check
 ```
 
-| `dist/v0.1.1/` 内的相对路径 | 用途 |
+| `dist/v0.1.2/` 内的相对路径 | 用途 |
 | --- | --- |
-| `Windows/AirSub-v0.1.1-windows-x64.exe` 和同名 `.zip` | x64 Windows 单文件和解压版 |
-| `Windows/AirSub-v0.1.1-windows-arm64.exe` 和同名 `.zip` | ARM64 Windows 单文件和解压版 |
-| `Android/AirSub-v0.1.1-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
-| `Android/AirSub-v0.1.1-android-arm64-v8a-test.apk` | Android ARM64 分包 |
-| `Android/AirSub-v0.1.1-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
-| `iOS/AirSub-v0.1.1-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
+| `Windows/AirSub-v0.1.2-windows-x64.exe` | x64 Windows 单文件程序 |
+| `Windows/AirSub-v0.1.2-windows-arm64.exe` | ARM64 Windows 单文件程序 |
+| `Android/AirSub-v0.1.2-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
+| `Android/AirSub-v0.1.2-android-arm64-v8a-test.apk` | Android ARM64 分包 |
+| `Android/AirSub-v0.1.2-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
+| `iOS/AirSub-v0.1.2-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
 
-每个包旁有一份同名 `.sha256`，版本目录中的 `SHA256SUMS.txt` 汇总 8 个包的相对路径和摘要。整理工具还会创建预留的 `Linux/` 目录，其中的文件不计入清单。更新单个平台时只传该平台的参数，其余包从当前版本目录读取。只在本机打包 Windows 时，无需运行跨平台整理工具。
+每个包旁有一份同名 `.sha256`，版本目录中的 `SHA256SUMS.txt` 汇总 6 个包的相对路径和摘要。整理工具还会创建预留的 `Linux/` 目录，其中的文件不计入清单。更新单个平台时只传该平台的参数，其余包从当前版本目录读取。只在本机打包 Windows 时，无需运行跨平台整理工具。
 
 导入 Android 包时，如果 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指向的 SDK 包含可用的 Build Tools，工具会调用 Android Build Tools 和 Java 核对包名、版本及调试签名，并检查三个 APK 的签名证书是否一致。缺少这些工具时需另行核对。`--check` 仅读取已整理目录，检查包结构、平台目录和校验值，不执行导入或上传。
 
-在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.1-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 8 个包。
+在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.2-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
 
 ## 系统日志约定
 
@@ -164,6 +170,7 @@ flutter test --no-pub --concurrency=1 test/network/lan_link_test.dart test/ui/pa
 | 会话、离线队列、已读、阅后与清理 | `flutter test --no-pub --concurrency=1 test/session` |
 | 布局、键盘、交互、动效 | `flutter test --no-pub --concurrency=1 test/ui` |
 | 粒子系统和调试面板 | `flutter test --no-pub test/particles` |
+| Windows 运行缓存与启动器 | `.\tool\windows\test_runtime.ps1` |
 | 独立托盘逻辑与条件导入 | `dart tool/windows/standby_check.dart` |
 | 本地打包与 SHA-256 | `python -B -m unittest discover -s tool -p "test_packages.py"` |
 | iOS 打包辅助工具 | `python -B -m unittest discover -s tool/ios -p "test_*.py"` |

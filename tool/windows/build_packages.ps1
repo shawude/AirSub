@@ -1,4 +1,4 @@
-# Build and validate both portable packages using the host architecture.
+# Build and validate the single-file EXE using the host architecture.
 # Keep intermediate files inside this checkout, even when its path is non-ASCII.
 [CmdletBinding()]
 param(
@@ -15,6 +15,7 @@ python -B "$repo\tool\prepare_emoji.py" @flags
 if ($LASTEXITCODE) { throw 'Pairing artwork check failed.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -notin 'x64', 'arm64') { throw "Unsupported Windows host: $arch" }
+& "$PSScriptRoot\test_runtime.ps1"
 if (!$Flutter) { $Flutter = (Get-Command flutter.bat -CommandType Application).Source }
 $flutterBin = Split-Path -LiteralPath (Resolve-Path -LiteralPath $Flutter).Path
 $sdk = Split-Path -LiteralPath $flutterBin
@@ -90,7 +91,7 @@ try {
         $release = (Resolve-Path -LiteralPath "$build\runner\Release").Path
         & "$sdk\bin\cache\dart-sdk\bin\dart.exe" tool/windows/standby_check.dart $release
         if ($LASTEXITCODE) { throw 'Native storage and transfer checks failed.' }
-        & "$PSScriptRoot\package.ps1" -Architecture $arch -ReleaseDirectory $release -IncludeRuntime -IncludeZip
+        & "$PSScriptRoot\package.ps1" -Architecture $arch -ReleaseDirectory $release -IncludeRuntime
     } finally {
         Pop-Location
     }

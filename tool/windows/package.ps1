@@ -4,8 +4,7 @@ param(
     [string]$ReleaseDirectory,
     [string]$Destination,
     [ValidateSet('x64', 'arm64')][string]$Architecture,
-    [switch]$IncludeRuntime,
-    [switch]$IncludeZip
+    [switch]$IncludeRuntime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,7 +102,8 @@ if ($Architecture -eq 'arm64') {
 $folder = [IO.Path]::GetDirectoryName($out)
 [void][IO.Directory]::CreateDirectory($folder)
 $temp = Join-Path $folder ('AirSub-' + [Guid]::NewGuid().ToString('N'))
-$bundle = $temp + '.zip'
+# The launcher's private resource is temporary. Only the EXE is distributed.
+$bundle = $temp + '.payload'
 $launcher = $temp + '.exe'
 $metadata = $temp + '.cs'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -117,24 +117,16 @@ try {
         $zip.Dispose()
     }
     [IO.File]::WriteAllText($metadata, ('[assembly: System.Reflection.AssemblyVersion("' + $assemblyVersion + '")]'), [Text.Encoding]::ASCII)
-    & $compiler /nologo /target:winexe "/platform:$Architecture" @defines /optimize+ /codepage:65001 "/out:$launcher" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs" "$metadata"
+    & $compiler /nologo /target:winexe "/platform:$Architecture" @defines /optimize+ /codepage:65001 "/out:$launcher" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs" "$PSScriptRoot\RuntimeCache.cs" "$metadata"
     if ($LASTEXITCODE) { throw 'Windows package compilation failed' }
     Assert-AirSubBinaryArchitecture -Path $launcher -Architecture $Architecture
     $check = Start-Process -FilePath $launcher -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
     if ($check.ExitCode) { throw 'Windows package extraction check failed' }
 
-    $artifacts = @($out)
     Copy-Item -LiteralPath $launcher -Destination $out -Force
-    if ($IncludeZip) {
-        $zipPath = [IO.Path]::ChangeExtension($out, '.zip')
-        Copy-Item -LiteralPath $bundle -Destination $zipPath -Force
-        $artifacts += $zipPath
-    }
-    foreach ($item in $artifacts) {
-        $digest = (Get-FileHash -LiteralPath $item -Algorithm SHA256).Hash.ToLowerInvariant()
-        [IO.File]::WriteAllText("$item.sha256", "$digest  $([IO.Path]::GetFileName($item))`n", [Text.Encoding]::ASCII)
-        Get-Item -LiteralPath $item
-    }
+    $digest = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$out.sha256", "$digest  $([IO.Path]::GetFileName($out))`n", [Text.Encoding]::ASCII)
+    Get-Item -LiteralPath $out
 } finally {
     foreach ($item in $bundle,$launcher,$metadata) {
         if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item }

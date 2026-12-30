@@ -1,6 +1,7 @@
 """Collect or verify local AirSub packages. This tool never contacts GitHub."""
 import argparse
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import plistlib
@@ -59,12 +60,44 @@ def check_pe(data, arch, name):
           struct.unpack_from("<H", data, offset + 24)[0] == 0x20B, f"Wrong PE target: {name}")
 
 
-def check_windows(exe, bundle, arch):
+def windows_payload(image):
+    """Read the sole length-prefixed .NET resource without running the EXE.
+
+    PE32+ data directory 14 points to the CLR header. Its Resources entry
+    identifies the payload even when the launcher has an icon or signature
+    following it. An unrelated ZIP appended to the executable is ignored.
+    """
+    pe, = struct.unpack_from("<I", image, 60)
+    count, = struct.unpack_from("<H", image, pe + 6)
+    optional = pe + 24
+    header_size, = struct.unpack_from("<H", image, pe + 20)
+    check(header_size >= 112 + 15 * 8, "Missing CLR data directory")
+
+    def locate(rva, size):
+        for i in range(count):
+            section = optional + header_size + i * 40
+            address, length, raw = struct.unpack_from("<III", image, section + 12)
+            delta = rva - address
+            if 0 <= delta and delta + size <= length and raw + delta + size <= len(image):
+                return raw + delta
+        raise ValueError("Invalid Windows resource range")
+
+    clr_rva, clr_size = struct.unpack_from("<II", image, optional + 112 + 14 * 8)
+    check(clr_size >= 32, "Missing CLR header")
+    rva, size = struct.unpack_from("<II", image, locate(clr_rva, clr_size) + 24)
+    check(size > 4, "Missing embedded Windows runtime")
+    start = locate(rva, size)
+    length, = struct.unpack_from("<I", image, start)
+    check(0 < length <= size - 4 and image[start + 4:start + 8] == b"PK\x03\x04",
+          "Invalid embedded Windows runtime")
+    return BytesIO(image[start + 4:start + 4 + length])
+
+
+def check_windows(exe, arch):
     launcher = exe.read_bytes()
     check_pe(launcher, arch, exe.name)
-    check(bundle.read_bytes() in launcher, f"{exe.name} does not contain {bundle.name}")
-    with ZipFile(bundle) as archive:
-        check(archive.testzip() is None, f"Damaged ZIP: {bundle.name}")
+    with ZipFile(windows_payload(launcher)) as archive:
+        check(archive.testzip() is None, f"Damaged embedded runtime: {exe.name}")
         required = {"airsub.exe", "airsub_tray.exe", "airsub_tray.dll", "flutter_windows.dll",
                     "data/app.so", "data/icudtl.dat", "data/flutter_assets/AssetManifest.bin",
                     "vcruntime140.dll", "msvcp140.dll"}
@@ -159,12 +192,10 @@ def collect(args):
     files = {}
     for arch in ("x64", "arm64"):
         folder = getattr(args, f"windows_{arch}") or dest / "Windows"
-        name = f"{prefix}-windows-{arch}"
-        exe, bundle = folder / (name + ".exe"), folder / (name + ".zip")
-        for path in (exe, bundle):
-            check_sidecar(path)
-            files["Windows/" + path.name] = path
-        check_windows(exe, bundle, arch)
+        exe = folder / f"{prefix}-windows-{arch}.exe"
+        check_sidecar(exe)
+        check_windows(exe, arch)
+        files["Windows/" + exe.name] = exe
 
     certificates = set()
     for variant, filename in APK_INPUTS.items():

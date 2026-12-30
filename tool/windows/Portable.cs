@@ -1,10 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
-using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("同频")]
@@ -17,7 +17,7 @@ using System.Windows.Forms;
 
 internal static class Portable
 {
-    private static string Digest(Stream stream)
+    internal static string Digest(Stream stream)
     {
         using (var sha = SHA256.Create())
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
@@ -25,8 +25,10 @@ internal static class Portable
 
     // The embedded release is the only source of files. No network or elevated
     // permissions are needed. Replace a missing or damaged cache file atomically.
-    private static void Prepare(Stream release, string folder)
+    private static SortedDictionary<string, string> Prepare(Stream release, string folder)
     {
+        var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        RuntimeCache.EnsureDirectory(folder);
         using (var zip = new ZipArchive(release, ZipArchiveMode.Read, true))
         {
             string root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
@@ -38,12 +40,22 @@ internal static class Portable
                     throw new InvalidDataException("应用包路径无效。");
                 string expected;
                 using (var source = item.Open()) expected = Digest(source);
+                var relative = path.Substring(root.Length);
+                files.Add(relative, expected);
+                var parent = folder;
+                foreach (var component in Path.GetDirectoryName(relative)
+                    .Split(new[] { Path.DirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    parent = Path.Combine(parent, component);
+                    RuntimeCache.EnsureDirectory(parent);
+                }
                 if (File.Exists(path))
                 {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("运行文件不能是链接。");
                     using (var current = File.OpenRead(path))
                         if (Digest(current) == expected) continue;
                 }
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
                 var pending = path + "." + Guid.NewGuid().ToString("N") + ".part";
                 try
                 {
@@ -64,6 +76,27 @@ internal static class Portable
             !File.Exists(Path.Combine(folder, "airsub_tray.dll")) ||
             !File.Exists(Path.Combine(folder, "data", "app.so")))
             throw new InvalidDataException("同频运行文件不完整。");
+        return files;
+    }
+
+    internal static void Launch(Stream zip, string runtime, Action<string> start)
+    {
+        var version = Digest(zip).Substring(0, 24);
+        zip.Position = 0;
+        RuntimeCache.EnsureDirectory(Path.GetDirectoryName(runtime));
+        RuntimeCache.EnsureDirectory(runtime);
+        var folder = Path.Combine(runtime, version);
+        using (var gate = RuntimeCache.PackageMutex(version))
+        {
+            if (!RuntimeCache.Enter(gate, 30000)) throw new TimeoutException();
+            try
+            {
+                var files = Prepare(zip, folder);
+                start(folder);
+                RuntimeCache.AfterLaunch(runtime, version, files);
+            }
+            finally { gate.ReleaseMutex(); }
+        }
     }
 
     [STAThread]
@@ -74,33 +107,20 @@ internal static class Portable
         {
             using (var zip = Assembly.GetExecutingAssembly().GetManifestResourceStream("AirSub.zip"))
             {
-                var version = Digest(zip).Substring(0, 24);
-                zip.Position = 0;
-                var folder = check
-                    ? Path.Combine(Path.GetTempPath(), "AirSub-verify-" + Guid.NewGuid().ToString("N"))
-                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   "AirSub", "runtime", version);
-                using (var gate = new Mutex(false, @"Local\AirSub-Package-" + version))
+                if (check)
                 {
-                    try { if (!gate.WaitOne(TimeSpan.FromSeconds(30))) throw new TimeoutException(); }
-                    catch (AbandonedMutexException) { }
-                    try
-                    {
-                        Prepare(zip, folder);
-                        if (!check)
-                        {
-                            Process.Start(new ProcessStartInfo(Path.Combine(folder, "airsub.exe")) {
-                                Arguments = args.Length == 1 && args[0] == "--tray" ? "--tray" : "",
-                                WorkingDirectory = folder, UseShellExecute = false
-                            }).Dispose();
-                        }
-                    }
-                    finally
-                    {
-                        gate.ReleaseMutex();
-                        if (check && Directory.Exists(folder)) Directory.Delete(folder, true);
-                    }
+                    var temp = Path.Combine(Path.GetTempPath(), "AirSub-verify-" + Guid.NewGuid().ToString("N"));
+                    try { Prepare(zip, temp); }
+                    finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+                    return 0;
                 }
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (String.IsNullOrEmpty(local)) throw new IOException("找不到本机应用数据目录。");
+                Launch(zip, Path.Combine(local, "AirSub", "runtime"), folder =>
+                    Process.Start(new ProcessStartInfo(Path.Combine(folder, "airsub.exe")) {
+                        Arguments = args.Length == 1 && args[0] == "--tray" ? "--tray" : "",
+                        WorkingDirectory = folder, UseShellExecute = false
+                    }).Dispose());
             }
             return 0;
         }

@@ -1,5 +1,7 @@
 """Offline regression tests for the local package collector."""
+from io import BytesIO
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -29,13 +31,64 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatch"):
             packages.check_sidecar(package)
 
-    def test_verify_rejects_different_embedded_bundle(self):
-        launcher = self.folder / "client.exe"
-        bundle = self.folder / "client.zip"
-        launcher.write_bytes(b"launcher and first archive")
-        bundle.write_bytes(b"second archive")
-        with patch.object(packages, "check_pe"), self.assertRaisesRegex(ValueError, "does not contain"):
-            packages.check_windows(launcher, bundle, "x64")
+    @staticmethod
+    def windows_image(arch, resource=b""):
+        # Minimal PE32+ fixture with one section, a CLR header and one resource.
+        image = bytearray(1024 + len(resource))
+        image[:2] = b"MZ"
+        struct.pack_into("<I", image, 60, 128)
+        machine = {"x64": 0x8664, "arm64": 0xaa64}[arch]
+        struct.pack_into("<4sHH", image, 128, b"PE\0\0", machine, 1)
+        struct.pack_into("<H2xH", image, 148, 240, 0x20b)
+        struct.pack_into("<II", image, 152 + 112 + 14 * 8, 0x2000, 72)
+        struct.pack_into("<III", image, 152 + 240 + 12, 0x2000, len(image) - 512, 512)
+        struct.pack_into("<II", image, 512 + 24, 0x2100, len(resource) + 4)
+        struct.pack_into("<I", image, 768, len(resource))
+        image[772:772 + len(resource)] = resource
+        return image
+
+    def make_launcher(self, path, arch):
+        resource = BytesIO()
+        binary = self.windows_image(arch)
+        machine = 62 if arch == "x64" else 183
+        with ZipFile(resource, "w") as z:
+            for entry in ["airsub.exe", "airsub_tray.exe", "airsub_tray.dll",
+                          "flutter_windows.dll", "vcruntime140.dll", "msvcp140.dll"]:
+                z.writestr(entry, binary)
+            z.writestr("data/app.so", b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", machine))
+            z.writestr("data/icudtl.dat", b"fixture")
+            z.writestr("data/flutter_assets/AssetManifest.bin", b"fixture")
+        path.write_bytes(self.windows_image(arch, resource.getvalue()))
+
+    def test_verify_extracts_runtime_from_clr_resource_without_a_zip_sidecar(self):
+        exe = self.folder / "client.exe"
+        self.make_launcher(exe, "arm64")
+        packages.check_windows(exe, "arm64")
+        with self.assertRaisesRegex(ValueError, "Wrong PE target"):
+            packages.check_windows(exe, "x64")
+        # A valid archive elsewhere in the file cannot hide a bad CLR resource.
+        content = exe.read_bytes()
+        exe.write_bytes(self.windows_image("arm64", b"broken") + content[772:])
+        with self.assertRaisesRegex(ValueError, "Invalid embedded"):
+            packages.check_windows(exe, "arm64")
+        exe.write_bytes(content[:850])
+        with self.assertRaisesRegex(ValueError, "resource range"):
+            packages.check_windows(exe, "arm64")
+
+    def test_rejects_corrupt_embedded_runtime_and_mismatched_machine(self):
+        exe = self.folder / "client.exe"
+        self.make_launcher(exe, "x64")
+        data = bytearray(exe.read_bytes())
+        data[data.index(b"fixture")] ^= 1
+        exe.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Damaged embedded"):
+            packages.check_windows(exe, "x64")
+        self.make_launcher(exe, "x64")
+        data = bytearray(exe.read_bytes())
+        struct.pack_into("<H", data, 132, 0xaa64)
+        exe.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Wrong PE target"):
+            packages.check_windows(exe, "arm64")
 
     def test_rejects_wrong_flutter_snapshot_architecture(self):
         header = b"\x7fELF\x02\x01" + bytes(12) + (183).to_bytes(2, "little")
@@ -78,19 +131,19 @@ class PackageTests(unittest.TestCase):
         expected = {"iOS/AirSub-v1.2.3-ios-arm64-unsigned.ipa"}
         expected.update(f"Android/AirSub-v1.2.3-android-{abi}-test.apk"
                         for abi in ("armeabi-v7a", "arm64-v8a", "all"))
+        ipa.write_bytes(b"unsigned")
         inputs = [ipa]
         for arch, folder in (("x64", dest / "Windows"), ("arm64", self.folder)):
-            for extension in ("exe", "zip"):
-                name = f"AirSub-v1.2.3-windows-{arch}.{extension}"
-                inputs.append(folder / name)
-                expected.add("Windows/" + name)
+            name = f"AirSub-v1.2.3-windows-{arch}.exe"
+            self.make_launcher(folder / name, arch)
+            inputs.append(folder / name)
+            expected.add("Windows/" + name)
         for file in inputs:
-            file.write_bytes(file.name.encode("ascii"))
             file.with_name(file.name + ".sha256").write_bytes(packages.line(file).encode("ascii"))
 
         # Exercise the CLI with x64 already packaged locally, as in the build guide.
         with patch.object(packages, "ROOT", self.folder), patch("sys.stdout"), \
-                patch.object(packages, "check_windows"), patch.object(packages, "check_ipa"), \
+                patch.object(packages, "check_ipa"), \
                 patch.object(packages, "check_android_build", return_value="same-signer") as signer:
             with patch("sys.argv", ["packages.py", "--windows-arm64", str(self.folder),
                                     "--android-dir", str(self.folder), "--ios-unsigned", str(ipa)]):
@@ -99,6 +152,8 @@ class PackageTests(unittest.TestCase):
                 packages.main()
             self.assertEqual(signer.call_count, 3)
         self.assertEqual(marker.read_bytes(), b"keep")
+        self.assertEqual(len(expected), 6)
+        self.assertFalse(list((dest / "Windows").glob("*.zip*")))
         manifest = (dest / "SHA256SUMS.txt").read_text(encoding="ascii")
         self.assertEqual(manifest, "".join(f"{packages.digest(dest / name)}  {name}\n"
                                            for name in sorted(expected)))

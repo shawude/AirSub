@@ -15,8 +15,6 @@
 #include <vector>
 
 namespace {
-using Value = flutter::EncodableValue;
-
 template <typename Table>
 using TablePtr = std::unique_ptr<Table, decltype(&FreeMibTable)>;
 
@@ -120,12 +118,12 @@ struct Candidate {
   }
 };
 
-flutter::EncodableList Encode(std::vector<Candidate> candidates) {
+std::vector<LanAddress> Encode(std::vector<Candidate> candidates) {
   std::sort(candidates.begin(), candidates.end(),
             [](const Candidate& a, const Candidate& b) {
               return a.Rank() < b.Rank();
             });
-  flutter::EncodableList output;
+  std::vector<LanAddress> output;
   std::set<uint32_t> seen;
   for (const auto& candidate : candidates) {
     if (candidate.kind == Kind::kTapFallback && !output.empty()) break;
@@ -134,17 +132,13 @@ flutter::EncodableList Encode(std::vector<Candidate> candidates) {
     source.s_addr = htonl(candidate.ip);
     char ip[INET_ADDRSTRLEN]{};
     if (!InetNtopA(AF_INET, &source, ip, sizeof(ip))) continue;
-    output.emplace_back(flutter::EncodableMap{
-        {Value("ip"), Value(std::string(ip))},
-        {Value("prefix"), Value(static_cast<int32_t>(candidate.prefix))},
-        {Value("preferred"), Value(output.empty())},
-    });
+    output.push_back({ip, candidate.prefix});
   }
   return output;
 }
 }  // namespace
 
-flutter::EncodableList LanInterfaces() {
+std::vector<LanAddress> LanInterfaces() {
   // Read the local IP Helper tables only. This sends no probes and changes
   // neither system routes nor network configuration.
   PMIB_UNICASTIPADDRESS_TABLE unicast = nullptr;

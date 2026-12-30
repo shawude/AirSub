@@ -11,9 +11,11 @@
 #include <cstring>
 #include <utility>
 
+#include "desktop_environment.h"
 #include "key_protection.h"
 #include "lan_interfaces.h"
 #include "resource.h"
+#include "standby_launcher.h"
 #include "utils.h"
 
 namespace {
@@ -28,22 +30,6 @@ constexpr UINT_PTR kQuitTimer = 0xA517;
 constexpr int kMenuShow = 1;
 constexpr int kMenuQuit = 2;
 constexpr DWORD kDarkTitleBar = 20;
-
-std::string DeviceName() {
-  // The DNS hostname is not subject to the legacy 15-character NetBIOS limit.
-  DWORD size = 0;
-  GetComputerNameExW(ComputerNamePhysicalDnsHostname, nullptr, &size);
-  if (size) {
-    std::wstring name(size, L'\0');
-    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.data(), &size) &&
-        size) {
-      return Utf8FromUtf16(name.c_str());
-    }
-  }
-  wchar_t fallback[MAX_COMPUTERNAME_LENGTH + 1]{};
-  size = MAX_COMPUTERNAME_LENGTH + 1;
-  return GetComputerNameW(fallback, &size) ? Utf8FromUtf16(fallback) : "";
-}
 
 bool CanExcludeFromCapture() {
   // Older versions silently interpret WDA_EXCLUDEFROMCAPTURE as WDA_MONITOR.
@@ -77,24 +63,6 @@ T Field(const Value* arg, const char* key) {
     }
   }
   return T{};
-}
-
-std::wstring AppFolder(REFKNOWNFOLDERID id) {
-  PWSTR raw = nullptr;
-  if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &raw))) {
-    return {};
-  }
-  std::wstring dir(raw);
-  CoTaskMemFree(raw);
-  dir += L"\\AirSub";
-  if (!CreateDirectoryW(dir.c_str(), nullptr)) {
-    const DWORD attributes = GetFileAttributesW(dir.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES ||
-        !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-      return {};
-    }
-  }
-  return dir;
 }
 
 std::wstring ItemPath(IShellItem* item) {
@@ -458,7 +426,7 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     return Wide(Field<std::string>(args, key));
   };
   if (method == "deviceName") {
-    reply->Success(Value(DeviceName()));
+    reply->Success(Value(Utf8FromUtf16(DeviceName().c_str())));
   } else if (method == "protectDataKey" || method == "unprotectDataKey") {
     const auto* input = std::get_if<std::vector<uint8_t>>(args);
     const bool wrap = method == "protectDataKey";
@@ -471,7 +439,15 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     reply->Success(result);
     if (!wrap) SecureZeroMemory(data.data(), data.size());
   } else if (method == "lanInterfaces") {
-    reply->Success(Value(LanInterfaces()));
+    flutter::EncodableList rows;
+    for (const auto& route : LanInterfaces()) {
+      rows.emplace_back(flutter::EncodableMap{
+          {Value("ip"), Value(route.ip)},
+          {Value("prefix"), Value(static_cast<int32_t>(route.prefix))},
+          {Value("preferred"), Value(rows.empty())},
+      });
+    }
+    reply->Success(Value(std::move(rows)));
   } else if (method == "isForeground") {
     reply->Success(Value(IsForeground()));
   } else if (method == "secureViewer") {
@@ -543,6 +519,31 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
       DismissNotice();
     }
     reply->Success();
+  } else if (method == "requestStandby") {
+    // Minimized taskbar windows remain live. Only a true tray hide can enter
+    // standby, and only after both the host and Dart recheck eligibility.
+    if (!hidden_ || IsWindowVisible(window_) || quit_pending_ || quitting_ ||
+        tray_menu_open_ || !standby::Available()) {
+      reply->Success(Value(false));
+      return;
+    }
+    quit_pending_ = true;
+    reply->Success(Value(true));
+    const auto cancel = [this]() { quit_pending_ = false; };
+    channel_.InvokeMethod("prepareStandby", nullptr,
+        std::make_unique<flutter::MethodResultFunctions<Value>>(
+            [this, cancel](const Value* result) {
+              const auto* ready = result ? std::get_if<bool>(result) : nullptr;
+              if (!ready || !*ready) {
+                cancel();
+                return;
+              }
+              standby::next = IsWindowVisible(window_) ? standby::Next::restore
+                                                       : standby::Next::tray;
+              PostMessageW(window_, kFinishQuit, 0, 0);
+            },
+            [cancel](const std::string&, const std::string&, const Value*) { cancel(); },
+            cancel));
   } else if (method == "minimizeToTray") {
     reply->Success(Value(HideToTray()));
   } else if (method == "customFrame") {

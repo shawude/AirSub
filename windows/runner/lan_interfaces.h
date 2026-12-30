@@ -1,9 +1,16 @@
 #ifndef RUNNER_LAN_INTERFACES_H_
 #define RUNNER_LAN_INTERFACES_H_
 
-#include <flutter/encodable_value.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct LanAddress {
+  std::string ip;
+  uint8_t prefix;
+};
 
 // The first address is preferred. Empty means there is no usable IPv4 LAN.
-flutter::EncodableList LanInterfaces();
+std::vector<LanAddress> LanInterfaces();
 
 #endif  // RUNNER_LAN_INTERFACES_H_

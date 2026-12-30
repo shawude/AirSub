@@ -9,6 +9,8 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "window_chrome.cpp"
   "desktop_bridge.cpp"
+  "desktop_environment.cpp"
+  "standby_launcher.cpp"
   "key_protection.cpp"
   "system_notices.cpp"
   "video_bridge.cpp"
@@ -52,3 +54,36 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Keep a tray-only Dart AOT image beside the UI. It uses the same encrypted
+# store, network stack, system notification and adapter implementations.
+add_library(airsub_tray SHARED
+  "standby_native.cpp"
+  "desktop_environment.cpp"
+  "key_protection.cpp"
+  "lan_interfaces.cpp"
+  "system_notices.cpp"
+)
+set_target_properties(airsub_tray PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/import")
+apply_standard_settings(airsub_tray)
+target_compile_definitions(airsub_tray PRIVATE NOMINMAX)
+target_compile_options(airsub_tray PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+target_link_libraries(airsub_tray PRIVATE windowsapp runtimeobject advapi32 shlwapi
+  crypt32 shell32 ole32 uuid iphlpapi ws2_32)
+include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake")
+file(GLOB_RECURSE TRAY_DART_SOURCES CONFIGURE_DEPENDS
+  "${PROJECT_DIR}/lib/src/*.dart" "${PROJECT_DIR}/tool/windows/*.dart")
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
+  COMMAND "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart.exe" compile exe
+    "${PROJECT_DIR}/tool/windows/standby.dart"
+    -o "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
+  DEPENDS ${TRAY_DART_SOURCES} "${PROJECT_DIR}/pubspec.lock"
+  WORKING_DIRECTORY "${PROJECT_DIR}"
+  VERBATIM
+)
+add_custom_target(tray_aot DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe")
+add_dependencies(${BINARY_NAME} airsub_tray tray_aot)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
+  DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>" COMPONENT Runtime)

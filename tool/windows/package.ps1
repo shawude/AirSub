@@ -13,7 +13,7 @@ $out = [IO.Path]::GetFullPath($Destination)
 if ($out.StartsWith($release + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Place the output outside the input directory.'
 }
-foreach ($item in 'airsub.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin') {
+foreach ($item in 'airsub.exe','airsub_tray.exe','airsub_tray.dll','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin') {
     if (!(Test-Path -LiteralPath "$release\$item" -PathType Leaf)) { throw "Missing $item" }
 }
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"

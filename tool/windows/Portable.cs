@@ -57,6 +57,8 @@ internal static class Portable
             }
         }
         if (!File.Exists(Path.Combine(folder, "airsub.exe")) ||
+            !File.Exists(Path.Combine(folder, "airsub_tray.exe")) ||
+            !File.Exists(Path.Combine(folder, "airsub_tray.dll")) ||
             !File.Exists(Path.Combine(folder, "data", "app.so")))
             throw new InvalidDataException("同频运行文件不完整。");
     }

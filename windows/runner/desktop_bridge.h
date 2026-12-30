@@ -10,9 +10,9 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
+#include "shell_task.h"
 #include "window_chrome.h"
 #include "system_notices.h"
 
@@ -41,7 +41,13 @@ class DesktopBridge {
   void ShowTrayMenu();
   void Quit();
   void DropFiles(HDROP payload);
-  void SaveAs(const std::wstring& source, const std::wstring& name, Reply reply);
+  struct Operation {
+    ShellTask task;
+    Reply reply;
+  };
+  void StartShell(Operation& op, ShellTask::Request request, Reply reply);
+  void FinishShell(Operation& op);
+  void DrainShell();
 
   HWND window_;
   flutter::MethodChannel<Value> channel_;
@@ -56,11 +62,9 @@ class DesktopBridge {
   std::optional<std::string> notification_peer_;
   bool quit_pending_ = false;
   bool quitting_ = false;
-  std::thread copy_worker_;
-  Reply copy_reply_;
-  std::thread thumbnail_worker_;
-  Reply thumbnail_reply_;
-  std::vector<uint8_t> thumbnail_;
+  Operation dialog_;
+  Operation thumbnail_;
+  Operation launch_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

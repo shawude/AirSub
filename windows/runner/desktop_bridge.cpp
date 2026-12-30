@@ -2,13 +2,10 @@
 
 #include <dwmapi.h>
 #include <shlobj.h>
-#include <shobjidl.h>
-#include <wrl/client.h>
 
 #include <flutter/standard_method_codec.h>
 #include <flutter/method_result_functions.h>
 
-#include <cstring>
 #include <utility>
 
 #include "desktop_environment.h"
@@ -19,14 +16,13 @@
 #include "utils.h"
 
 namespace {
-using Microsoft::WRL::ComPtr;
 using Value = flutter::EncodableValue;
 constexpr UINT kTrayCallback = WM_APP + 0x422;
-constexpr UINT kCopyFinished = WM_APP + 0x423;
 constexpr UINT kCheckForeground = WM_APP + 0x424;
-constexpr UINT kThumbnailReady = WM_APP + 0x425;
 constexpr UINT kFinishQuit = WM_APP + 0x429;
 constexpr UINT_PTR kQuitTimer = 0xA517;
+constexpr UINT_PTR kShellTimer = 0xA518;
+using Kind = ShellTask::Kind;
 constexpr int kMenuShow = 1;
 constexpr int kMenuQuit = 2;
 constexpr DWORD kDarkTitleBar = 20;
@@ -63,106 +59,6 @@ T Field(const Value* arg, const char* key) {
     }
   }
   return T{};
-}
-
-std::wstring ItemPath(IShellItem* item) {
-  PWSTR raw = nullptr;
-  if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw))) return {};
-  std::wstring path(raw);
-  CoTaskMemFree(raw);
-  return path;
-}
-
-HRESULT PickFiles(HWND window, bool images, bool media,
-                  flutter::EncodableList* files) {
-  ComPtr<IFileOpenDialog> dialog;
-  HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(dialog.GetAddressOf()));
-  if (FAILED(hr)) return hr;
-  hr = dialog->SetOptions(FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
-                          FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR |
-                          FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
-  if (FAILED(hr)) return hr;
-  dialog->SetTitle(media ? L"选择图片或视频"
-                         : images ? L"选择图片" : L"选择文件");
-  if (media) {
-    const COMDLG_FILTERSPEC filters[] = {
-        {L"图片和视频", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.mp4;*.mov;*.m4v;*.webm;*.mkv"},
-        {L"图片", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"},
-        {L"视频", L"*.mp4;*.mov;*.m4v;*.webm;*.mkv"}};
-    hr = dialog->SetFileTypes(3, filters);
-    if (FAILED(hr)) return hr;
-  } else if (images) {
-    const COMDLG_FILTERSPEC filter[] = {
-        {L"图片", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.avif;*.heic"}};
-    hr = dialog->SetFileTypes(1, filter);
-    if (FAILED(hr)) return hr;
-  }
-  hr = dialog->Show(window);
-  if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return S_OK;
-  if (FAILED(hr)) return hr;
-  ComPtr<IShellItemArray> items;
-  hr = dialog->GetResults(items.GetAddressOf());
-  if (FAILED(hr)) return hr;
-  DWORD count = 0;
-  hr = items->GetCount(&count);
-  if (FAILED(hr)) return hr;
-  for (DWORD i = 0; i < count; ++i) {
-    ComPtr<IShellItem> item;
-    hr = items->GetItemAt(i, item.GetAddressOf());
-    if (FAILED(hr)) return hr;
-    const auto path = ItemPath(item.Get());
-    if (!path.empty()) files->emplace_back(Utf8FromUtf16(path.c_str()));
-  }
-  return S_OK;
-}
-
-// Use the OS thumbnail provider on a worker, without starting a player or
-// returning a file-type icon as a video frame. Flutter decodes the small BMP.
-std::vector<uint8_t> VideoThumbnail(const std::wstring& path) {
-  ComPtr<IShellItemImageFactory> factory;
-  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
-                                        IID_PPV_ARGS(factory.GetAddressOf())))) {
-    return {};
-  }
-  HBITMAP bitmap = nullptr;
-  if (FAILED(factory->GetImage({320, 320}, SIIGBF_THUMBNAILONLY, &bitmap)) ||
-      bitmap == nullptr) {
-    return {};
-  }
-  BITMAP shape{};
-  std::vector<uint8_t> bytes;
-  if (GetObjectW(bitmap, sizeof(shape), &shape) &&
-      shape.bmWidth > 0 && shape.bmHeight > 0 &&
-      shape.bmWidth <= 1024 && shape.bmHeight <= 1024) {
-    BITMAPINFO info{};
-    auto& header = info.bmiHeader;
-    header.biSize = sizeof(header);
-    header.biWidth = shape.bmWidth;
-    header.biHeight = -shape.bmHeight;
-    header.biPlanes = 1;
-    header.biBitCount = 32;
-    header.biCompression = BI_RGB;
-    BITMAPFILEHEADER file{};
-    file.bfType = 0x4d42;
-    file.bfOffBits = sizeof(file) + sizeof(header);
-    file.bfSize = file.bfOffBits + shape.bmWidth * shape.bmHeight * 4;
-    bytes.resize(file.bfSize);
-    std::memcpy(bytes.data(), &file, sizeof(file));
-    std::memcpy(bytes.data() + sizeof(file), &header, sizeof(header));
-    const HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc || GetDIBits(dc, bitmap, 0, static_cast<UINT>(shape.bmHeight),
-                         bytes.data() + file.bfOffBits, &info, DIB_RGB_COLORS)
-                   != shape.bmHeight) {
-      bytes.clear();
-    }
-    if (dc) DeleteDC(dc);
-    for (size_t pos = file.bfOffBits + 3; pos < bytes.size(); pos += 4) {
-      bytes[pos] = 255;
-    }
-  }
-  DeleteObject(bitmap);
-  return bytes;
 }
 
 NOTIFYICONDATAW TrayData(HWND window) {
@@ -202,8 +98,7 @@ DesktopBridge::~DesktopBridge() {
     auto data = TrayData(window_);
     Shell_NotifyIconW(NIM_DELETE, &data);
   }
-  if (copy_worker_.joinable()) copy_worker_.join();
-  if (thumbnail_worker_.joinable()) thumbnail_worker_.join();
+  KillTimer(window_, kShellTimer);
 }
 
 bool DesktopBridge::IsForeground() const {
@@ -211,7 +106,8 @@ bool DesktopBridge::IsForeground() const {
   // independent of visibility. Reject disabled owners of modal file dialogs.
   // A disconnected display can leave the focused window entirely outside
   // all monitors. Such a surface must not generate a read receipt.
-  if (quitting_ || tray_menu_open_ || !IsWindowVisible(window_) ||
+  if (quitting_ || tray_menu_open_ || dialog_.task.busy() ||
+      !IsWindowVisible(window_) ||
       IsIconic(window_) || !IsWindowEnabled(window_) ||
       !MonitorFromWindow(window_, MONITOR_DEFAULTTONULL)) {
     return false;
@@ -310,6 +206,7 @@ bool DesktopBridge::HideToTray() {
 }
 
 void DesktopBridge::ShowWindowAgain() {
+  if (dialog_.task.busy()) dialog_.task.ActivateDialog();
   ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
   SetForegroundWindow(window_);
 }
@@ -317,6 +214,7 @@ void DesktopBridge::ShowWindowAgain() {
 void DesktopBridge::Quit() {
   if (quit_pending_ || quitting_) return;
   quit_pending_ = true;
+  dialog_.task.CancelDialog();
   // Give Dart a chance to persist drafts, release viewers and close the DB.
   // Never strand the tray icon if the engine cannot answer during shutdown.
   const auto done = [owner = window_]() {
@@ -362,10 +260,9 @@ void DesktopBridge::DropFiles(HDROP payload) {
     const UINT length = DragQueryFileW(payload, i, nullptr, 0);
     std::wstring path(static_cast<size_t>(length) + 1, L'\0');
     if (!DragQueryFileW(payload, i, path.data(), length + 1)) continue;
-    const DWORD attr = GetFileAttributesW(path.c_str());
-    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-      paths.emplace_back(Utf8FromUtf16(path.c_str()));
-    }
+    // File attributes can require a network round-trip. Dart validates dropped
+    // paths asynchronously before adding them to a conversation.
+    paths.emplace_back(Utf8FromUtf16(path.c_str()));
   }
   DragFinish(payload);
   if (!paths.empty()) {
@@ -373,53 +270,67 @@ void DesktopBridge::DropFiles(HDROP payload) {
   }
 }
 
-void DesktopBridge::SaveAs(const std::wstring& source, const std::wstring& name,
-                           Reply reply) {
-  if (copy_reply_) {
-    reply->Error("busy", "另一个文件正在保存中");
+void DesktopBridge::StartShell(Operation& op, ShellTask::Request request, Reply reply) {
+  if (quit_pending_ || quitting_ || op.task.busy()) {
+    if (request.kind == Kind::thumbnail) {
+      reply->Success();
+    } else {
+      op.task.ActivateDialog();
+      reply->Error("busy", "请先完成当前文件操作");
+    }
     return;
   }
-  ComPtr<IFileSaveDialog> dialog;
-  const DWORD flags = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
-                      FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR;
-  if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
-                              IID_PPV_ARGS(dialog.GetAddressOf()))) ||
-      FAILED(dialog->SetOptions(flags))) {
-    reply->Error("dialog", "无法打开另存为窗口");
+  if (!op.task.Start(window_, std::move(request))) {
+    reply->Error("shell-start", "无法启动系统文件窗口");
     return;
   }
-  dialog->SetTitle(L"另存为");
-  const auto separator = name.find_last_of(L"/\\:");
-  const auto filename = separator == std::wstring::npos
-                            ? name : name.substr(separator + 1);
-  dialog->SetFileName(filename.c_str());
-  const HRESULT hr = dialog->Show(window_);
-  if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-    reply->Success(Value(false));
-    return;
+  op.reply = std::move(reply);
+  // This also recovers completions when a saturated message queue drops a
+  // wake-up. Never wait for a worker on Flutter's platform thread.
+  SetTimer(window_, kShellTimer, 1000, nullptr);
+  if (&op == &dialog_) PostMessageW(window_, kCheckForeground, 0, 0);
+}
+
+void DesktopBridge::FinishShell(Operation& op) {
+  auto result = op.task.Take();
+  if (!result || !op.reply) return;
+  auto reply = std::move(op.reply);
+  const HRESULT hr = result->status;
+  const bool cancelled = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+  const auto kind = result->kind;
+  if (kind == Kind::thumbnail) {
+    reply->Success(Value(std::move(result->preview)));
+  } else if (FAILED(hr) && !cancelled) {
+    const Value code(static_cast<int64_t>(hr));
+    if (kind == Kind::save) {
+      reply->Error("save", "无法保存文件，请检查保存位置", code);
+    } else if (kind == Kind::openFile || kind == Kind::openFolder) {
+      reply->Error("open", "系统无法打开此项目", code);
+    } else {
+      reply->Error("picker", "无法打开或读取所选文件", code);
+    }
+  } else if (kind == Kind::files || kind == Kind::media || kind == Kind::avatar) {
+    flutter::EncodableList paths;
+    if (!cancelled) {
+      paths.reserve(result->paths.size());
+      for (const auto& path : result->paths) {
+        paths.emplace_back(Utf8FromUtf16(path.c_str()));
+      }
+    }
+    reply->Success(Value(std::move(paths)));
+  } else {
+    reply->Success(Value(!cancelled));
   }
-  ComPtr<IShellItem> item;
-  if (FAILED(hr) || FAILED(dialog->GetResult(item.GetAddressOf()))) {
-    reply->Error("save", "无法选择保存位置");
-    return;
+  if (&op == &dialog_) PostMessageW(window_, kCheckForeground, 0, 0);
+}
+
+void DesktopBridge::DrainShell() {
+  FinishShell(dialog_);
+  FinishShell(thumbnail_);
+  FinishShell(launch_);
+  if (!dialog_.task.busy() && !thumbnail_.task.busy() && !launch_.task.busy()) {
+    KillTimer(window_, kShellTimer);
   }
-  const auto destination = ItemPath(item.Get());
-  if (destination.empty()) {
-    reply->Error("save", "目标必须是本地文件");
-    return;
-  }
-  if (_wcsicmp(source.c_str(), destination.c_str()) == 0) {
-    reply->Success(Value(true));
-    return;
-  }
-  // Do not block the platform event loop on a large copy.
-  copy_reply_ = std::move(reply);
-  copy_worker_ = std::thread([owner = window_, source, destination] {
-    const DWORD error = CopyFileW(source.c_str(), destination.c_str(), FALSE)
-                            ? ERROR_SUCCESS
-                            : GetLastError();
-    PostMessageW(owner, kCopyFinished, error, 0);
-  });
 }
 
 void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) {
@@ -464,44 +375,16 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
       reply->Success(Value(Utf8FromUtf16(dir.c_str())));
     }
   } else if (method == "videoThumbnail") {
-    // The Dart tray schedules just one thumbnail at a time.
-    if (thumbnail_reply_) {
-      reply->Success();
-      return;
-    }
-    thumbnail_reply_ = std::move(reply);
-    thumbnail_worker_ = std::thread([this, path = text("path")] {
-      if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
-        thumbnail_ = VideoThumbnail(path);
-        CoUninitialize();
-      }
-      PostMessageW(window_, kThumbnailReady, 0, 0);
-    });
+    StartShell(thumbnail_, {Kind::thumbnail, text("path")}, std::move(reply));
   } else if (method == "pickFiles") {
-    flutter::EncodableList files;
-    if (FAILED(PickFiles(window_, Field<bool>(args, "images"),
-                         Field<bool>(args, "media"), &files))) {
-      reply->Error("picker", "无法读取所选文件");
-    } else {
-      reply->Success(Value(std::move(files)));
-    }
+    const Kind kind = Field<bool>(args, "media") ? Kind::media :
+                      Field<bool>(args, "images") ? Kind::avatar : Kind::files;
+    StartShell(dialog_, {kind}, std::move(reply));
   } else if (method == "saveAs") {
-    SaveAs(text("path"), text("name"), std::move(reply));
+    StartShell(dialog_, {Kind::save, text("path"), text("name")}, std::move(reply));
   } else if (method == "openFile" || method == "openFolder") {
-    const auto path = text("path");
-    const DWORD attr = GetFileAttributesW(path.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES ||
-        ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) != (method == "openFolder")) {
-      reply->Error("missing", "找不到本机文件或文件夹");
-      return;
-    }
-    const auto opened = ShellExecuteW(window_, L"open", path.c_str(), nullptr,
-                                      nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(opened) <= 32) {
-      reply->Error("open", "系统无法打开此项目");
-    } else {
-      reply->Success(Value(true));
-    }
+    StartShell(launch_, {method == "openFile" ? Kind::openFile : Kind::openFolder,
+                         text("path")}, std::move(reply));
   } else if (method == "notify") {
     const SystemNotices::Message notice{text("title"), text("body"),
                                       Field<std::string>(args, "peer"),
@@ -526,7 +409,7 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     // Minimized taskbar windows remain live. Only a true tray hide can enter
     // standby, and only after both the host and Dart recheck eligibility.
     if (!hidden_ || IsWindowVisible(window_) || quit_pending_ || quitting_ ||
-        tray_menu_open_ || !standby::Available()) {
+        tray_menu_open_ || dialog_.task.busy() || !standby::Available()) {
       reply->Success(Value(false));
       return;
     }
@@ -620,7 +503,14 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
         PostMessageW(window_, kCheckForeground, 0, 0);
       }
       break;
+    case ShellTask::kFinished:
+      DrainShell();
+      return 0;
     case WM_TIMER:
+      if (wparam == kShellTimer) {
+        DrainShell();
+        return 0;
+      }
       if (wparam != kQuitTimer) break;
       [[fallthrough]];
     case kFinishQuit:
@@ -633,6 +523,10 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
       return 0;
     case WM_CLOSE:
       if (quit_pending_) return 0;
+      if (!quitting_ && dialog_.task.busy() && !IsWindowEnabled(window_)) {
+        dialog_.task.ActivateDialog();
+        return 0;
+      }
       if (!quitting_ && HideToTray()) return 0;
       break;
     case WM_GETMINMAXINFO: {
@@ -679,24 +573,6 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
       return 0;
     case WM_DROPFILES:
       DropFiles(reinterpret_cast<HDROP>(wparam));
-      return 0;
-    case kThumbnailReady:
-      if (thumbnail_reply_) {
-        thumbnail_worker_.join();
-        auto reply = std::move(thumbnail_reply_);
-        reply->Success(Value(std::move(thumbnail_)));
-      }
-      return 0;
-    case kCopyFinished:
-      if (copy_reply_) {
-        copy_worker_.join();
-        auto reply = std::move(copy_reply_);
-        if (wparam == ERROR_SUCCESS) {
-          reply->Success(Value(true));
-        } else {
-          reply->Error("copy", "无法保存文件", Value(static_cast<int64_t>(wparam)));
-        }
-      }
       return 0;
   }
   return std::nullopt;

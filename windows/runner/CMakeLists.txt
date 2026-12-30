@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "window_chrome.cpp"
   "desktop_bridge.cpp"
+  "shell_task.cpp"
   "desktop_environment.cpp"
   "standby_launcher.cpp"
   "key_protection.cpp"
@@ -43,7 +44,7 @@ target_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 # C++/WinRT reports shell failures as exceptions in this isolated unit.
-set_source_files_properties("system_notices.cpp" PROPERTIES
+set_source_files_properties("system_notices.cpp" "shell_task.cpp" PROPERTIES
   COMPILE_OPTIONS "/std:c++20;/U_HAS_EXCEPTIONS")
 target_link_libraries(${BINARY_NAME} PRIVATE windowsapp runtimeobject advapi32 shlwapi)
 target_link_libraries(${BINARY_NAME} PRIVATE crypt32 dwmapi gdi32 shell32 ole32 uuid comctl32 iphlpapi ws2_32)
@@ -110,3 +111,15 @@ apply_standard_settings(airsub_network_check)
 target_compile_definitions(airsub_network_check PRIVATE NOMINMAX)
 target_compile_options(airsub_network_check PRIVATE /utf-8)
 target_link_libraries(airsub_network_check PRIVATE iphlpapi ws2_32)
+
+# Optional local regression test on an isolated desktop.
+add_executable(airsub_shell_check EXCLUDE_FROM_ALL
+  "../../tool/windows/shell_check.cpp"
+  "shell_task.cpp"
+)
+set_target_properties(airsub_shell_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/checks")
+apply_standard_settings(airsub_shell_check)
+target_compile_definitions(airsub_shell_check PRIVATE NOMINMAX)
+target_compile_options(airsub_shell_check PRIVATE /utf-8 /U_HAS_EXCEPTIONS)
+target_link_libraries(airsub_shell_check PRIVATE user32 gdi32 shell32 ole32 uuid)

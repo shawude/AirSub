@@ -4,6 +4,7 @@
 param(
     [string]$Flutter,
     [switch]$Offline,
+    [switch]$CheckFileDialogs,
     [switch]$KeepBuild
 )
 
@@ -77,6 +78,12 @@ try {
         if ($LASTEXITCODE) { throw 'Network check compilation failed.' }
         & ".\$build\runner\checks\Release\airsub_network_check.exe"
         if ($LASTEXITCODE) { throw 'Network selection check failed.' }
+        if ($CheckFileDialogs) {
+            & $cmake --build $build --config Release --target airsub_shell_check
+            if ($LASTEXITCODE) { throw 'File dialog check compilation failed.' }
+            & ".\$build\runner\checks\Release\airsub_shell_check.exe"
+            if ($LASTEXITCODE) { throw 'File dialog check failed.' }
+        }
 
         $release = (Resolve-Path -LiteralPath "$build\runner\Release").Path
         & "$sdk\bin\cache\dart-sdk\bin\dart.exe" tool/windows/standby_check.dart $release

@@ -59,3 +59,5 @@ vault.lock
 *.cer
 *.xcarchive/
 ios/Flutter/Local.xcconfig
+ios/Flutter/BuildOverride.xcconfig
+__pycache__/

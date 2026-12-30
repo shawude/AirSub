@@ -1,2 +1,3 @@
 AIRSUB_BUNDLE_ID = dev.airsub.airsub
 #include? "Local.xcconfig"
+#include? "BuildOverride.xcconfig"

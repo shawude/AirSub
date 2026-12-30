@@ -183,6 +183,17 @@ class MainActivity : FlutterActivity() {
                     pickerResult == null && permissionResult == null
             )
             "secureViewer" -> result.success(setSecureViewer(call.argument<Boolean>("enabled") == true))
+            "protectDataKey", "unprotectDataKey" -> {
+                val input = requireNotNull(call.arguments as? ByteArray)
+                val wrap = call.method == "protectDataKey"
+                io(result, { DeviceKey.apply(input, wrap) }) { output ->
+                    try {
+                        result.success(output)
+                    } finally {
+                        if (!wrap) output.fill(0)
+                    }
+                }
+            }
             "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
             "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
             "requestPermission" -> {

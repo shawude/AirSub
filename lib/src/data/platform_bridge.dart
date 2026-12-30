@@ -3,11 +3,27 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../network/lan_link.dart' show LanInterface;
+import 'local_vault.dart';
 
 /// System integrations are kept behind one channel on each client.
 class PlatformBridge {
   static const channel = MethodChannel('airsub/platform');
   static bool get desktop => Platform.isWindows || Platform.isLinux;
+
+  static Future<LocalVault> unlock(Directory home) {
+    Future<Uint8List> keyCall(String method, Uint8List input) async {
+      final bytes = await channel.invokeMethod<Uint8List>(method, input);
+      if (bytes == null) throw const VaultUnavailable();
+      return bytes;
+    }
+
+    return LocalVault.open(
+      home,
+      wrap: (input) => keyCall('protectDataKey', input),
+      unwrap: (input) => keyCall('unprotectDataKey', input),
+    );
+  }
+
   static Future<List<LanInterface>?> lanInterfaces() async {
     try {
       final rows = await channel.invokeListMethod<Object?>('lanInterfaces');

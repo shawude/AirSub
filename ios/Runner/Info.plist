@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>扫描电脑上同频的二维码，连接你的设备。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>开启动态高光时，根据设备倾斜方向调整底栏反光，不记录运动数据。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接同一局域网内的电脑，在设备间传送消息和文件。</string>
 	<key>FlutterDeepLinkingEnabled</key>

@@ -8,6 +8,7 @@ final class AirSubHost: NSObject {
   let store: AirSubStore?
   private let key = DeviceKey()
   private let video: InlineVideo
+  private let tilt: DeviceTilt
   private let notices: LocalNotices
   private let privacy = ScreenPrivacy()
   private lazy var files: AttachmentPicker? = {
@@ -27,6 +28,7 @@ final class AirSubHost: NSObject {
     let storage = try? AirSubStore()
     store = storage
     video = InlineVideo(registrar: registrar, store: storage)
+    tilt = DeviceTilt(registrar: registrar)
     channel = FlutterMethodChannel(name: "airsub/platform", binaryMessenger: registrar.messenger())
     super.init()
     privacy.onCapture = { [weak self] in

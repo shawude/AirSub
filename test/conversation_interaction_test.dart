@@ -6,6 +6,7 @@ import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/data/photo_group.dart';
 import 'package:airsub/src/ui/app.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart'
     show
@@ -53,6 +54,7 @@ Future<void> _paired(
       final dir = Directory(p.join(temp.path, label));
       final client = TransferController(
         desktop: desktop,
+        ios: defaultTargetPlatform == TargetPlatform.iOS,
         home: dir,
         inbox: dir,
         library: await Library.open(dir),
@@ -111,6 +113,10 @@ Future<void> _paired(
 }
 
 void main() {
+  final mobile = TargetPlatformVariant({
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  });
   for (final desktop in [false, true]) {
     testWidgets('气泡浮窗、回复、撤销与双端删除 desktop=$desktop', (t) async {
       await _paired(t, (pc, phone) async {
@@ -202,6 +208,10 @@ void main() {
   testWidgets('手机侧栏不会抢回焦点，输入法与底栏只预留一次高度，发送键可读', (t) async {
     await _paired(t, (pc, c) async {
       t.view.physicalSize = const Size(360, 792);
+      if (c.ios) {
+        t.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+        t.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+      }
       await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
       await _advance(t, 16);
       final field = find.byType(TextField);
@@ -230,7 +240,8 @@ void main() {
           findsOneWidget,
         );
         final panel = t.getRect(find.byKey(const ValueKey('composer-panel')));
-        expect(panel.bottom, closeTo(792 - (inset > 103 ? inset : 103), 1));
+        final dock = c.ios ? 117.0 : 103.0;
+        expect(panel.bottom, closeTo(792 - (inset > dock ? inset : dock), 1));
         expect(
           t.getRect(find.byKey(const PageStorageKey('conversation'))).bottom,
           lessThanOrEqualTo(panel.top + .1),
@@ -275,7 +286,7 @@ void main() {
       await _advance(t);
       expect(focus.hasFocus, isFalse);
     });
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }, variant: mobile);
 
   for (final desktop in [false, true]) {
     testWidgets('暂存图片、视频和文档，逐项移除后连同文字一次发送 desktop=$desktop', (t) async {
@@ -921,6 +932,14 @@ void main() {
   testWidgets('同一编辑器适应横屏输入法与回复，不重复预留键盘高度', (t) async {
     await _paired(t, (pc, c) async {
       t.view.physicalSize = const Size(792, 360);
+      if (c.ios) {
+        t.view.viewPadding = const FakeViewPadding(
+          left: 44,
+          right: 44,
+          bottom: 21,
+        );
+        t.view.padding = const FakeViewPadding(left: 44, right: 44, bottom: 21);
+      }
       await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
       await _advance(t);
       c.chooseReply(c.messages.first);
@@ -949,7 +968,7 @@ void main() {
       expect(c.draft, '未发送草稿');
       expect(c.replyTo, isNotNull);
     });
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }, variant: mobile);
 
   for (final desktop in [true, false]) {
     testWidgets('标题打开侧栏设备列表，当前设备菜单提供连接操作 desktop=$desktop', (t) async {
@@ -1131,7 +1150,7 @@ void main() {
       expect(c.messages.single, hidden);
       expect(hidden.readAt, isNull);
     });
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }, variant: mobile);
 
   for (final desktop in [true, false]) {
     testWidgets('剪贴板直拷不弹窗，清空仅移除本机当前会话确认过的文字 desktop=$desktop', (t) async {

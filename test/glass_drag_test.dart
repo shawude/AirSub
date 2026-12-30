@@ -17,7 +17,7 @@ void main() {
   const frame = Duration(milliseconds: 8);
 
   testWidgets(
-    'Only enabled Android liquid glass subscribes to tilt and paints its changes',
+    'Only enabled mobile liquid glass subscribes to tilt and paints its changes',
     (tester) async {
       const channel = MethodChannel('airsub/tilt');
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -35,7 +35,7 @@ void main() {
       }) async {
         await tester.pumpWidget(
           MaterialApp(
-            theme: ThemeData(platform: TargetPlatform.android),
+            theme: ThemeData(),
             home: Scaffold(
               bottomNavigationBar: RepaintBoundary(
                 key: bar,
@@ -113,6 +113,10 @@ void main() {
       await configure();
       expect(events, ['listen', 'cancel']);
     },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
 
   Future<void> show(

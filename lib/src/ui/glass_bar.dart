@@ -103,7 +103,8 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     if (_liquid &&
         widget.tilt &&
         !MediaQuery.disableAnimationsOf(context) &&
-        Theme.of(context).platform == TargetPlatform.android) {
+        (Theme.of(context).platform == TargetPlatform.android ||
+            Theme.of(context).platform == TargetPlatform.iOS)) {
       _motion ??= _motionChannel.receiveBroadcastStream().listen((v) {
         if (!mounted || _motion == null || v is! List || v.length < 2) return;
         final tilt = Offset((v[0] as num).toDouble(), (v[1] as num).toDouble());

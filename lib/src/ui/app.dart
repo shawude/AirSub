@@ -40,6 +40,7 @@ part 'video.dart';
 part 'pairing.dart';
 part 'pairing_comparison.dart';
 part 'profile.dart';
+part 'avatar_crop.dart';
 part 'read_visibility.dart';
 part 'burn.dart';
 part 'bubble_menu.dart';

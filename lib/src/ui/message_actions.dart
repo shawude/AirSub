@@ -2,7 +2,7 @@ part of 'app.dart';
 
 extension _MessageActions on _Home {
   Widget quoted(Entry source, {bool composing = false}) {
-    final title = source.mine ? '我' : c.peer;
+    final title = source.mine ? '我' : '对方';
     final preview = source.ephemeral ? '阅后即焚消息' : source.preview;
     return Container(
       key: composing ? const ValueKey('reply-draft') : null,

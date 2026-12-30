@@ -7,7 +7,42 @@ extension _Messages on _Home {
     if (DateUtils.isSameDay(t, DateTime(now.year, now.month, now.day - 1))) {
       return '昨天';
     }
-    return '${t.year}/${t.month}/${t.day}';
+    final date = '${t.month}月${t.day}日';
+    if (t.year != now.year) return '${t.year}年$date';
+    final weekday = '一二三四五六日'[t.weekday - 1];
+    return '$date  周$weekday';
+  }
+
+  Widget _daySeparator(DateTime date) {
+    final rule = SizedBox(
+      width: context.compact ? 32 : 48,
+      child: Divider(height: 1, color: context.line),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 16),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        spacing: 12,
+        children: [
+          rule,
+          Flexible(
+            child: Semantics(
+              header: true,
+              child: Text(
+                _date(date),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: context.muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+          rule,
+        ],
+      ),
+    );
   }
 
   Future<void> copy(String text) async {
@@ -109,7 +144,7 @@ extension _Messages on _Home {
                     _pairSymbol(),
                   const SizedBox(height: 19),
                   Text(
-                    c.link.online ? '已连接到${c.peer}' : '等待${c.peer}上线',
+                    c.link.online ? '设备已连接' : '等待设备上线',
                     style: const TextStyle(
                       fontSize: 19,
                       fontWeight: FontWeight.w600,
@@ -176,19 +211,13 @@ extension _Messages on _Home {
                   !_loadingPrivate.contains(m)) {
                 return SizedBox.shrink(key: ValueKey(m.id));
               }
+              final date = m.date.toLocal();
               final day =
                   index == 0 ||
-                  !DateUtils.isSameDay(m.date, entries[index - 1].date);
+                  !DateUtils.isSameDay(date, entries[index - 1].date.toLocal());
               final row = Column(
                 children: [
-                  if (day)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, bottom: 21),
-                      child: Text(
-                        _date(m.date),
-                        style: TextStyle(color: ctx.muted, fontSize: 12),
-                      ),
-                    ),
+                  if (day) _daySeparator(date),
                   selectionRow(m, _message(m, reserve, layout?.piles[m.id])),
                   const SizedBox(height: 9),
                 ],
@@ -265,69 +294,16 @@ extension _Messages on _Home {
       ),
     );
     final caption = TextStyle(fontSize: 12, height: 1.4, color: context.muted);
-    final name = m.mine
-        ? c.name
-        : historical
-        ? '历史设备'
-        : c.peer;
     final diameter = narrow ? 34.0 : 40.0;
-    return Row(
-      textDirection: dir,
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final gap = narrow ? 8.0 : 11.0;
+    return Column(
       children: [
-        _SendPart(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: m.mine
-                ? settings
-                : historical
-                ? null
-                : showDeviceList,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: diameter,
-                maxWidth: narrow ? 69 : 108,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Tooltip(
-                    message: name,
-                    child: Text(
-                      name,
-                      key: ValueKey('nickname-${m.id}'),
-                      style: caption.copyWith(
-                        fontWeight: FontWeight.w500,
-                        fontSize: narrow ? 11 : 12,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  SizedBox(height: narrow ? 7 : 6),
-                  ProfileAvatar(
-                    key: ValueKey('avatar-${m.id}'),
-                    bytes: m.mine
-                        ? c.avatar
-                        : historical
-                        ? null
-                        : c.peerAvatar,
-                    diameter: diameter,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        SizedBox(width: narrow ? 8 : 11),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: m.mine
-                ? CrossAxisAlignment.end
-                : CrossAxisAlignment.start,
-            children: [
-              _SendPart(
+        Row(
+          textDirection: dir,
+          children: [
+            SizedBox(width: diameter + gap),
+            Flexible(
+              child: _SendPart(
                 child: Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   textDirection: dir,
@@ -396,15 +372,51 @@ extension _Messages on _Home {
                   ],
                 ),
               ),
-              const SizedBox(height: 6),
-              _SendPart(
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          textDirection: dir,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SendPart(
+              child: Semantics(
+                button: !historical,
+                label: m.mine
+                    ? '我的头像，打开设置'
+                    : historical
+                    ? '历史设备'
+                    : '对方头像，查看设备列表',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: m.mine
+                      ? settings
+                      : historical
+                      ? null
+                      : showDeviceList,
+                  child: ProfileAvatar(
+                    key: ValueKey('avatar-${m.id}'),
+                    bytes: m.mine
+                        ? c.avatar
+                        : historical
+                        ? null
+                        : c.peerAvatar,
+                    diameter: diameter,
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(width: gap),
+            Flexible(
+              child: _SendPart(
                 bubble: true,
                 child: photos == null
                     ? messageBody(m, reserve, width)
                     : _album(photos, reserve, width),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ],
     );

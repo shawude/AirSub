@@ -1,6 +1,8 @@
 part of 'app.dart';
 
-/// The same circular preview is used in messages, device details and settings.
+BorderRadius _avatarRadius(double side) => BorderRadius.circular(side * .22);
+
+/// Messages, device details and settings use the same shape as the crop preview.
 class ProfileAvatar extends StatelessWidget {
   const ProfileAvatar({super.key, required this.bytes, required this.diameter});
 
@@ -8,8 +10,7 @@ class ProfileAvatar extends StatelessWidget {
   final double diameter;
 
   Widget _original(BuildContext context) {
-    // Keep the lettering and hand inside the circle, and retain the original
-    // contrast compensation for the fine lines at chat size.
+    // Preserve contrast for fine lines at chat size.
     final contrast = (4.8 / MediaQuery.devicePixelRatioOf(context)).clamp(
       1.0,
       4.5,
@@ -45,8 +46,8 @@ class ProfileAvatar extends StatelessWidget {
           MediaQuery.devicePixelRatioOf(context),
           ceiling: 500,
         ),
-        width: diameter * .86,
-        height: diameter * .86,
+        width: diameter,
+        height: diameter,
         filterQuality: FilterQuality.medium,
         excludeFromSemantics: true,
       ),
@@ -61,7 +62,7 @@ class ProfileAvatar extends StatelessWidget {
       height: diameter,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
+        borderRadius: _avatarRadius(diameter),
         color: Colors.white,
         border: Border.all(color: context.line, width: .6),
       ),
@@ -81,10 +82,11 @@ class ProfileAvatar extends StatelessWidget {
   }
 }
 
-/// Decode only the first frame, crop the center and encode a metadata-free PNG.
-/// Never give the original file or its path to the transfer controller.
-Future<Uint8List> _avatarPng(String path) async {
-  const side = 192;
+const _avatarSide = 192;
+const _maxAvatarZoom = 5.0;
+
+/// Keep just the first frame, with enough detail to zoom a normal photo.
+Future<ui.Image> _decodeAvatar(String path) async {
   final size = await File(path).length();
   if (size == 0) throw const FormatException('图片为空，请重新选择。');
   if (size > 16 * 1024 * 1024) {
@@ -93,45 +95,43 @@ Future<Uint8List> _avatarPng(String path) async {
   final buffer = await ui.ImmutableBuffer.fromFilePath(path);
   ui.ImageDescriptor? descriptor;
   ui.Codec? codec;
-  ui.Image? frame, thumbnail;
-  ui.Picture? picture;
   try {
     descriptor = await ui.ImageDescriptor.encoded(buffer);
     final w = descriptor.width, h = descriptor.height;
     if (w <= 0 || h <= 0 || math.max(w, h) > 16384 || w * h > 50000000) {
       throw const FormatException('图片尺寸不合适，请缩小后重试。');
     }
-    final target = math.min(math.min(w, h), side * 2);
+    final longest = math.max(w, h);
+    final scale = math.min(1.0, _avatarSide * _maxAvatarZoom / math.min(w, h));
+    final target = math.min(4096, (longest * scale).round());
     codec = await descriptor.instantiateCodec(
-      targetWidth: w <= h ? target : null,
-      targetHeight: h < w ? target : null,
+      targetWidth: w >= h ? target : null,
+      targetHeight: h > w ? target : null,
     );
-    frame = (await codec.getNextFrame()).image;
-    final crop = math.min(frame.width, frame.height).toDouble();
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
+  }
+}
+
+/// Only this metadata-free square ever reaches the transfer controller.
+Future<Uint8List> _avatarPng(ui.Image frame, Rect crop) async {
+  ui.Image? thumbnail;
+  ui.Picture? picture;
+  try {
     final recorder = ui.PictureRecorder();
-    ui.Canvas(recorder).drawImageRect(
-      frame,
-      Rect.fromLTWH(
-        (frame.width - crop) / 2,
-        (frame.height - crop) / 2,
-        crop,
-        crop,
-      ),
-      Rect.fromLTWH(0, 0, side.toDouble(), side.toDouble()),
-      Paint()..filterQuality = FilterQuality.medium,
-    );
+    final painter = _AvatarPainter(frame, crop);
+    painter.paint(ui.Canvas(recorder), Size.square(_avatarSide.toDouble()));
     picture = recorder.endRecording();
-    thumbnail = await picture.toImage(side, side);
+    thumbnail = await picture.toImage(_avatarSide, _avatarSide);
     final png = await thumbnail.toByteData(format: ui.ImageByteFormat.png);
     if (png == null) throw const FormatException('无法生成头像，请更换图片。');
     return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
   } finally {
     thumbnail?.dispose();
     picture?.dispose();
-    frame?.dispose();
-    codec?.dispose();
-    descriptor?.dispose();
-    buffer.dispose();
   }
 }
 
@@ -182,31 +182,34 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       _error = null;
     });
     widget.onPicking(true);
-    final home = widget.controller.home;
+    final client = widget.controller;
     var files = const <String>[];
+    ui.Image? frame;
     try {
-      files = await PlatformBridge.chooseFiles(
-        widget.controller.systemLog,
-        avatar: true,
-      );
+      files = await PlatformBridge.chooseFiles(client.systemLog, avatar: true);
       if (!mounted || files.isEmpty) return;
       if (files.length != 1) throw const FormatException('请选择一张图片作为头像。');
-      final thumbnail = await _avatarPng(files.single);
+      frame = await _decodeAvatar(files.single);
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      final crop = await _AvatarCrop.show(
+        context,
+        frame,
+        desktop: client.desktop,
+      );
+      if (!mounted || crop == null) return;
+      final thumbnail = await _avatarPng(frame, crop);
       if (mounted) _preview(thumbnail);
     } on FormatException catch (e) {
-      widget.controller.systemLog.failure(
-        LogEvent.pickAvatar,
-        e,
-        warning: true,
-      );
+      client.systemLog.failure(LogEvent.pickAvatar, e, warning: true);
       _error = e.message;
     } on PlatformException {
       _error = '无法选择图片，请重试。';
     } catch (error) {
-      widget.controller.systemLog.failure(LogEvent.pickAvatar, error);
+      client.systemLog.failure(LogEvent.pickAvatar, error);
       _error = '无法读取图片，请选择有效的 PNG 或 JPEG 图片。';
     } finally {
-      await discardPickerFiles(files, home);
+      frame?.dispose();
+      await discardPickerFiles(files, client.home);
       if (mounted) {
         setState(() => _busy = false);
         widget.onPicking(false);
@@ -225,7 +228,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
               onTap: _busy ? null : _pick,
               excludeFromSemantics: true,
               canRequestFocus: false,
-              customBorder: const CircleBorder(),
+              borderRadius: _avatarRadius(64),
               child: ProfileAvatar(bytes: _avatar, diameter: 64),
             ),
             const SizedBox(width: 16),

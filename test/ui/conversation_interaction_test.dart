@@ -133,11 +133,23 @@ void main() {
             : const Size(360, 792);
         await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
         await _advance(t, 15);
+        final chat = find.byKey(const PageStorageKey('conversation'));
+        for (final label in [c.name, c.peer]) {
+          expect(
+            find.descendant(of: chat, matching: find.text(label)),
+            findsNothing,
+          );
+        }
         for (final item in c.messages) {
-          final name = t.getRect(find.byKey(ValueKey('nickname-${item.id}')));
+          final row = find.byKey(ValueKey('message-row-${item.id}'));
+          final stamp = find.descendant(
+            of: row,
+            matching: find.text(fullTimestamp(item.date)),
+          );
           final avatar = t.getRect(find.byKey(ValueKey('avatar-${item.id}')));
-          expect(name.bottom, lessThan(avatar.top));
-          expect(name.center.dx, closeTo(avatar.center.dx, .5));
+          final bubble = t.getRect(find.byKey(ValueKey('bubble-${item.id}')));
+          expect(t.getRect(stamp).bottom, lessThan(bubble.top));
+          expect(avatar.top, closeTo(bubble.top, .5));
         }
         final mine = c.messages.firstWhere((e) => e.mine);
         Future<void> menu(Entry e) async {
@@ -973,10 +985,17 @@ void main() {
       await t.tap(find.text('回复'));
       await _advance(t);
       expect(find.text('阅后即焚消息'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('reply-draft')),
+          matching: find.text('对方'),
+        ),
+        findsOneWidget,
+      );
       final destroyedId = pc.messages.last.id;
       await t.tap(find.byTooltip('提前销毁'));
       await t.pump();
-      expect(find.byKey(ValueKey('nickname-$destroyedId')), findsNothing);
+      expect(find.byKey(ValueKey('avatar-$destroyedId')), findsNothing);
       expect(cover, findsNothing);
       expect(find.byType(RemovalEffect), findsNothing);
       expect(find.text(text), findsNothing);

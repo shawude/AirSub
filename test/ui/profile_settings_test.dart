@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/app_version.dart';
@@ -7,6 +8,7 @@ import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/data/system_log.dart';
 import 'package:airsub/src/ui/app.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +29,35 @@ class _ProfileStore extends Fake implements Library {
   Future<List<Receipt>> pendingReceipts() async => [];
   @override
   Future<void> close() async {}
+}
+
+// A centered crop is blue. Dragging the image all the way right after zooming
+// in should produce an opaque red square, even at its edges.
+Future<void> _writeWidePhoto(File file) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder)
+    ..drawColor(const Color(0xff0000ff), BlendMode.src)
+    ..drawRect(
+      const Rect.fromLTWH(0, 0, 100, 200),
+      Paint()..color = const Color(0xffff0000),
+    );
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(400, 200);
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  picture.dispose();
+  await file.writeAsBytes(bytes!.buffer.asUint8List());
+}
+
+Future<void> _expectRedCrop(Uint8List png) async {
+  final codec = await ui.instantiateImageCodec(png);
+  final image = (await codec.getNextFrame()).image;
+  final pixels = (await image.toByteData())!;
+  image.dispose();
+  codec.dispose();
+  for (final offset in [0, 4 * (96 * 192 + 96), pixels.lengthInBytes - 4]) {
+    expect(pixels.getUint32(offset), 0xff0000ff);
+  }
 }
 
 void main() {
@@ -110,6 +141,7 @@ void main() {
       (tester) async {
         final store = _ProfileStore();
         final source = File('assets/avatar.png').absolute;
+        var selected = source;
         final original = source.readAsBytesSync();
         final home = Directory.systemTemp.createTempSync('airsub-profile-');
         addTearDown(home.deleteSync);
@@ -123,7 +155,7 @@ void main() {
           if (call.method == 'deviceName') return device;
           if (call.method == 'pickFiles') {
             picked.add(call);
-            return pickerCancelled ? <String>[] : [source.path];
+            return pickerCancelled ? <String>[] : [selected.path];
           }
           return null;
         });
@@ -165,6 +197,17 @@ void main() {
           matching: find.byType(ProfileAvatar),
         );
         Uint8List? preview() => tester.widget<ProfileAvatar>(avatar).bytes;
+        void expectRoundedAvatar() {
+          final box = tester.widget<Container>(
+            find.descendant(of: avatar, matching: find.byType(Container)),
+          );
+          final decoration = box.decoration! as BoxDecoration;
+          expect(box.clipBehavior, Clip.antiAlias);
+          expect(decoration.shape, BoxShape.rectangle);
+          final corners = decoration.borderRadius! as BorderRadius;
+          expect(corners.topLeft.x, allOf(greaterThan(0), lessThan(32)));
+        }
+
         TextField field() => tester.widget<TextField>(
           find.descendant(of: nickname, matching: find.byType(TextField)),
         );
@@ -179,15 +222,16 @@ void main() {
           expect(field().decoration!.hintText, device);
         }
 
-        Future<void> choose() async {
-          final count = picked.length;
-          await tester.tap(find.byKey(const ValueKey('profile-pick')));
-          await tester.pump();
+        final crop = find.byKey(const ValueKey('avatar-crop'));
+        final processing = find.text('正在处理…');
+        Future<void> waitForImage() async {
           // Filesystem reads and the engine PNG codec use real asynchronous
           // tasks. Let them run, flushing the fake clock between completions.
           for (
             var i = 0;
-            i < 200 && find.text('正在处理…').evaluate().isNotEmpty;
+            i < 200 &&
+                processing.evaluate().isNotEmpty &&
+                crop.evaluate().isEmpty;
             i++
           ) {
             await tester.runAsync(
@@ -195,10 +239,24 @@ void main() {
             );
             await tester.pump(const Duration(milliseconds: 16));
           }
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> choose() async {
+          final count = picked.length;
+          await tester.tap(find.byKey(const ValueKey('profile-pick')));
+          await tester.pump();
+          await waitForImage();
           expect(picked, hasLength(count + 1));
           expect(picked.last.arguments['images'], isTrue);
-          expect(find.text('正在处理…'), findsNothing);
-          await tester.pumpAndSettle();
+          expect(crop, pickerCancelled ? findsNothing : findsOneWidget);
+        }
+
+        Future<void> finishCrop() async {
+          await tap(find.text('完成').hitTestable());
+          await waitForImage();
+          expect(processing, findsNothing);
+          expect(crop, findsNothing);
         }
 
         Future<void> reset() async {
@@ -212,10 +270,13 @@ void main() {
         expect(controller.name, device);
         await settings();
         expect(preview(), isNull);
+        expectRoundedAvatar();
         expect(field().controller!.text, isEmpty);
         await tester.enterText(nickname, '1234567890123456789012345');
         expect(field().controller!.text.length, 24);
         await choose();
+        expect(preview(), isNull);
+        await finishCrop();
         expect(preview(), isNotNull);
         expect(controller.avatar, isNull);
         expect(controller.nickname, isEmpty);
@@ -226,12 +287,58 @@ void main() {
         await settings();
         expect(preview(), isNull);
         await tester.enterText(nickname, '  小城记  ');
+        final wide = File('${home.path}/wide.png');
+        addTearDown(wide.deleteSync);
+        await tester.runAsync(() => _writeWidePhoto(wide));
+        selected = wide;
         await choose();
+        final slider = find.byType(Slider).hitTestable();
+        double zoom() => tester.widget<Slider>(slider).value;
+        final center = tester.getCenter(crop);
+        if (desktop) {
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: center,
+              scrollDelta: const Offset(0, -120),
+            ),
+          );
+        } else {
+          final left = await tester.startGesture(center - const Offset(30, 0));
+          final right = await tester.startGesture(center + const Offset(30, 0));
+          for (var i = 0; i < 4; i++) {
+            await left.moveBy(const Offset(-15, 0));
+            await right.moveBy(const Offset(15, 0));
+            await tester.pump();
+          }
+          await left.up();
+          await right.up();
+        }
+        await tester.pumpAndSettle();
+        expect(zoom(), greaterThan(1));
+        await tap(find.text('重置'));
+        expect(zoom(), 1);
+        await tap(slider);
+        expect(zoom(), greaterThan(2));
+        await tester.drag(crop, const Offset(1800, 200));
+        await tester.pumpAndSettle();
+        if (!desktop) {
+          tester.view.physicalSize = const Size(640, 360);
+          await tester.pumpAndSettle();
+          expect(crop.hitTestable(), findsOneWidget);
+        }
+        await finishCrop();
+        if (!desktop) {
+          tester.view.physicalSize = const Size(360, 640);
+          await tester.pumpAndSettle();
+        }
         final png = preview()!;
+        expectRoundedAvatar();
         final header = ByteData.sublistView(png);
         expect(header.getUint32(0), 0x89504e47);
         expect(header.getUint32(16), 192);
         expect(header.getUint32(20), 192);
+        await tester.runAsync(() => _expectRedCrop(png));
+        expect(controller.avatar, isNull);
         expect(png, isNot(orderedEquals(original)));
         await tap(find.text('保存'));
         expect(controller.name, '小城记');
@@ -245,6 +352,10 @@ void main() {
         expect(reopened.name, '小城记');
         await settings();
         expect(field().controller!.text, '小城记');
+        expect(preview(), orderedEquals(png));
+        await choose();
+        await tap(find.text('取消').hitTestable());
+        expect(crop, findsNothing);
         expect(preview(), orderedEquals(png));
         pickerCancelled = true;
         await choose();

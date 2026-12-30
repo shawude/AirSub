@@ -242,6 +242,45 @@ void main() {
     },
   );
 
+  testWidgets('聊天日期按本地日历居中分隔，同一天不重复，每条消息保留完整时间', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 900);
+    addTearDown(t.view.reset);
+    final c = TransferController(
+      desktop: false,
+      home: Directory.systemTemp,
+      inbox: Directory.systemTemp,
+      library: _Memory(),
+      loopback: true,
+    );
+    c.link = _PairedLink();
+    c.appearance = Appearance.dark;
+    c.ready = true;
+    final now = DateTime.now();
+    final dates = [
+      DateTime(now.year - 1, 2, 3, 10, 30),
+      DateTime(now.year, now.month, now.day - 1, 23, 59),
+      DateTime(now.year, now.month, now.day).toUtc(),
+      DateTime(now.year, now.month, now.day, 1),
+    ];
+    for (final (i, date) in dates.indexed) {
+      c.messages.add(Entry(id: '$i', mine: i.isEven, date: date, text: '消息$i'));
+    }
+    await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+    await t.pumpAndSettle();
+    final chat = find.byKey(const PageStorageKey('conversation'));
+    for (final label in ['${now.year - 1}年2月3日', '昨天', '今天']) {
+      final separator = find.text(label);
+      expect(separator, findsOneWidget);
+      expect(t.getCenter(separator).dx, closeTo(t.getCenter(chat).dx, .5));
+    }
+    for (final date in dates) {
+      expect(find.text(fullTimestamp(date)), findsOneWidget);
+    }
+    await t.pumpWidget(const SizedBox());
+    await c.shutdown();
+  });
+
   testWidgets(
     'Sent and received messages use the same default avatar on desktop and phone',
     (t) async {

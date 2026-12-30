@@ -2,6 +2,9 @@ include: package:flutter_lints/flutter.yaml
 analyzer:
   exclude:
     - build/**
+    - work/**
+    - artifacts/**
+    - dist/**
     - android/**
     - windows/**
     - ios/**

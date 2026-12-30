@@ -72,12 +72,23 @@ target_compile_options(airsub_tray PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 target_link_libraries(airsub_tray PRIVATE windowsapp runtimeobject advapi32 shlwapi
   crypt32 shell32 ole32 uuid iphlpapi ws2_32)
 include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake")
+# The standalone Dart runtime must match the runner and its FFI library.
+# Reject a mismatched generator instead of shipping an emulated tray process.
+string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" AIRSUB_ARCH)
+if(NOT AIRSUB_ARCH MATCHES "^(x64|arm64)$")
+  message(FATAL_ERROR "Unsupported Windows build platform: ${CMAKE_VS_PLATFORM_NAME}")
+endif()
+if(DEFINED FLUTTER_TARGET_PLATFORM AND
+    NOT FLUTTER_TARGET_PLATFORM STREQUAL "windows-${AIRSUB_ARCH}")
+  message(FATAL_ERROR "Flutter ${FLUTTER_TARGET_PLATFORM} does not match the ${AIRSUB_ARCH} runner")
+endif()
+
 file(GLOB_RECURSE TRAY_DART_SOURCES CONFIGURE_DEPENDS
   "${PROJECT_DIR}/lib/src/*.dart" "${PROJECT_DIR}/lib/standby.dart")
 add_custom_command(
   OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
   COMMAND "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart.exe" compile exe
-    "${PROJECT_DIR}/lib/standby.dart"
+    "--target-arch=${AIRSUB_ARCH}" "${PROJECT_DIR}/lib/standby.dart"
     -o "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
   DEPENDS ${TRAY_DART_SOURCES} "${PROJECT_DIR}/pubspec.lock"
   WORKING_DIRECTORY "${PROJECT_DIR}"

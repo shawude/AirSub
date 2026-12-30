@@ -1,4 +1,5 @@
-// Run with dart tool/windows/standby_check.dart.
+// Pass a Windows Release directory to exercise the native DPAPI bridge.
+// Without a path, this remains a platform-independent loopback test.
 // This fixture owns a temporary directory and only uses IPv4 loopback.
 import 'dart:async';
 import 'dart:io';
@@ -7,6 +8,7 @@ import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/network/lan_link.dart';
 import 'package:airsub/src/runtime/tray_host.dart';
+import 'package:airsub/src/runtime/windows_tray.dart';
 import 'package:path/path.dart' as p;
 
 Future<void> _until(bool Function() ready) async {
@@ -19,19 +21,27 @@ Future<void> _until(bool Function() ready) async {
   }
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
+  if (args.length > 1 || (args.isNotEmpty && !Platform.isWindows)) {
+    throw ArgumentError('Expected an optional Windows Release directory');
+  }
+  final tray = args.isEmpty
+      ? null
+      : NativeTray(Directory(args.single).absolute.path);
   final home = await Directory.systemTemp.createTemp('airsub-standby-');
   PlatformBridge.name = 'Test PC';
   PlatformBridge.lanInterfaces = () async => null;
   PlatformBridge.dispatch = (_, _) {};
   Future<TransferController> start(int port) async {
+    final vault = await tray?.unlock(home);
     final c = TransferController(
       desktop: true,
       loopback: true,
       home: home,
       testPort: port,
       inbox: Directory(p.join(home.path, 'inbox')),
-      library: await Library.open(home),
+      library: await Library.open(home, vault: vault),
+      vault: vault,
     )..foreground = false;
     await c.init();
     await c.start();
@@ -88,14 +98,17 @@ Future<void> main() async {
       throw StateError('Standby yielded during an active transfer');
     }
     await pc.shutdown();
-    final check = await Library.open(home);
+    final restored = await tray?.unlock(home);
+    final check = await Library.open(home, vault: restored);
     try {
       if ((await check.read()).where((m) => m.unread).length != 2) {
         throw StateError('Unread state was not saved');
       }
     } finally {
       await check.close();
+      restored?.dispose();
     }
+    if (tray != null) stdout.writeln('Native tray DPAPI round-trip passed');
     stdout.writeln('Standby loopback passed');
   } finally {
     await phone.stop();

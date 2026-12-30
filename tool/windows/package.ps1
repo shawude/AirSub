@@ -54,7 +54,13 @@ function Get-AirSubRuntimeFiles([string]$VisualStudio) {
             Sort-Object Name -Descending | Select-Object -First 1
         if ($crt -and (Test-Path -LiteralPath "$($crt.FullName)\vcruntime140.dll") -and
             (Test-Path -LiteralPath "$($crt.FullName)\msvcp140.dll")) {
-            return Get-ChildItem -LiteralPath $crt.FullName -File -Filter '*.dll'
+            # VS may also put the x64 exception helper vcruntime140_1.dll
+            # in the ARM64 CRT folder. Include only matching redistributables.
+            $native = @(Get-ChildItem -LiteralPath $crt.FullName -File -Filter '*.dll' |
+                Where-Object { (Get-AirSubBinaryArchitecture -Path $_.FullName) -eq $Architecture })
+            if ('vcruntime140.dll' -in $native.Name -and 'msvcp140.dll' -in $native.Name) {
+                return $native
+            }
         }
     }
     throw "Install the Visual C++ redistributable files for $Architecture under $root."

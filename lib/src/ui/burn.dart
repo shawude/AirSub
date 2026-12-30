@@ -1,426 +1,369 @@
 part of 'app.dart';
 
+/// Payloads only live while revealed. Never place the clear text in a reply,
+/// a route thumbnail, a file collection, or the deletion animation.
+class _Payload {
+  _Payload(this.bytes, this.video);
+  final Uint8List? bytes;
+  final String? video;
+  late final String text = utf8.decode(bytes!, allowMalformed: true);
+
+  void dispose() {
+    final data = bytes;
+    if (data != null) data.fillRange(0, data.length, 0);
+  }
+}
+
 extension _BurnUI on _Home {
-  Future<void> composeBurn() async {
-    if (!c.link.paired) return;
-    if (c.link.online && !c.link.supportsBurn) {
-      notice('请将两台设备更新到支持阅后即焚的版本');
+  Future<int?> _chooseSeconds({bool seal = false}) async {
+    var seconds = c.burnDuration;
+    return showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, change) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 16,
+          ),
+          title: Text(
+            seal ? '设为阅后即焚' : '阅后时长',
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+          ),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 336,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    seal ? '对方点开后计时，设置后不可撤销' : '对方点开后计时',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.65,
+                      color: ctx.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  DurationSelector(
+                    seconds: seconds,
+                    onChanged: (n) => change(() => seconds = n),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, seconds),
+              child: Text(seal ? '确认' : '保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> editDuration() async {
+    dismissKeyboard();
+    final value = await _chooseSeconds();
+    if (value != null && mounted) await c.setDuration(value);
+  }
+
+  void toggleBurn() {
+    if (!c.burnMode && c.link.online && !c.link.supportsBurn) {
+      notice('请先更新另一台设备的同频');
       return;
     }
-    inputFocus.unfocus();
-    final sent = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _BurnComposer(controller: c),
+    draftSave?.cancel();
+    c.setBurnMode(!c.burnMode, editor.text);
+  }
+
+  Widget burnSwitch(bool narrow) {
+    final enabled = c.burnMode;
+    final ink = enabled ? context.contrasting : context.ink;
+    return Semantics(
+      button: true,
+      toggled: enabled,
+      label: enabled ? '关闭阅后即焚，当前 ${c.burnDuration} 秒' : '开启阅后即焚',
+      hint: '长按设置默认查看时长',
+      child: Tooltip(
+        message: enabled ? '退出阅后即焚' : '阅后即焚',
+        triggerMode: TooltipTriggerMode.manual,
+        child: GestureDetector(
+          onSecondaryTap: editDuration,
+          child: TextButton(
+            key: const ValueKey('compose-burn'),
+            onPressed: toggleBurn,
+            onLongPress: editDuration,
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.symmetric(horizontal: narrow ? 7 : 11),
+              minimumSize: const Size(40, 36),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              backgroundColor: enabled ? context.ink : Colors.transparent,
+              foregroundColor: ink,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  enabled
+                      ? Icons.local_fire_department_rounded
+                      : Icons.local_fire_department_outlined,
+                  color: ink,
+                  size: narrow ? 21 : 19,
+                ),
+                if (enabled) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '${c.burnDuration} 秒',
+                    style: TextStyle(color: ink, fontSize: 13),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
-    if (mounted && sent == true) {
-      toLatest();
-      if (!c.link.online) notice('已暂存，设备重连后发送');
+  }
+
+  Future<void> _setPrivacy(bool enabled) async {
+    if (_secure == enabled || (enabled && (!mounted || !widget.autoStart))) {
+      return;
+    }
+    _secure = enabled;
+    try {
+      await PlatformBridge.accepted('secureViewer', {'enabled': enabled});
+    } on PlatformException {
+      /* Platform support varies. */
+    } on MissingPluginException {
+      /* Host test. */
+    }
+  }
+
+  void _restoreCapture() {
+    if (!_secure) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disclosed.isEmpty && _loadingPrivate.isEmpty) {
+        unawaited(_setPrivacy(false));
+      }
+    });
+  }
+
+  void hideContent(Entry e) {
+    final route = _viewRoutes.remove(e);
+    if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    _loadingPrivate.remove(e);
+    _disclosed.remove(e)?.dispose();
+    if (e.videoOnly) unawaited(_InlineVideoState.release(e));
+    _restoreCapture();
+  }
+
+  void closeDisclosure(Entry e, {bool rebuild = true}) {
+    hideContent(e);
+    if (!e.mine && e.readAt != null) unawaited(c.destroy(e));
+    if (rebuild) refresh();
+  }
+
+  void dismissDisclosures({bool rebuild = true}) {
+    if (_disclosed.isEmpty && _loadingPrivate.isEmpty) return;
+    _loadingPrivate.clear();
+    for (final e in _disclosed.keys.toList()) {
+      closeDisclosure(e, rebuild: false);
+    }
+    _restoreCapture();
+    if (rebuild) refresh();
+  }
+
+  Future<void> reveal(Entry e) async {
+    if (!e.ephemeral ||
+        !c.foreground ||
+        !c.messages.contains(e) ||
+        _disclosed.containsKey(e) ||
+        !_loadingPrivate.add(e)) {
+      return;
+    }
+    final client = c;
+    inputFocus.unfocus();
+    try {
+      await _setPrivacy(true);
+      if (!mounted || !_loadingPrivate.contains(e) || !c.foreground) return;
+      final video = e.videoOnly ? await c.openVideo(e) : null;
+      final bytes = e.videoOnly
+          ? null
+          : e.mine
+          ? await c.previewOwn(e)
+          : await c.openOnce(e);
+      final payload = _Payload(bytes, video);
+      if (!mounted ||
+          !_loadingPrivate.contains(e) ||
+          !c.messages.contains(e) ||
+          !c.foreground) {
+        payload.dispose();
+        if (!e.mine && e.readAt != null) await client.destroy(e);
+        return;
+      }
+      if (bytes == null && video == null) {
+        notice(e.mine ? '这条消息没有可预览的本机副本' : '消息已失效');
+        return;
+      }
+      if (e.videoOnly) {
+        for (final old in _disclosed.keys.where((m) => m.videoOnly).toList()) {
+          closeDisclosure(old, rebuild: false);
+        }
+      }
+      _disclosed[e] = payload;
+      refresh();
+    } catch (_) {
+      if (mounted) notice('无法打开这条消息');
+    } finally {
+      _loadingPrivate.remove(e);
+      _restoreCapture();
     }
   }
 
   Widget burnCover(Entry e) {
-    final canView = !e.mine && e.readAt == null;
-    final accent = e.mine ? context.contrasting : context.ink;
-    final title = e.imageOnly ? '阅后即焚图片' : '阅后即焚文字';
-    return Material(
-      color: e.mine ? context.ink : context.surface,
-      borderRadius: BorderRadius.circular(15),
-      child: InkWell(
-        key: ValueKey('sealed-${e.id}'),
-        onTap: canView ? () => reveal(e) : null,
-        borderRadius: BorderRadius.circular(15),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.local_fire_department_outlined,
-                size: 26,
-                color: accent,
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: accent,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      e.readAt != null
-                          ? '已打开 · 销毁中'
-                          : canView
-                          ? '点击查看 · ${e.burnSeconds} 秒'
-                          : '对方点开 ${e.burnSeconds} 秒后销毁',
-                      style: TextStyle(
-                        color: accent.withValues(alpha: .75),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (canView) ...[
-                const SizedBox(width: 7),
-                Icon(Icons.chevron_right_rounded, size: 18, color: accent),
-              ],
-            ],
+    final payload = _leaving.containsKey(e.id) ? null : _disclosed[e];
+    final media = e.imageOnly || e.videoOnly;
+    final opened = payload != null;
+    final child = payload == null
+        ? null
+        : e.videoOnly
+        ? _InlineVideo(key: ObjectKey(e), entry: e, path: payload.video!)
+        : e.imageOnly
+        ? _PrivatePhoto(bytes: payload.bytes!)
+        : _textBubble(e, payload.text);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: e.mine
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          key: ValueKey('sealed-${e.id}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: opened ? null : () => reveal(e),
+          child: Semantics(
+            label: e.videoOnly ? '阅后即焚视频' : null,
+            child: ParticleVeil(
+              mine: e.mine,
+              revealed: opened,
+              seconds: e.burnSeconds,
+              image: media,
+              video: e.videoOnly,
+              indicator:
+                  !opened && e.readAt != null && !_leaving.containsKey(e.id)
+                  ? _ExpiryLine(entry: e)
+                  : null,
+              child: child,
+            ),
           ),
         ),
-      ),
+        if (opened) _ExpiryLine(entry: e, onClose: () => closeDisclosure(e)),
+      ],
     );
-  }
-
-  Future<void> reveal(Entry e) async {
-    if (_viewerActive ||
-        e.mine ||
-        e.readAt != null ||
-        !e.ephemeral ||
-        !c.messages.contains(e)) {
-      return;
-    }
-    _viewerActive = true;
-    inputFocus.unfocus();
-    var secured = false;
-    try {
-      if (widget.autoStart) {
-        try {
-          secured = await PlatformBridge.accepted('secureViewer', {
-            'enabled': true,
-          });
-        } on PlatformException {
-          /* Unsupported host. */
-        }
-      }
-      if (!mounted || !c.foreground) return;
-      final payload = await c.openOnce(e);
-      if (payload == null) {
-        if (mounted) notice('消息已失效或当前设备未配对');
-        return;
-      }
-      try {
-        if (!mounted || !c.foreground || !c.messages.contains(e)) return;
-        await showGeneralDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          transitionDuration: Duration.zero,
-          barrierColor: Colors.black,
-          pageBuilder: (_, _, _) => _BurnViewer(
-            entry: e,
-            controller: c,
-            bytes: payload,
-            register: (cb) => _closeViewer = cb,
-          ),
-        );
-      } finally {
-        _closeViewer = null;
-        payload.fillRange(0, payload.length, 0);
-        await c.destroy(e);
-      }
-    } catch (_) {
-      notice('无法打开这条消息，内容已清理');
-    } finally {
-      _viewerActive = false;
-      if (secured) {
-        try {
-          await PlatformBridge.accepted('secureViewer', {'enabled': false});
-        } on PlatformException {
-          /* Closing window. */
-        }
-      }
-    }
   }
 }
 
-Future<Uint8List> _privateImage(String path) async {
-  final length = await File(path).length();
-  if (length == 0 || length > 32 * 1024 * 1024) {
-    throw const FormatException('请选择 32 MB 以内的图片');
-  }
-  final buffer = await ui.ImmutableBuffer.fromFilePath(path);
-  ui.ImageDescriptor? image;
-  ui.Codec? codec;
-  ui.Image? frame;
-  try {
-    image = await ui.ImageDescriptor.encoded(buffer);
-    if (image.width * image.height > 64000000 ||
-        image.width <= 0 ||
-        image.height <= 0) {
-      throw const FormatException('请使用尺寸更小的图片');
-    }
-    const limit = 2400;
-    codec = await image.instantiateCodec(
-      targetWidth: image.width >= image.height && image.width > limit
-          ? limit
-          : null,
-      targetHeight: image.height > image.width && image.height > limit
-          ? limit
-          : null,
-    );
-    frame = (await codec.getNextFrame()).image;
-    final data = await frame.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null || data.lengthInBytes > 32 * 1024 * 1024) {
-      throw const FormatException('请使用尺寸更小的图片');
-    }
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  } finally {
-    frame?.dispose();
-    codec?.dispose();
-    image?.dispose();
-    buffer.dispose();
-  }
-}
+class _ExpiryLine extends StatefulWidget {
+  const _ExpiryLine({required this.entry, this.onClose});
+  final Entry entry;
+  final VoidCallback? onClose;
 
-class _BurnComposer extends StatefulWidget {
-  const _BurnComposer({required this.controller});
-  final TransferController controller;
   @override
-  State<_BurnComposer> createState() => _BurnComposerState();
+  State<_ExpiryLine> createState() => _ExpiryLineState();
 }
 
-class _BurnComposerState extends State<_BurnComposer> {
-  late int seconds = widget.controller.burnDuration;
-  final text = TextEditingController();
-  Uint8List? image;
-  bool busy = false;
-  String? error;
+class _ExpiryLineState extends State<_ExpiryLine> {
+  Timer? tick;
+
   @override
   void dispose() {
-    text.dispose();
-    final bytes = image;
-    if (bytes != null) unawaited(MemoryImage(bytes).evict());
+    tick?.cancel();
     super.dispose();
-  }
-
-  Future<void> chooseImage() async {
-    if (busy) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    List<String> files = [];
-    try {
-      files = await PlatformBridge.paths('pickFiles', {'images': true});
-      if (!mounted || files.isEmpty) return;
-      if (files.length > 1) throw const FormatException('每次请选择一张图片');
-      final png = await _privateImage(files.single);
-      if (mounted) setState(() => image = png);
-    } catch (e) {
-      if (mounted) {
-        setState(
-          () => error = e is FormatException ? e.message : '无法读取图片，请重新选择',
-        );
-      }
-    } finally {
-      if (files.isNotEmpty) {
-        await _discardAvatarPicks(files, widget.controller.home);
-      }
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> submit() async {
-    if (busy) return;
-    final c = widget.controller;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      if (image != null) {
-        await c.enqueueBurnImage(image!, seconds: seconds);
-      } else {
-        await c.enqueueBurnText(text.text, seconds: seconds);
-      }
-      c.burnDuration = seconds;
-      unawaited(c.savePrefs());
-      if (mounted) Navigator.pop(context, true);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          error = e is FormatException
-              ? e.message
-              : e is LanException
-              ? e.message
-              : '未能添加消息，请检查设备和存储';
-        });
-      }
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !busy,
-      child: AlertDialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        title: const Row(
-          children: [
-            Icon(Icons.local_fire_department_outlined),
-            SizedBox(width: 8),
-            Text(
-              '阅后即焚',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: SizedBox(
-            width: 390,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '发给${widget.controller.peer} · 对方打开后开始计时，提前关闭将立即销毁。',
-                  style: TextStyle(
-                    color: context.muted,
-                    fontSize: 13,
-                    height: 1.6,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                if (image == null) ...[
-                  TextField(
-                    key: const ValueKey('burn-input'),
-                    controller: text,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    autocorrect: false,
-                    minLines: 2,
-                    maxLines: 5,
-                    enabled: !busy,
-                    decoration: const InputDecoration(hintText: '输入一次性文字'),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                  TextButton.icon(
-                    onPressed: busy || text.text.trim().isNotEmpty
-                        ? null
-                        : chooseImage,
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
-                    label: const Text('或选择一张图片'),
-                  ),
-                ] else ...[
-                  Center(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.memory(
-                        image!,
-                        height: 140,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () {
-                            unawaited(MemoryImage(image!).evict());
-                            setState(() => image = null);
-                          },
-                    icon: const Icon(Icons.close),
-                    label: const Text('移除图片'),
-                  ),
-                ],
-                const Divider(),
-                const SizedBox(height: 4),
-                const Text(
-                  '查看时长',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                IgnorePointer(
-                  ignoring: busy,
-                  child: DurationSelector(
-                    seconds: seconds,
-                    onChanged: (value) => setState(() => seconds = value),
-                  ),
-                ),
-                if (error != null)
-                  Text(
-                    error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-              ],
+    tick?.cancel();
+    final entry = widget.entry;
+    final end = entry.expiresAt;
+    final embedded = widget.onClose == null;
+    final ink = embedded
+        ? (entry.mine ? context.contrasting : context.ink)
+        : context.muted;
+    final ms = math.max(0, end?.difference(DateTime.now()).inMilliseconds ?? 0);
+    final remaining = (ms / 1000).ceil();
+    if (ms > 0) {
+      tick = Timer(Duration(milliseconds: (ms - 1) % 1000 + 1), () {
+        if (mounted) setState(() {});
+      });
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (end != null) ...[
+          SizedBox.square(
+            dimension: 13,
+            child: CircularProgressIndicator(
+              value: (remaining / entry.burnSeconds).clamp(0, 1),
+              strokeWidth: 1.7,
+              color: ink,
+              backgroundColor: ink.withValues(alpha: .18),
             ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: busy ? null : () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: busy || image == null && text.text.trim().isEmpty
-                ? null
-                : submit,
-            child: Text(busy ? '处理中…' : '发送'),
+          const SizedBox(width: 5),
+          Text(
+            '$remaining 秒',
+            style: TextStyle(
+              fontSize: 12,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+              color: ink,
+            ),
           ),
         ],
-      ),
+        if (!embedded)
+          IconButton(
+            tooltip: entry.mine ? '隐藏' : '提前销毁',
+            onPressed: widget.onClose,
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(5),
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 32),
+            icon: Icon(
+              entry.mine ? Icons.visibility_off_outlined : Icons.close_rounded,
+              size: 17,
+              color: ink,
+            ),
+          ),
+      ],
     );
   }
 }
 
-class _BurnViewer extends StatefulWidget {
-  const _BurnViewer({
-    required this.entry,
-    required this.controller,
-    required this.bytes,
-    required this.register,
-  });
-  final Entry entry;
-  final TransferController controller;
+class _PrivatePhoto extends StatefulWidget {
+  const _PrivatePhoto({required this.bytes});
   final Uint8List bytes;
-  final ValueChanged<VoidCallback> register;
   @override
-  State<_BurnViewer> createState() => _BurnViewerState();
+  State<_PrivatePhoto> createState() => _PrivatePhotoState();
 }
 
-class _BurnViewerState extends State<_BurnViewer> {
-  Timer? timer;
+class _PrivatePhotoState extends State<_PrivatePhoto> {
   ui.Image? image;
-  String? text;
-  bool closing = false;
-  int get left => math.max(
-    0,
-    widget.entry.expiresAt!.difference(DateTime.now()).inMilliseconds,
-  );
+  bool failed = false;
   @override
   void initState() {
     super.initState();
-    widget.register(close);
-    widget.controller.addListener(check);
-    if (widget.entry.imageOnly) {
-      unawaited(decodePicture());
-    } else {
-      text = utf8.decode(widget.bytes, allowMalformed: true);
-    }
-    timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (left <= 0) {
-        close();
-      } else if (mounted && !closing) {
-        setState(() {});
-      }
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) check();
-    });
+    unawaited(load());
   }
 
-  Future<void> decodePicture() async {
+  Future<void> load() async {
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? desc;
     ui.Codec? codec;
@@ -428,19 +371,21 @@ class _BurnViewerState extends State<_BurnViewer> {
       buffer = await ui.ImmutableBuffer.fromUint8List(widget.bytes);
       desc = await ui.ImageDescriptor.encoded(buffer);
       if (desc.width * desc.height > 64000000) {
-        throw const FormatException('尺寸过大');
+        throw const FormatException('图片太大');
       }
+      final longest = math.max(desc.width, desc.height);
       codec = await desc.instantiateCodec(
-        targetWidth: desc.width > 2400 ? 2400 : null,
+        targetWidth: longest > 1800 && desc.width == longest ? 1800 : null,
+        targetHeight: longest > 1800 && desc.height == longest ? 1800 : null,
       );
-      final data = await codec.getNextFrame();
-      if (!mounted || closing) {
-        data.image.dispose();
+      final frame = (await codec.getNextFrame()).image;
+      if (!mounted) {
+        frame.dispose();
         return;
       }
-      setState(() => image = data.image);
+      setState(() => image = frame);
     } catch (_) {
-      if (mounted && !closing) setState(() => text = '图片无法显示，请关闭此消息。');
+      if (mounted) setState(() => failed = true);
     } finally {
       codec?.dispose();
       desc?.dispose();
@@ -448,141 +393,27 @@ class _BurnViewerState extends State<_BurnViewer> {
     }
   }
 
-  void check() {
-    if (!widget.controller.foreground ||
-        !widget.controller.messages.contains(widget.entry) ||
-        left <= 0) {
-      close();
-    }
-  }
-
-  void close() {
-    if (!mounted || closing) return;
-    closing = true;
-    timer?.cancel();
-    final route = ModalRoute.of(context);
-    if (route != null && route.isActive) {
-      Navigator.of(context).removeRoute(route);
-    }
-  }
-
   @override
   void dispose() {
-    closing = true;
-    timer?.cancel();
-    widget.controller.removeListener(check);
     image?.dispose();
-    text = null;
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final ms = left;
-    final label = '${(ms / 1000).ceil()} 秒';
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
-      child: Focus(
-        autofocus: true,
-        child: Material(
-          color: const Color(0xff121212),
-          child: SafeArea(
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.local_fire_department_outlined,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 9),
-                      const Expanded(
-                        child: Text(
-                          '阅后即焚',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          SizedBox.square(
-                            dimension: 49,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.6,
-                              backgroundColor: Colors.white24,
-                              color: Colors.white,
-                              value: (ms / (widget.entry.burnSeconds * 1000))
-                                  .clamp(0, 1),
-                            ),
-                          ),
-                          Text(
-                            label,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: ms == 0 || closing
-                      ? const SizedBox.shrink()
-                      : image != null
-                      ? InteractiveViewer(
-                          minScale: 1,
-                          maxScale: 4,
-                          child: Center(
-                            child: RawImage(image: image, fit: BoxFit.contain),
-                          ),
-                        )
-                      : Center(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(24),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 640),
-                              child: SelectionContainer.disabled(
-                                child: Text(
-                                  text ?? '正在打开…',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 19,
-                                    height: 1.65,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 24,
-                  ),
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
-                    ),
-                    onPressed: close,
-                    icon: const Icon(Icons.close_rounded, size: 19),
-                    label: const Text('关闭并销毁'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: context.compact ? 260 : 350,
+        maxHeight: 300,
       ),
-    );
-  }
+      child: image == null
+          ? SizedBox(
+              width: 230,
+              height: 138,
+              child: Center(child: Text(failed ? '图片无法显示' : '正在打开…')),
+            )
+          : RawImage(image: image, fit: BoxFit.contain),
+    ),
+  );
 }

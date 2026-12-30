@@ -1,0 +1,293 @@
+part of 'app.dart';
+
+/// Each dialog owns its draft. The existing theme button applies immediately.
+class _PreferenceForm {
+  _PreferenceForm(
+    TransferController controller,
+    this.openFolder,
+    this.deviceControls,
+  ) : c = controller,
+      nickname = controller.nickname,
+      avatar = controller.avatar,
+      showArt = controller.art,
+      ctrlEnter = controller.ctrlEnter,
+      notifications = controller.notifications,
+      floating = controller.floating,
+      blur = controller.blur,
+      glass = controller.liquid,
+      tilt = controller.tilt,
+      customBar = controller.frame.custom,
+      seconds = controller.burnDuration;
+
+  final TransferController c;
+  final Future<void> Function() openFolder;
+  final WidgetBuilder deviceControls;
+  final editor = GlobalKey();
+  String nickname;
+  Uint8List? avatar;
+  bool showArt,
+      ctrlEnter,
+      notifications,
+      floating,
+      blur,
+      glass,
+      tilt,
+      customBar;
+  bool picking = false;
+  int seconds;
+
+  Future<void> save() async {
+    await c.configure(
+      deviceName: nickname.trim(),
+      avatarBytes: avatar,
+      picture: showArt,
+      useCtrl: ctrlEnter,
+      notify: notifications,
+      useFloating: floating,
+      useBlur: blur,
+      useGlass: glass,
+      useTilt: tilt,
+      customTitleBar: customBar,
+    );
+    if (c.burnDuration != seconds) await c.setDuration(seconds);
+  }
+
+  Widget build(BuildContext context) => StatefulBuilder(builder: _dialog);
+
+  Widget _dialog(BuildContext context, StateSetter update) {
+    final wide =
+        MediaQuery.sizeOf(context).width >= 770 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 19;
+    final inset = wide ? 24.0 : 18.0;
+
+    Widget toggle(
+      String label,
+      bool value,
+      ValueChanged<bool> change, {
+      String? detail,
+      bool enabled = true,
+      Key? key,
+    }) => SwitchListTile.adaptive(
+      key: key,
+      contentPadding: EdgeInsets.zero,
+      minVerticalPadding: 6,
+      minTileHeight: 48,
+      title: Text(label, style: const TextStyle(fontSize: 14.5)),
+      subtitle: detail == null
+          ? null
+          : Text(detail, style: const TextStyle(fontSize: 12.5, height: 1.45)),
+      value: value,
+      onChanged: enabled ? (v) => update(() => change(v)) : null,
+    );
+
+    Widget group(String label, List<Widget> rows) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: context.muted,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(child: Divider(height: 1)),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ...rows,
+      ],
+    );
+
+    final personal = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        group('个人资料', [
+          const SizedBox(height: 6),
+          KeyedSubtree(
+            key: editor,
+            child: _ProfileEditor(
+              controller: c,
+              onNickname: (value) => nickname = value,
+              onAvatar: (value) => avatar = value,
+              onPicking: (busy) => update(() => picking = busy),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 22),
+        group('设备管理', [deviceControls(context)]),
+        const SizedBox(height: 16),
+        group('外观', [
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(
+              children: [
+                const Expanded(child: Text('明暗')),
+                ListenableBuilder(
+                  listenable: c,
+                  builder: (_, _) => ThemeToggle(c.appearance),
+                ),
+              ],
+            ),
+          ),
+          toggle('显示插画', showArt, (v) => showArt = v),
+          if (c.frame.available)
+            toggle(
+              '自定义标题栏',
+              customBar,
+              (v) => customBar = v,
+              key: const ValueKey('custom-title-bar'),
+              detail: '关闭后使用 Windows 系统标题栏',
+            ),
+          if (!c.desktop) ...[
+            toggle('悬浮底栏', floating, (v) => floating = v),
+            toggle('背景模糊', blur, (v) => blur = v, enabled: floating),
+            toggle('液态玻璃', glass, (v) => glass = v, enabled: floating && blur),
+            toggle(
+              '动态高光',
+              tilt,
+              (v) => tilt = v,
+              enabled: floating && blur && glass,
+              detail: '随手机倾斜调整玻璃反光',
+            ),
+          ],
+        ]),
+      ],
+    );
+
+    final chat = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        group('通知', [
+          toggle(
+            '系统通知',
+            notifications,
+            (v) => notifications = v,
+            detail: c.desktop ? '关闭窗口后同频会驻留系统托盘' : '离开应用后连接可能暂停，重新打开可补收消息',
+          ),
+        ]),
+        const SizedBox(height: 16),
+        group('聊天', [
+          if (c.desktop)
+            toggle(
+              'Ctrl + Enter 发送',
+              ctrlEnter,
+              (v) => ctrlEnter = v,
+              detail: ctrlEnter ? 'Enter 换行' : 'Enter 发送，Shift + Enter 换行',
+            ),
+          const SizedBox(height: 12),
+          const Text('阅后时长'),
+          const SizedBox(height: 6),
+          DurationSelector(
+            seconds: seconds,
+            onChanged: (v) => update(() => seconds = v),
+          ),
+        ]),
+        const SizedBox(height: 16),
+        group('存储', [
+          ListenableBuilder(listenable: c, builder: (ctx, _) => _storage(ctx)),
+        ]),
+      ],
+    );
+
+    return AlertDialog(
+      constraints: BoxConstraints(maxWidth: wide ? 720 : 444),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+      titlePadding: EdgeInsets.fromLTRB(inset, 10, inset - 4, 0),
+      title: const Text(
+        '设置',
+        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+      ),
+      contentPadding: EdgeInsets.fromLTRB(inset, 12, inset, 4),
+      content: SingleChildScrollView(
+        primary: false,
+        child: SizedBox(
+          width: wide ? 672 : 408,
+          child: wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: personal),
+                    const SizedBox(width: 36),
+                    Expanded(child: chat),
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [personal, const SizedBox(height: 18), chat],
+                ),
+        ),
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(inset, 6, inset, 14),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: picking ? null : () => Navigator.pop(context, true),
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+
+  Widget _storage(BuildContext context) {
+    var images = 0, videos = 0, files = 0, bytes = 0;
+    for (final message in c.messages) {
+      if (message.ephemeral || message.fileName == null) continue;
+      if (message.picture) {
+        images++;
+      } else if (message.video) {
+        videos++;
+      } else {
+        files++;
+      }
+      bytes += message.size;
+    }
+    final hint = TextStyle(fontSize: 12.5, height: 1.5, color: context.muted);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 4),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
+          children: [
+            const Text('当前会话附件'),
+            Text(
+              formatSize(bytes),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text('图片 $images 张 · 视频 $videos 个 · 其他 $files 个', style: hint),
+        if (c.desktop) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(padding: EdgeInsets.zero),
+              onPressed: openFolder,
+              icon: const Icon(Icons.folder_open_rounded, size: 19),
+              label: const Text('打开接收目录'),
+            ),
+          ),
+          SelectableText(c.inbox.path, style: hint),
+        ] else ...[
+          const SizedBox(height: 8),
+          Text('文件保存在应用内，点「另存为」可保存到其他位置。', style: hint),
+        ],
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}

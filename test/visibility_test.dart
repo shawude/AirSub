@@ -154,11 +154,10 @@ void main() {
 
         Future<void> tap(Finder finder) async {
           await tester.tap(finder);
-          await tester.pumpAndSettle(
-            const Duration(milliseconds: 50),
-            EnginePhase.sendSemanticsUpdate,
-            const Duration(seconds: 3),
-          );
+          await tester.pump();
+          for (int i=0;i<7;i++){
+            await tester.pump(const Duration(milliseconds:50));
+          }
         }
 
         try {
@@ -178,7 +177,7 @@ void main() {
           expect(find.byTooltip('已读  2026-01-02 03:07:08'), findsOneWidget);
           final cover = find.byKey(const ValueKey('sealed-private'));
           expect(viewport.contains(tester.getCenter(cover)), isTrue);
-          expect(find.text('点击查看 · 10 秒'), findsOneWidget);
+          expect(find.text('10 秒'), findsOneWidget);
           expect(checks, 0);
           expect(store.written, isEmpty);
 

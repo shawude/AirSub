@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 
 class _PairedLink extends Fake implements LanLink {
   @override
+  bool get supportsActions => true;
+  @override
   bool get supportsBurn => true;
   @override
   bool get supportsReceipts => false;
@@ -36,6 +38,7 @@ class _PairedLink extends Fake implements LanLink {
     String id,
     String text, {
     DateTime? sentAt,
+    String? replyTo,
     int burnSeconds = 0,
   }) async {}
 }
@@ -318,10 +321,23 @@ void main() {
           date: DateTime.now(),
         );
         c.messages.addAll([normal, secret]);
+        Future<void> settleMotion() async {
+          await t.pump();
+          for (int i=0;i<9;i++) {
+            await t.pump(const Duration(milliseconds:80));
+          }
+        }
         await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
-        await t.pumpAndSettle();
-        await t.tap(find.byKey(const ValueKey('compose-burn')));
-        await t.pumpAndSettle();
+        await settleMotion();
+        final trigger = find.byKey(const ValueKey('compose-burn'));
+        await t.tap(trigger);
+        await settleMotion();
+        expect(c.burnMode, isTrue);
+        expect(find.byType(DurationSelector), findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+        expect(t.widget<TextField>(find.byType(TextField)).controller!.text, '普通消息草稿');
+        await t.longPress(trigger);
+        await settleMotion();
         expect(find.byType(DurationSelector), findsOneWidget);
         expect(find.text('10'), findsOneWidget);
         await t.tap(find.byTooltip('增加 1 秒'));
@@ -329,12 +345,13 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
         expect(find.text('10'), findsOneWidget);
         expect(find.text('11'), findsOneWidget);
-        await t.pumpAndSettle();
+        await settleMotion();
         expect(find.text('10'), findsNothing);
-        await t.enterText(find.byKey(const ValueKey('burn-input')), '未发的阅后消息');
-        await t.pump();
         await t.tap(find.text('取消'));
-        await t.pumpAndSettle();
+        await settleMotion();
+        await t.tap(trigger);
+        await settleMotion();
+        expect(c.burnMode, isFalse);
         expect(c.draft, '普通消息草稿');
         expect(c.burnDuration, 10);
         expect(find.text('未发的阅后消息'), findsNothing);
@@ -353,7 +370,7 @@ void main() {
           );
           await t.pump(const Duration(milliseconds: 120));
           expect(target, findsOneWidget);
-          await t.pumpAndSettle();
+          await settleMotion();
           expect(target, findsNothing);
           expect(find.byType(RemovalEffect), findsNothing);
         }

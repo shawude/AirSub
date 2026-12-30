@@ -74,10 +74,12 @@ extension _Reading on _Home {
   bool get _chatVisible =>
       mounted &&
       c.foreground &&
+      !_drawerBusy &&
+      !_insetsMoving &&
+      !c.switching &&
       !searching &&
       page == 0 &&
       !choosing &&
-      !_viewerActive &&
       ModalRoute.of(context)?.isCurrent == true &&
       scaffold.currentState?.isDrawerOpen != true &&
       scroll.hasClients &&

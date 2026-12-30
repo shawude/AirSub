@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -17,17 +18,23 @@ import '../controller.dart';
 import '../data/library.dart';
 import '../data/platform_bridge.dart';
 import '../data/window_frame.dart';
-import '../network/lan_link.dart' show LanException;
+import '../network/lan_link.dart' show LanException, PairedDevice;
 
 part 'glass_bar.dart';
 part 'home.dart';
 part 'motion.dart';
 part 'window_strip.dart';
 part 'device.dart';
+part 'device_list.dart';
+part 'preferences.dart';
+part 'video.dart';
 part 'pairing.dart';
 part 'profile.dart';
 part 'read_visibility.dart';
 part 'burn.dart';
+part 'bubble_menu.dart';
+part 'particle_veil.dart';
+part 'message_actions.dart';
 part 'expiry_motion.dart';
 part 'messages.dart';
 
@@ -42,7 +49,12 @@ extension Palette on BuildContext {
   Color get paper => gray(dark ? 21 : 255);
   Color get surface => gray(dark ? 39 : 246);
   Color get contrasting => gray(dark ? 22 : 255);
-  bool get compact => MediaQuery.sizeOf(this).width < 730;
+  bool get compact {
+    final size = MediaQuery.sizeOf(this);
+    return size.width < 730 ||
+        (Theme.of(this).platform == TargetPlatform.android &&
+            size.shortestSide < 530);
+  }
 }
 
 ThemeData makeTheme(bool dark) {

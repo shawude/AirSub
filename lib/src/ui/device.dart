@@ -27,284 +27,199 @@ extension _Devices on _Home {
     ],
   );
 
-  Future<void> devices() async {
-    if (scaffold.currentState?.isDrawerOpen ?? false) {
-      scaffold.currentState?.closeDrawer();
-    }
+  void showDeviceList() {
+    dismissKeyboard();
+    resetReadTimers();
     if (!c.link.paired && c.link.pendingApproval) {
       navigate(0);
       return;
     }
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => ListenableBuilder(
-        listenable: c,
-        builder: (ctx, _) {
-          final ips = c.link.localIps.firstOrNull ?? '';
-          return AlertDialog(
-            title: const Text(
-              '设备连接',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-            ),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 360,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: ProfileAvatar(bytes: c.avatar, diameter: 40),
-                      title: Text(c.name),
-                      subtitle: SelectableText(
-                        ips.isEmpty ? '本机' : '本机 · $ips',
+    _devicesOpen = true;
+    if (context.compact) {
+      openSide();
+    } else {
+      collapsed = false;
+    }
+    refresh();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final list = _deviceListKey.currentContext;
+      if (list != null && list.mounted) {
+        Scrollable.ensureVisible(
+          list,
+          alignment: 0,
+          duration: _duration(context, 175),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  Future<void> toggleNetwork() async {
+    if (c.starting || c.switching) return;
+    if (c.link.running) {
+      await c.pause();
+    } else {
+      await c.start();
+    }
+  }
+
+  Future<void> reconnect() async {
+    if (c.starting || c.switching || c.link.online) return;
+    if (c.link.running) await c.pause();
+    await c.start();
+  }
+
+  Future<void> unlinkSelected() async {
+    final key = c.link.peerKey;
+    if (key == null || c.switching) return;
+    if (!await confirm(
+      '解除与${c.peer}的配对？',
+      '取消这台设备的待发消息，清除阅后副本。普通记录和其他设备的配对会保留。',
+      '解除配对',
+    )) {
+      return;
+    }
+    if (!mounted || c.link.peerKey != key) return;
+    await c.forget();
+    if (mounted) navigate(0);
+  }
+
+  Widget _deviceControls(BuildContext ctx) {
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final link = c.link;
+        final connected = link.online;
+        final muted = TextStyle(color: context.muted, fontSize: 12.5);
+        final running = link.running;
+        final busy = c.starting || c.switching;
+        final ip = link.localIps.firstOrNull;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        link.paired ? c.peer : '局域网连接',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: ProfileAvatar(bytes: c.peerAvatar, diameter: 40),
-                      title: Text(c.peer),
-                      subtitle: Text(
-                        [c.stateLabel, ?c.link.peerIp].join(' · '),
+                      const SizedBox(height: 3),
+                      Text(
+                        connected
+                            ? '已连接'
+                            : c.paused
+                            ? '连接已暂停'
+                            : c.networkDenied
+                            ? '需要局域网权限'
+                            : c.starting
+                            ? '正在启动'
+                            : !link.paired
+                            ? '等待配对'
+                            : '等待重连',
+                        style: muted,
                       ),
-                    ),
-                    if (c.link.error != null)
-                      Text(c.link.error!, style: TextStyle(color: ctx.muted)),
-                    const Divider(),
-                    if (c.link.paired &&
-                        !c.desktop &&
-                        !c.link.online &&
-                        c.link.running &&
-                        !c.link.connecting)
-                      _nearby(),
-                    if (!c.link.paired)
-                      TextButton(
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          navigate(0);
-                        },
-                        child: Text(c.link.code == null ? '返回配对页面' : '核对配对码'),
-                      ),
-                    if (!c.starting)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(c.link.running ? '暂停连接' : '启用连接'),
-                        trailing: const Icon(Icons.power_settings_new_rounded),
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          if (c.link.running) {
-                            await c.pause();
-                          } else {
-                            await c.start();
-                          }
-                        },
-                      ),
-                    if (c.link.paired)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('解除配对'),
-                        trailing: const Icon(Icons.link_off),
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          if (await confirm(
-                            '解除配对？',
-                            '将取消待发项目并保留本机记录。重新配对时，请在另一台设备上也解除配对。',
-                            '解除配对',
-                          )) {
-                            await c.forget();
-                            if (mounted) navigate(0);
-                          }
-                        },
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+                IconButton(
+                  key: const ValueKey('network-switch'),
+                  tooltip: running ? '暂停连接' : '启用连接',
+                  icon: Icon(
+                    running
+                        ? Icons.pause_circle_outline_rounded
+                        : Icons.play_circle_outline_rounded,
+                    size: 24,
+                  ),
+                  onPressed: busy ? null : toggleNetwork,
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  settings();
-                },
-                child: const Text('设置'),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '本机地址  ${ip ?? '未连接网络'}',
+                    style: muted,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (ip != null)
+                  IconButton(
+                    key: const ValueKey('copy-lan-address'),
+                    tooltip: '复制本机地址',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.copy_rounded,
+                      size: 16,
+                      color: context.muted,
+                    ),
+                    onPressed: () => copy(ip),
+                  ),
+              ],
+            ),
+            if (link.paired && link.peerIp != null)
+              Text(
+                '对方地址  ${link.peerIp}',
+                style: muted,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('完成'),
+            if (link.paired) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 7,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!connected)
+                    TextButton(
+                      onPressed: busy ? null : reconnect,
+                      child: const Text('重新连接'),
+                    ),
+                  if (!connected && !c.desktop && running)
+                    TextButton(
+                      onPressed: busy ? null : _manualAddress,
+                      child: const Text('手动输入地址'),
+                    ),
+                  TextButton(
+                    key: const ValueKey('unlink-device'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: context.muted,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    onPressed: busy ? null : unlinkSelected,
+                    child: const Text('解除配对'),
+                  ),
+                ],
               ),
             ],
-          );
-        },
-      ),
+          ],
+        );
+      },
     );
   }
 
   Future<void> settings() async {
+    if (!c.desktop) dismissKeyboard();
     if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState?.closeDrawer();
     }
-    var localName = c.nickname,
-        localAvatar = c.avatar,
-        choosingAvatar = false,
-        art = c.art,
-        ctrl = c.ctrlEnter,
-        notify = c.notifications,
-        useFloating = c.floating,
-        useBlur = c.blur,
-        useGlass = c.liquid,
-        useTilt = c.tilt,
-        titleBar = c.frame.custom;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          return AlertDialog(
-            title: const Text(
-              '设置',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-            ),
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 20,
-            ),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 365,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ProfileEditor(
-                      controller: c,
-                      onNickname: (value) => localName = value,
-                      onAvatar: (value) => localAvatar = value,
-                      onPicking: (busy) =>
-                          setLocal(() => choosingAvatar = busy),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('明暗'),
-                        ListenableBuilder(
-                          listenable: c,
-                          builder: (_, _) => ThemeToggle(c.appearance),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Divider(),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('系统通知'),
-                      value: notify,
-                      onChanged: (v) => setLocal(() => notify = v),
-                    ),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('显示插画'),
-                      value: art,
-                      onChanged: (v) => setLocal(() => art = v),
-                    ),
-                    if (!c.desktop) ...[
-                      const Divider(),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('悬浮底栏'),
-                        value: useFloating,
-                        onChanged: (v) => setLocal(() => useFloating = v),
-                      ),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('背景模糊'),
-                        value: useBlur,
-                        onChanged: useFloating
-                            ? (v) => setLocal(() => useBlur = v)
-                            : null,
-                      ),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('液态玻璃'),
-                        value: useGlass,
-                        onChanged: useFloating && useBlur
-                            ? (v) => setLocal(() => useGlass = v)
-                            : null,
-                      ),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('动态高光'),
-                        subtitle: const Text('随手机倾斜调整玻璃反光'),
-                        value: useTilt,
-                        onChanged: useFloating && useBlur && useGlass
-                            ? (v) => setLocal(() => useTilt = v)
-                            : null,
-                      ),
-                    ],
-                    if (c.frame.available)
-                      SwitchListTile.adaptive(
-                        key: const ValueKey('custom-title-bar'),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('自定义标题栏'),
-                        subtitle: const Text('关闭后使用 Windows 系统标题栏'),
-                        value: titleBar,
-                        onChanged: (v) => setLocal(() => titleBar = v),
-                      ),
-                    if (c.desktop)
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Ctrl + Enter 发送'),
-                        subtitle: Text(
-                          ctrl ? 'Enter 换行' : 'Enter 发送，Shift + Enter 换行',
-                        ),
-                        value: ctrl,
-                        onChanged: (v) => setLocal(() => ctrl = v),
-                      ),
-                    const Divider(),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        c.desktop
-                            ? '关闭窗口后同频会驻留系统托盘。收到的文件保存在 ${c.inbox.path}。'
-                            : '离开应用后连接可能暂停。重新打开可补收待发消息。接收文件可通过「另存为」保存到公共目录。',
-                        style: TextStyle(
-                          height: 1.65,
-                          color: ctx.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: choosingAvatar
-                    ? null
-                    : () => Navigator.pop(ctx, true),
-                child: const Text('保存'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (saved == true && mounted) {
-      await c.configure(
-        deviceName: localName.trim(),
-        avatarBytes: localAvatar,
-        picture: art,
-        useCtrl: ctrl,
-        notify: notify,
-        useFloating: useFloating,
-        useBlur: useBlur,
-        useGlass: useGlass,
-        useTilt: useTilt,
-        customTitleBar: titleBar,
-      );
-    }
+    final form = _PreferenceForm(c, folder, _deviceControls);
+    final saved = await showDialog<bool>(context: context, builder: form.build);
+    if (!mounted) return;
+    if (saved == true) await form.save();
   }
 }

@@ -1,7 +1,7 @@
 part of 'app.dart';
 
 const _tabs = [
-  ('设备互传', Icons.chat_bubble_outline_rounded),
+  ('设备列表', Icons.devices_outlined),
   ('全部文件', Icons.folder_outlined),
   ('剪贴板', Icons.content_paste_rounded),
   ('我的收藏', Icons.star_border_rounded),
@@ -22,30 +22,29 @@ class AirSubHome extends StatefulWidget {
 class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   TransferController get c => widget.controller;
   final scaffold = GlobalKey<ScaffoldState>();
+  final _deviceListKey = GlobalKey();
   final editor = TextEditingController(),
       query = TextEditingController(),
       address = TextEditingController();
   final inputFocus = FocusNode(), searchFocus = FocusNode();
   final scroll = ScrollController();
-  final composeKey = GlobalKey();
-  double composeHeight = 109;
-  void measureEditor() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final height = composeKey.currentContext?.size?.height;
-      if (mounted && height != null && (height - composeHeight).abs() > .5) {
-        setState(() => composeHeight = height);
-      }
-    });
-  }
-
   bool get collapsed => c.frame.collapsed;
   set collapsed(bool value) => c.frame.setCollapsed(value);
   final _freshIds = <String>{};
   int page = 0, filter = 0, _direction = 1;
   bool searching = false, receivingShare = false, choosing = false;
   Timer? draftSave, _readTimer;
-  bool _sampling = false, _viewerActive = false, _scanning = false;
-  VoidCallback? _closeViewer;
+  bool _sampling = false, _scanning = false, _devicesOpen = false;
+  final _disclosed = <Entry, _Payload>{};
+  final _loadingPrivate = <Entry>{};
+  final _bubbles = <String, BuildContext>{};
+  final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
+  bool _secure = false;
+  bool _changingChat = false;
+  final _dismissFocus = FocusNode(skipTraversal: true);
+  bool _drawerBusy = false;
+  bool _insetsMoving = false;
+  Timer? _insetsIdle;
   final _watches = <_VisibleMessageState>{};
   final _leaving = <String, _ExitRow>{};
   final _exitTimers = <String, Timer>{};
@@ -56,13 +55,46 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     super.initState();
     editor.text = c.draft;
     editor.addListener(() {
-      c.draft = editor.text;
+      if (_changingChat) return;
+      c.draft = c.burnMode ? '' : editor.text;
       draftSave?.cancel();
       draftSave = Timer(const Duration(milliseconds: 400), c.savePrefs);
     });
     query.addListener(refresh);
     c.onNotice = notice;
-    c.onRemoving = stageRemoval;
+    c.onRemoving = (e, i) {
+      hideContent(e);
+      stageRemoval(e, i);
+    };
+    c.onSealing = hideContent;
+    c.releaseVideo = _InlineVideoState.release;
+    c.onChatReset = () {
+      if (!mounted) return;
+      dismissDisclosures();
+      _changingChat = true;
+      draftSave?.cancel();
+      editor.text = c.draft;
+      editor.selection = TextSelection.collapsed(offset: editor.text.length);
+      _changingChat = false;
+      _leaving.clear();
+      for (final timer in _exitTimers.values) {
+        timer.cancel();
+      }
+      _exitTimers.clear();
+      _freshIds.clear();
+      _bubbles.clear();
+      _collectionKeys.clear();
+      query.clear();
+      searching = false;
+      page = 0;
+      filter = 0;
+      resetReadTimers();
+      if (scroll.hasClients && scroll.positions.length == 1) scroll.jumpTo(0);
+      // Each conversation has its own active editor and scroll history.
+      inputFocus.unfocus();
+      searchFocus.unfocus();
+      refresh();
+    };
     if (widget.autoStart) {
       c.foreground =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -70,7 +102,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.onNewEntry = () {
       if (page == 0 &&
           !searching &&
-          (c.messages.last.mine || !scroll.hasClients || scroll.offset < 130)) {
+          (c.messages.last.mine ||
+              !scroll.hasClients ||
+              (scroll.positions.length == 1 && scroll.offset < 130))) {
         _freshIds.add(c.messages.last.id);
         toLatest();
       }
@@ -84,11 +118,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           c.foreground = call.arguments == true;
           if (!c.foreground) {
             resetReadTimers();
-            _closeViewer?.call();
+            dismissDisclosures();
           }
         }
         if (call.method == 'dropFiles') {
-          if (_viewerActive) return null;
+          if (ModalRoute.of(context)?.isCurrent != true) return null;
           await receiveFiles(List<String>.from(call.arguments as List));
         }
         if (call.method == 'sharedReady') await shared();
@@ -133,20 +167,38 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       notice('已暂存 ${sharedFiles.length} 个文件，配对后可确认发送');
       return;
     }
+    final mode = c.burnMode;
+    final seconds = c.burnDuration;
+    final key = c.link.peerKey;
     final ok = await confirm(
-      '发送到${c.peer}？',
+      mode ? '阅后即焚 · $seconds 秒' : '发送到${c.peer}？',
       '${paths.take(4).map(p.basename).join('\n')}${paths.length > 4 ? '\n共 ${paths.length} 个文件' : ''}${c.link.online ? '' : '\n设备离线，重连后发送。'}',
       '发送',
     );
-    if (ok && mounted) {
-      for (final path in paths) {
-        try {
-          await c.enqueueFile(path);
-        } catch (_) {
-          notice('无法添加 ${p.basename(path)}');
+    try {
+      if (ok && mounted) {
+        for (final path in paths) {
+          if (!mounted || key != c.link.peerKey || mode != c.burnMode) break;
+          try {
+            if (mode) {
+              await c.enqueueBurnMedia(path, seconds: seconds);
+            } else {
+              await c.enqueueFile(path);
+            }
+          } catch (e) {
+            notice(
+              e is FormatException
+                  ? e.message
+                  : e is LanException
+                  ? e.message
+                  : '无法添加 ${p.basename(path)}',
+            );
+          }
         }
+        toLatest();
       }
-      toLatest();
+    } finally {
+      if (mode) await _discardAvatarPicks(paths, c.home);
     }
   }
 
@@ -155,7 +207,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     choosing = true;
     try {
       final result = await PlatformBridge.paths('pickFiles', {
-        'images': images,
+        'images': images && !c.burnMode,
+        'media': c.burnMode,
       });
       await receiveFiles(result);
     } on PlatformException catch (e) {
@@ -166,11 +219,25 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeMetrics() {
+    if (!mounted || c.desktop) return;
+    // A bubble briefly crossing the viewport while the IME is animating
+    // should not consume its read receipt.
+    _insetsMoving = true;
+    resetReadTimers();
+    _insetsIdle?.cancel();
+    _insetsIdle = Timer(
+      const Duration(milliseconds: 100),
+      () => _insetsMoving = false,
+    );
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     c.foreground = state == AppLifecycleState.resumed;
     if (!c.foreground) {
       resetReadTimers();
-      _closeViewer?.call();
+      dismissDisclosures();
     }
     if (!widget.autoStart) return;
     if (c.foreground) {
@@ -192,7 +259,12 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.onNotice = null;
     c.onNewEntry = null;
     c.onRemoving = null;
+    c.onSealing = null;
+    c.onChatReset = null;
+    dismissDisclosures(rebuild: false);
+    _dismissFocus.dispose();
     _readTimer?.cancel();
+    _insetsIdle?.cancel();
     for (final timer in _exitTimers.values) {
       timer.cancel();
     }
@@ -267,6 +339,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   void navigate(int index) {
     resetReadTimers();
     if (!mounted) return;
+    if (index != page || searching) dismissDisclosures();
+    if (!c.desktop) dismissKeyboard();
     setState(() {
       if (index != page) {
         _direction = index > page ? 1 : -1;
@@ -283,6 +357,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void toggleSearch() {
+    dismissDisclosures();
     resetReadTimers();
     _freshIds.clear();
     searching = !searching;
@@ -298,22 +373,32 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   Future<void> submit() async {
     if (!c.link.paired) {
-      devices();
+      showDeviceList();
       return;
     }
     if (editor.text.trim().isEmpty) {
-      inputFocus.requestFocus();
+      if (c.desktop) inputFocus.requestFocus();
       return;
     }
+    if (c.switching) return;
+    final key = c.link.peerKey;
     final content = editor.text;
     editor.clear();
     try {
       await c.enqueueText(content);
+      if (!mounted || key != c.link.peerKey) return;
       toLatest();
       if (c.desktop) inputFocus.requestFocus();
     } catch (e) {
+      if (!mounted || key != c.link.peerKey) return;
       editor.text = content + editor.text;
-      notice(e is FormatException ? e.message : '消息未发送，请检查连接与存储');
+      notice(
+        e is FormatException
+            ? e.message
+            : e is LanException
+            ? e.message
+            : '消息未发送，请检查连接与存储',
+      );
     }
   }
 
@@ -339,7 +424,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         if (shell.isDrawerOpen) {
           shell.closeDrawer();
         } else {
-          shell.openDrawer();
+          openSide();
         }
       } else {
         setState(() => collapsed = !collapsed);
@@ -374,7 +459,6 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final narrow = context.compact;
       final rail = !narrow && !collapsed;
       final phone = !c.desktop && narrow;
-      final overGlass = phone && c.floating && c.link.paired;
       final railAmount = _RailScope.of(context);
       final ime = MediaQuery.viewInsetsOf(context).bottom;
       final barHeight = c.floating
@@ -383,7 +467,6 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       final fraction = MediaQuery.disableAnimationsOf(context)
           ? (ime == 0 ? 1.0 : 0.0)
           : (1 - ime / barHeight).clamp(0.0, 1.0);
-      final navigationSpace = barHeight * fraction;
       final isChat = page == 0 && !searching;
       final phase = (
         page,
@@ -391,11 +474,23 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         isChat && c.link.paired,
         isChat && !c.link.paired && c.link.pendingApproval,
       );
-      if (overGlass) measureEditor();
+      // The system already animates IME insets. Reserve one bottom edge,
+      // shared by the keyboard and the dock. Never resize the Scaffold too.
+      final bottomSpace = !phone
+          ? 0.0
+          : isChat || !c.floating
+          ? math.max(ime, barHeight)
+          : ime;
+      final chatHeight =
+          MediaQuery.sizeOf(context).height -
+          MediaQuery.viewPaddingOf(context).top -
+          bottomSpace;
+      final shortChat = phone && chatHeight < 225;
       final body = Scaffold(
         key: scaffold,
-        extendBody:
-            phone && c.floating && (page != 0 || searching || c.link.paired),
+        onDrawerChanged: drawerChanged,
+        resizeToAvoidBottomInset: !phone,
+        extendBody: phone,
         drawer: !rail
             ? Drawer(
                 backgroundColor: context.panel,
@@ -404,141 +499,117 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                 child: SafeArea(child: side(true)),
               )
             : null,
-        body: SafeArea(
-          bottom: !phone,
-          child: Row(
-            children: [
-              if (railAmount > 0)
-                ClipRect(
-                  child: Align(
-                    key: const ValueKey('rail-slide'),
-                    widthFactor: railAmount,
-                    alignment: Alignment.centerRight,
-                    child: IgnorePointer(
-                      ignoring: !rail,
-                      child: ExcludeFocus(
-                        excluding: !rail,
-                        child: SizedBox(
-                          width: _railWidth(context),
-                          child: side(false),
+        body: Focus(
+          focusNode: _dismissFocus,
+          skipTraversal: true,
+          child: Padding(
+            key: const ValueKey('chat-bottom-inset'),
+            padding: EdgeInsets.only(bottom: bottomSpace),
+            child: SafeArea(
+              bottom: !phone,
+              child: Row(
+                children: [
+                  if (railAmount > 0)
+                    ClipRect(
+                      child: Align(
+                        key: const ValueKey('rail-slide'),
+                        widthFactor: railAmount,
+                        alignment: Alignment.centerRight,
+                        child: IgnorePointer(
+                          ignoring: !rail,
+                          child: ExcludeFocus(
+                            excluding: !rail,
+                            child: SizedBox(
+                              width: _railWidth(context),
+                              child: side(false),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              Expanded(
-                child: Column(
-                  children: [
-                    top(phone, railAmount),
-                    if (!c.link.paired &&
-                        c.link.pendingApproval &&
-                        (page != 0 || searching))
-                      TextButton.icon(
-                        onPressed: () => navigate(0),
-                        icon: const Icon(Icons.link),
-                        label: const Text('查看配对请求'),
-                      ),
-                    _Band(
-                      child: searching
-                          ? Padding(
-                              padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-                              child: TextField(
-                                controller: query,
-                                focusNode: searchFocus,
-                                textInputAction: TextInputAction.search,
-                                decoration: InputDecoration(
-                                  hintText: '搜索消息或文件名',
-                                  prefixIcon: const Icon(Icons.search),
-                                  suffixIcon: IconButton(
-                                    onPressed: toggleSearch,
-                                    icon: const Icon(Icons.close),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Offstage(
+                          offstage: shortChat && isChat && c.link.paired,
+                          child: top(phone, railAmount),
+                        ),
+                        if (!c.link.paired &&
+                            c.link.pendingApproval &&
+                            (page != 0 || searching))
+                          TextButton.icon(
+                            onPressed: () => navigate(0),
+                            icon: const Icon(Icons.link),
+                            label: const Text('查看配对请求'),
+                          ),
+                        _Band(
+                          child: searching
+                              ? Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    18,
+                                    12,
+                                    18,
+                                    0,
                                   ),
-                                ),
-                              ),
-                            )
-                          : null,
-                    ),
-                    Expanded(
-                      child: _Arrival(
-                        phase: phase,
-                        offset: phone
-                            ? Offset(_direction * 14.0, 0)
-                            : const Offset(0, 7),
-                        child: Column(
-                          children: [
-                            if (isChat) ...[
-                              _Band(
-                                child: c.incoming.isNotEmpty
-                                    ? incomingBar()
-                                    : null,
-                              ),
-                              if (overGlass)
-                                Expanded(
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      conversation(
-                                        reserve:
-                                            navigationSpace + composeHeight,
+                                  child: TextField(
+                                    controller: query,
+                                    focusNode: searchFocus,
+                                    textInputAction: TextInputAction.search,
+                                    decoration: InputDecoration(
+                                      hintText: '搜索消息或文件名',
+                                      prefixIcon: const Icon(Icons.search),
+                                      suffixIcon: IconButton(
+                                        onPressed: toggleSearch,
+                                        icon: const Icon(Icons.close),
                                       ),
-                                      Positioned(
-                                        left: 0,
-                                        right: 0,
-                                        bottom: navigationSpace,
-                                        child:
-                                            NotificationListener<
-                                              SizeChangedLayoutNotification
-                                            >(
-                                              onNotification: (_) {
-                                                measureEditor();
-                                                return true;
-                                              },
-                                              child: SizeChangedLayoutNotifier(
-                                                key: composeKey,
-                                                child: Column(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    _Band(
-                                                      fromTop: false,
-                                                      child:
-                                                          sharedFiles.isNotEmpty
-                                                          ? pendingFiles()
-                                                          : null,
-                                                    ),
-                                                    composer(),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                      ),
-                                    ],
+                                    ),
                                   ),
                                 )
-                              else ...[
-                                Expanded(
-                                  child: !c.link.paired
-                                      ? connectPanel()
-                                      : conversation(),
-                                ),
-                                _Band(
-                                  fromTop: false,
-                                  child: sharedFiles.isNotEmpty
-                                      ? pendingFiles()
-                                      : null,
-                                ),
-                                if (c.link.paired) composer(),
-                              ],
-                            ] else
-                              Expanded(child: collection()),
-                          ],
+                              : null,
                         ),
-                      ),
+                        Expanded(
+                          child: _Arrival(
+                            phase: phase,
+                            offset: phone
+                                ? Offset(_direction * 14.0, 0)
+                                : const Offset(0, 7),
+                            child: Column(
+                              children: [
+                                if (isChat) ...[
+                                  _Band(
+                                    child: !shortChat && c.incoming.isNotEmpty
+                                        ? incomingBar()
+                                        : null,
+                                  ),
+                                  Expanded(
+                                    child: !c.link.paired
+                                        ? connectPanel()
+                                        : conversation(),
+                                  ),
+                                  _Band(
+                                    fromTop: false,
+                                    child: !shortChat && sharedFiles.isNotEmpty
+                                        ? pendingFiles()
+                                        : null,
+                                  ),
+                                  if (c.link.paired)
+                                    TextFieldTapRegion(
+                                      child: composer(
+                                        tiny: phone && chatHeight < 175,
+                                      ),
+                                    ),
+                                ] else
+                                  Expanded(child: collection()),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
         bottomNavigationBar: phone
@@ -625,70 +696,85 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             ],
           ),
         ),
-        if (c.desktop || !context.compact)
-          for (int i = 0; i < _tabs.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 15),
-              child: Material(
-                animationDuration: _duration(context, 155),
-                color: page == i ? context.ink : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => navigate(i),
-                  child: Container(
-                    height: dense ? 38 : 47,
-                    padding: const EdgeInsets.symmetric(horizontal: 17),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _tabs[i].$2,
-                          size: 21,
-                          color: page == i ? context.contrasting : context.ink,
+        Expanded(
+          child: CustomScrollView(
+            key: PageStorageKey('device-rail-$drawer'),
+            slivers: [
+              SliverList.list(
+                children: [
+                  deviceAccordion(dense),
+                  if (c.desktop || !context.compact)
+                    for (int i = 1; i < _tabs.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 3,
+                          horizontal: 15,
                         ),
-                        const SizedBox(width: 15),
-                        Text(
-                          _tabs[i].$1,
-                          style: TextStyle(
-                            color: page == i
-                                ? context.contrasting
-                                : context.ink,
-                            fontSize: 15,
-                            fontWeight: page == i
-                                ? FontWeight.w600
-                                : FontWeight.normal,
+                        child: Material(
+                          animationDuration: _duration(context, 155),
+                          color: page == i ? context.ink : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => navigate(i),
+                            child: Container(
+                              height: dense ? 38 : 47,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 17,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _tabs[i].$2,
+                                    size: 21,
+                                    color: page == i
+                                        ? context.contrasting
+                                        : context.ink,
+                                  ),
+                                  const SizedBox(width: 15),
+                                  Text(
+                                    _tabs[i].$1,
+                                    style: TextStyle(
+                                      color: page == i
+                                          ? context.contrasting
+                                          : context.ink,
+                                      fontSize: 15,
+                                      fontWeight: page == i
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                      ],
+                      ),
+                  if (!c.desktop && context.compact) ...[
+                    ListTile(
+                      leading: const Icon(Icons.settings_outlined),
+                      title: const Text('设置'),
+                      onTap: () {
+                        scaffold.currentState?.closeDrawer();
+                        settings();
+                      },
+                    ),
+                  ],
+                ],
+              ),
+              if (c.art)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: dense ? 118 : 238,
+                      child: listener(),
                     ),
                   ),
                 ),
-              ),
-            ),
-        if (!c.desktop && context.compact) ...[
-          ListTile(
-            leading: const Icon(Icons.devices_outlined),
-            title: const Text('设备连接'),
-            onTap: () {
-              scaffold.currentState?.closeDrawer();
-              devices();
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.settings_outlined),
-            title: const Text('设置'),
-            onTap: () {
-              scaffold.currentState?.closeDrawer();
-              settings();
-            },
-          ),
-        ],
-        Expanded(
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: c.art
-                ? AspectRatio(aspectRatio: 330 / 344, child: listener())
-                : null,
+            ],
           ),
         ),
         Divider(height: 1, color: context.line),
@@ -715,11 +801,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                       fontSize: 14,
                     ),
                   ),
-                  subtitle: Text(
-                    c.localIp,
-                    style: TextStyle(fontSize: 12, color: context.muted),
-                  ),
-                  onTap: devices,
+                  onTap: settings,
                 ),
               ),
               IconButton(
@@ -745,10 +827,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   Future<void> illustrationMenu(BuildContext anchor) async {
     final options = <(String, IconData, String)>[
-      ('image', Icons.image_outlined, '发送图片'),
-      ('file', Icons.folder_outlined, '发送文件'),
+      (
+        'image',
+        c.burnMode ? Icons.perm_media_outlined : Icons.image_outlined,
+        c.burnMode ? '发送图片或视频' : '发送图片',
+      ),
+      if (!c.burnMode) ('file', Icons.folder_outlined, '发送文件'),
       ('theme', Icons.contrast_rounded, '切换主题'),
-      ('device', Icons.devices_outlined, '设备连接'),
+      ('device', Icons.devices_outlined, '切换设备'),
       ('settings', Icons.settings_outlined, '设置'),
     ];
     String? choice;
@@ -834,7 +920,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           );
         }
       case 'device':
-        await devices();
+        showDeviceList();
       case 'settings':
         await settings();
     }
@@ -899,7 +985,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                   child: IconButton(
                     tooltip: '展开侧栏',
                     onPressed: () => compact
-                        ? scaffold.currentState?.openDrawer()
+                        ? openSide()
                         : setState(() => collapsed = false),
                     icon: const Icon(Icons.menu_rounded),
                   ),
@@ -909,7 +995,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: chat ? devices : null,
+              onTap: chat ? showDeviceList : null,
               child: _Arrival(
                 phase: (page, c.stateLabel, c.peer),
                 offset: const Offset(0, 3),
@@ -994,8 +1080,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             icon: Icon(phone ? Icons.more_vert : Icons.more_horiz),
             onSelected: (value) {
               switch (value) {
-                case 'device':
-                  devices();
+                case 'add':
+                  unawaited(_switchDevice(null));
+                case 'network':
+                  unawaited(toggleNetwork());
                 case 'settings':
                   settings();
                 case 'folder':
@@ -1007,7 +1095,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
               }
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'device', child: Text('设备连接')),
+              if (c.link.paired)
+                const PopupMenuItem(value: 'add', child: Text('添加设备')),
+              if (!c.starting)
+                PopupMenuItem(
+                  value: 'network',
+                  child: Text(c.link.running ? '暂停连接' : '启用连接'),
+                ),
               if (c.desktop)
                 const PopupMenuItem(value: 'folder', child: Text('打开接收目录')),
               const PopupMenuItem(value: 'settings', child: Text('设置')),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:airsub/src/controller.dart';
@@ -153,10 +154,19 @@ void main() {
     expect(find.byKey(const ValueKey('compose-burn')), findsOneWidget);
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());
+    // A QR scan starts a TLS session inside the widget clock. Pump its
+    // pending callbacks while disk and socket teardown use the real clock.
+    bool closed = false;
     await t.runAsync(() async {
-      await phone.shutdown();
-      await pc.shutdown();
-      await temp.delete(recursive: true);
+      Future<void> close() async {
+        await phone.shutdown();
+        await pc.shutdown();
+        await temp.delete(recursive: true);
+        closed = true;
+      }
+
+      unawaited(close());
     });
+    await until(() => closed);
   });
 }

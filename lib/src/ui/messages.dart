@@ -120,7 +120,7 @@ extension _Messages on _Home {
                   OutlinedButton.icon(
                     onPressed: () => pick(false),
                     icon: const Icon(Icons.folder_open),
-                    label: const Text('选择文件'),
+                    label: Text(c.burnMode ? '选择图片或视频' : '选择文件'),
                   ),
                 ],
               ),
@@ -183,7 +183,8 @@ extension _Messages on _Home {
         ListenableBuilder(
           listenable: scroll,
           builder: (ctx, _) {
-            final visible = scroll.hasClients && scroll.offset >= 300;
+            final visible =
+                scroll.positions.length == 1 && scroll.offset >= 300;
             return Positioned(
               bottom: 12 + reserve,
               right: 20,
@@ -196,6 +197,10 @@ extension _Messages on _Home {
                     duration: _duration(ctx, 160),
                     curve: Curves.easeOutCubic,
                     child: IconButton.filled(
+                      style: IconButton.styleFrom(
+                        foregroundColor: ctx.contrasting,
+                        backgroundColor: ctx.ink,
+                      ),
                       onPressed: toLatest,
                       tooltip: '回到底部',
                       icon: const Icon(Icons.arrow_downward_rounded),
@@ -232,7 +237,7 @@ extension _Messages on _Home {
               ? settings
               : historical
               ? null
-              : devices,
+              : showDeviceList,
           child: ProfileAvatar(
             bytes: m.mine
                 ? c.avatar
@@ -293,7 +298,11 @@ extension _Messages on _Home {
                             ],
                             Flexible(
                               child: Text(
-                                m.status,
+                                m.canReceipt &&
+                                        m.readAt == null &&
+                                        m.delivery == Delivery.sent
+                                    ? '未读'
+                                    : m.status,
                                 style: caption,
                                 overflow: TextOverflow.ellipsis,
                                 maxLines: 1,
@@ -321,56 +330,7 @@ extension _Messages on _Home {
                 ],
               ),
               const SizedBox(height: 6),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                textDirection: dir,
-                children: [
-                  Flexible(
-                    child: GestureDetector(
-                      onSecondaryTapUp: (d) => actions(m, d.globalPosition),
-                      onLongPressStart: (d) => actions(m, d.globalPosition),
-                      child: _visibleMessageHost(
-                        m,
-                        reserve,
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: width),
-                          child: m.text != null
-                              ? _content(m)
-                              : AnimatedSize(
-                                  alignment: m.mine
-                                      ? Alignment.topRight
-                                      : Alignment.topLeft,
-                                  duration: _duration(context, 180),
-                                  curve: Curves.easeOutCubic,
-                                  child: _content(m),
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (narrow && m.text != null)
-                    IconButton(
-                      tooltip: '复制',
-                      onPressed: () => copy(m.text!),
-                      icon: Icon(
-                        Icons.copy_outlined,
-                        size: 17,
-                        color: context.muted,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  if (!narrow || m.text == null)
-                    IconButton(
-                      tooltip: '消息选项',
-                      onPressed: () => actions(m),
-                      icon: Icon(
-                        Icons.more_horiz,
-                        color: context.muted,
-                        size: 18,
-                      ),
-                    ),
-                ],
-              ),
+              messageBody(m, reserve, width),
               if (m.delivery != Delivery.sent)
                 Wrap(
                   spacing: 6,
@@ -409,34 +369,32 @@ extension _Messages on _Home {
         : child;
   }
 
+  Widget _textBubble(Entry m, String text) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+    decoration: BoxDecoration(
+      color: m.mine ? context.ink : context.surface,
+      borderRadius: BorderRadius.only(
+        topLeft: Radius.circular(m.mine ? 14 : 4),
+        topRight: Radius.circular(m.mine ? 4 : 14),
+        bottomLeft: const Radius.circular(14),
+        bottomRight: const Radius.circular(14),
+      ),
+    ),
+    child: SelectionContainer.disabled(
+      child: Text(
+        text,
+        style: TextStyle(
+          color: m.mine ? context.contrasting : context.ink,
+          fontSize: 15,
+          height: 1.55,
+        ),
+      ),
+    ),
+  );
+
   Widget _content(Entry m) {
     if (m.ephemeral) return burnCover(m);
-    if (m.text != null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
-        decoration: BoxDecoration(
-          color: m.mine ? context.ink : context.surface,
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(m.mine ? 14 : 4),
-            topRight: Radius.circular(m.mine ? 4 : 14),
-            bottomLeft: const Radius.circular(14),
-            bottomRight: const Radius.circular(14),
-          ),
-        ),
-        child: GestureDetector(
-          onLongPress: () => actions(m),
-          onSecondaryTapUp: (d) => actions(m, d.globalPosition),
-          child: Text(
-            m.text!,
-            style: TextStyle(
-              color: m.mine ? context.contrasting : context.ink,
-              fontSize: 15,
-              height: 1.55,
-            ),
-          ),
-        ),
-      );
-    }
+    if (m.text != null) return _textBubble(m, m.text!);
     if (m.picture && m.delivery == Delivery.sent) {
       return GestureDetector(
         onTap: () => view(m),
@@ -538,7 +496,7 @@ extension _Messages on _Home {
   }
 
   Future<void> save(Entry m) async {
-    if (m.ephemeral) return;
+    if (m.ephemeral || !c.messages.contains(m)) return;
     try {
       if (await PlatformBridge.accepted('saveAs', {
         'path': m.path!,
@@ -556,74 +514,86 @@ extension _Messages on _Home {
       await reveal(m);
       return;
     }
+    if (!c.messages.contains(m)) return;
     if (m.unread && c.foreground) await c.markVisible(m);
-    if (!mounted) return;
+    if (!mounted || !c.messages.contains(m)) return;
     if (m.text != null) {
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('查看文字'),
-          content: SingleChildScrollView(child: SelectableText(m.text!)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('关闭'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                copy(m.text!);
-              },
-              child: const Text('复制'),
-            ),
-          ],
-        ),
+        builder: (ctx) {
+          _viewRoutes[m] = ModalRoute.of(ctx)!;
+          return AlertDialog(
+            title: const Text('查看文字'),
+            content: SingleChildScrollView(child: SelectableText(m.text!)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('关闭'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  copy(m.text!);
+                },
+                child: const Text('复制'),
+              ),
+            ],
+          );
+        },
       );
+      _viewRoutes.remove(m);
       return;
     }
     if (!await File(m.path!).exists()) {
       notice('文件已被移走或删除');
       return;
     }
-    if (!mounted) return;
+    if (!mounted || !c.messages.contains(m)) return;
     if (m.picture) {
       await showDialog<void>(
         context: context,
-        builder: (ctx) => Dialog.fullscreen(
-          child: SafeArea(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    const CloseButton(),
-                    Expanded(
-                      child: Text(m.fileName!, overflow: TextOverflow.ellipsis),
-                    ),
-                    IconButton(
-                      tooltip: '另存为',
-                      onPressed: () => save(m),
-                      icon: const Icon(Icons.download_rounded),
-                    ),
-                  ],
-                ),
-                Expanded(
-                  child: InteractiveViewer(
-                    minScale: .5,
-                    maxScale: 5,
-                    child: Center(
-                      child: Image.file(
-                        File(m.path!),
-                        cacheWidth: 3000,
-                        errorBuilder: (_, _, _) => const Text('无法预览这张图片'),
+        builder: (ctx) {
+          _viewRoutes[m] = ModalRoute.of(ctx)!;
+          return Dialog.fullscreen(
+            child: SafeArea(
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      const CloseButton(),
+                      Expanded(
+                        child: Text(
+                          m.fileName!,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '另存为',
+                        onPressed: () => save(m),
+                        icon: const Icon(Icons.download_rounded),
+                      ),
+                    ],
+                  ),
+                  Expanded(
+                    child: InteractiveViewer(
+                      minScale: .5,
+                      maxScale: 5,
+                      child: Center(
+                        child: Image.file(
+                          File(m.path!),
+                          cacheWidth: 3000,
+                          errorBuilder: (_, _, _) => const Text('无法预览这张图片'),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       );
+      _viewRoutes.remove(m);
       return;
     }
     final extension = p.extension(m.fileName!).toLowerCase();
@@ -657,105 +627,6 @@ extension _Messages on _Home {
       }
     } on PlatformException {
       notice('无法打开文件，请尝试另存为');
-    }
-  }
-
-  Future<void> actions(Entry m, [Offset? position]) async {
-    final items = m.ephemeral
-        ? <String, String>{
-            if (!m.mine && m.readAt == null) 'view': '查看一次',
-            if (m.delivery == Delivery.failed) 'retry': '重试',
-            'destroy': '立即销毁',
-          }
-        : <String, String>{
-            'view': m.text != null ? '查看文字' : '打开文件',
-            if (m.text != null) 'copy': '复制文字' else 'save': '另存为',
-            'favorite': m.star ? '取消收藏' : '收藏',
-            if (m.active) 'cancel': '取消发送',
-            if (m.delivery == Delivery.failed ||
-                m.delivery == Delivery.cancelled)
-              'retry': '重试',
-            'delete': '删除记录',
-          };
-    String? result;
-    if (position != null && !context.compact) {
-      final size = MediaQuery.sizeOf(context);
-      result = await showMenu<String>(
-        context: context,
-        position: RelativeRect.fromLTRB(
-          position.dx,
-          position.dy,
-          size.width - position.dx,
-          size.height - position.dy,
-        ),
-        items: items.entries
-            .map(
-              (item) => PopupMenuItem(value: item.key, child: Text(item.value)),
-            )
-            .toList(),
-      );
-    } else if (context.compact) {
-      result = await showModalBottomSheet<String>(
-        context: context,
-        useSafeArea: true,
-        builder: (ctx) => SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final item in items.entries)
-                  ListTile(
-                    title: Text(item.value),
-                    onTap: () => Navigator.pop(ctx, item.key),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      );
-    } else {
-      result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
-          title: const Text('消息选项'),
-          children: [
-            for (final item in items.entries)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(ctx, item.key),
-                child: Text(item.value),
-              ),
-          ],
-        ),
-      );
-    }
-    if (!mounted) return;
-    switch (result) {
-      case 'view':
-        await view(m);
-      case 'save':
-        await save(m);
-      case 'copy':
-        await copy(m.text!);
-      case 'favorite':
-        await c.favorite(m);
-      case 'cancel':
-        if (m.active) await c.cancel(m);
-      case 'retry':
-        await c.retry(m);
-      case 'destroy':
-        if (await confirm('立即销毁？', '两端都将移除这条消息。离线时会在重连后同步。', '销毁')) {
-          await c.destroy(m);
-        }
-      case 'delete':
-        if (await confirm(
-          '删除本机记录？',
-          !c.desktop && m.mine && m.path != null
-              ? '这条记录和用于发送的应用内副本将被删除，原文件不受影响。'
-              : '只移除本机的这条记录，已接收的文件会保留。',
-          '删除',
-        )) {
-          await c.delete(m);
-        }
     }
   }
 
@@ -923,9 +794,13 @@ extension _Messages on _Home {
     );
   }
 
-  Widget composer() {
+  Widget composer({bool tiny = false}) {
     final narrow = context.compact;
-    final small = MediaQuery.sizeOf(context).height < 540;
+    final ime = MediaQuery.viewInsetsOf(context).bottom;
+    final available = MediaQuery.sizeOf(context).height - ime;
+    final short = available < 410;
+    final small = available < 530;
+    final parent = c.referenced(c.replyTo);
     final field = Focus(
       onKeyEvent: (node, event) {
         if (!c.desktop ||
@@ -941,123 +816,171 @@ extension _Messages on _Home {
       child: TextField(
         controller: editor,
         focusNode: inputFocus,
-        minLines: small
+        enabled: !c.switching,
+        minLines: narrow || small ? 1 : 2,
+        maxLines: short
             ? 1
-            : narrow
-            ? 1
-            : 2,
-        maxLines: small
+            : small
             ? 2
             : narrow
             ? 4
             : 5,
+        enableIMEPersonalizedLearning: !c.burnMode,
+        enableSuggestions: !c.burnMode,
+        autocorrect: !c.burnMode,
         textInputAction: TextInputAction.newline,
         keyboardType: TextInputType.multiline,
-        style: const TextStyle(fontSize: 15, height: 1.5),
+        onTapOutside: c.desktop ? null : (_) => inputFocus.unfocus(),
+        style: const TextStyle(fontSize: 15, height: 1.45),
         decoration: InputDecoration(
           isCollapsed: true,
           contentPadding: EdgeInsets.zero,
           border: InputBorder.none,
           focusedBorder: InputBorder.none,
           enabledBorder: InputBorder.none,
-          hintText: narrow ? '输入消息' : '输入消息，或将文件拖到这里',
-          hintStyle: TextStyle(color: context.muted),
+          disabledBorder: InputBorder.none,
+          hintText: c.burnMode
+              ? '阅后即焚'
+              : narrow
+              ? '输入消息'
+              : '输入消息，或将文件拖到这里',
+          hintStyle: TextStyle(
+            color: context.muted,
+            fontSize: c.burnMode && narrow ? 13 : 15,
+          ),
         ),
       ),
     );
-    final bar = Row(
-      children: [
-        IconButton(
-          tooltip: '发送图片',
-          onPressed: () => pick(true),
-          icon: const Icon(Icons.image_outlined),
-        ),
-        IconButton(
-          tooltip: '发送文件',
-          onPressed: () => pick(false),
-          icon: const Icon(Icons.folder_outlined),
-        ),
-        IconButton(
-          tooltip: '粘贴文字',
-          onPressed: () async {
-            final text = await Clipboard.getData(Clipboard.kTextPlain);
-            if (text?.text?.isNotEmpty != true) {
-              notice('剪贴板中没有文字');
-              return;
-            }
-            final content = text!.text!, selection = editor.selection;
-            final start = selection.isValid
-                ? selection.start
-                : editor.text.length;
-            editor.value = TextEditingValue(
-              text: editor.text.replaceRange(
-                start,
-                selection.isValid ? selection.end : start,
-                content,
-              ),
-              selection: TextSelection.collapsed(
-                offset: start + content.length,
-              ),
+    final bar = LayoutBuilder(
+      builder: (ctx, bounds) {
+        final compact = bounds.maxWidth < 330;
+        final btnSize = compact ? 38.0 : 43.0;
+        Widget tool(String title, IconData icon, VoidCallback? tap) =>
+            IconButton(
+              tooltip: title,
+              onPressed: tap,
+              icon: Icon(icon, size: 21),
+              constraints: BoxConstraints.tightFor(width: btnSize, height: 40),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.standard,
             );
-            inputFocus.requestFocus();
-          },
-          icon: const Icon(Icons.content_paste_rounded),
-        ),
-        if (narrow)
-          IconButton(
-            key: const ValueKey('compose-burn'),
-            onPressed: composeBurn,
-            tooltip: '阅后即焚',
-            icon: const Icon(Icons.local_fire_department_outlined),
-          )
-        else
-          TextButton.icon(
-            key: const ValueKey('compose-burn'),
-            onPressed: composeBurn,
-            icon: const Icon(Icons.local_fire_department_outlined, size: 20),
-            label: const Text('阅后即焚'),
-          ),
-        const Spacer(),
-        if (narrow && MediaQuery.sizeOf(context).width < 365)
-          IconButton.filled(
-            tooltip: '发送',
-            onPressed: submit,
-            icon: const Icon(Icons.send_outlined, size: 18),
-          )
-        else
-          FilledButton.icon(
-            onPressed: submit,
-            icon: const Icon(Icons.send_outlined, size: 17),
-            label: const Text('发送'),
-          ),
-      ],
+        return Row(
+          children: [
+            tool(
+              c.burnMode ? '发送图片或视频' : '发送图片',
+              c.burnMode ? Icons.perm_media_outlined : Icons.image_outlined,
+              () => pick(true),
+            ),
+            if (!c.burnMode)
+              tool('发送文件', Icons.folder_outlined, () => pick(false)),
+            if (tiny && parent != null)
+              tool('取消回复', Icons.reply_rounded, () => c.chooseReply(null))
+            else if (bounds.maxWidth >= 246)
+              tool('粘贴文字', Icons.content_paste_rounded, () async {
+                final text = await Clipboard.getData(Clipboard.kTextPlain);
+                if (!mounted) return;
+                if (text?.text?.isNotEmpty != true) {
+                  notice('剪贴板中没有文字');
+                  return;
+                }
+                final content = text!.text!, selection = editor.selection;
+                final start = selection.isValid
+                    ? selection.start
+                    : editor.text.length;
+                editor.value = TextEditingValue(
+                  text: editor.text.replaceRange(
+                    start,
+                    selection.isValid ? selection.end : start,
+                    content,
+                  ),
+                  selection: TextSelection.collapsed(
+                    offset: start + content.length,
+                  ),
+                );
+                inputFocus.requestFocus();
+              }),
+            burnSwitch(narrow || bounds.maxWidth < 460),
+            const Spacer(),
+            SizedBox(
+              width: compact ? 76 : 92,
+              child: FilledButton(
+                key: const ValueKey('send-message'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: ctx.ink,
+                  foregroundColor: ctx.contrasting,
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 15),
+                  minimumSize: Size(compact ? 64 : 82, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+                onPressed: c.switching ? null : submit,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (bounds.maxWidth >= 276) ...[
+                        Icon(
+                          Icons.send_rounded,
+                          color: ctx.contrasting,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        '发送',
+                        style: TextStyle(
+                          color: ctx.contrasting,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 13, 10, 7),
+    return AnimatedContainer(
+      key: const ValueKey('composer-panel'),
+      duration: _duration(context, 155),
+      padding: EdgeInsets.fromLTRB(8, short ? 6 : 10, 8, 5),
       margin: EdgeInsets.fromLTRB(
         narrow ? 12 : 26,
-        6,
+        5,
         narrow ? 12 : 26,
-        narrow ? 8 : 19,
+        narrow ? 6 : 19,
       ),
       decoration: BoxDecoration(
         color: gray(context.dark ? 31 : 255),
-        border: Border.all(color: gray(context.dark ? 68 : 219)),
+        border: Border.all(
+          color: gray(
+            c.burnMode ? (context.dark ? 104 : 166) : (context.dark ? 68 : 219),
+          ),
+        ),
         borderRadius: BorderRadius.circular(15),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (parent != null && !tiny) quoted(parent, composing: true),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.fromLTRB(
+              7,
+              2,
+              7,
+              short
+                  ? 1
+                  : narrow
+                  ? 5
+                  : 11,
+            ),
             child: field,
-          ),
-          SizedBox(
-            height: small
-                ? 0
-                : narrow
-                ? 4
-                : 16,
           ),
           bar,
         ],

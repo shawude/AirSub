@@ -36,7 +36,7 @@ void main() {
         expect(find.text(desktop ? '连接手机' : '连接电脑'), findsOneWidget);
         await tester.tap(find.byTooltip('其他'));
         await tester.pumpAndSettle();
-        for (final action in ['发送图片', '发送文件', '切换主题', '设备连接', '设置']) {
+        for (final action in ['发送图片', '发送文件', '切换主题', '切换设备', '设置']) {
           expect(find.text(action), findsOneWidget);
         }
         await tester.tap(find.text('设置'));

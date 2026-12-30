@@ -73,7 +73,11 @@ extension _Pairing on _Home {
         ],
       ),
     );
-    if (mounted && result != null) await c.link.connect(result.trim());
+    if (!mounted || result == null || c.link.online) return;
+    address.clear();
+    // A new manual address has priority over a retry to the last Wi-Fi.
+    if (c.link.paired && c.link.connecting) await c.link.reject();
+    if (mounted) await c.link.connect(result.trim());
   }
 
   Widget _pairHeading(String text) => Text(

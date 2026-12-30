@@ -209,22 +209,67 @@ class Library {
     Directory dir, {
     LocalVault? vault,
     DateTime? discardLegacyThrough,
+    bool? relativeAttachments,
   }) async {
     await dir.create(recursive: true);
-    if (vault != null) return _openProtected(dir, vault, discardLegacyThrough);
-    // The unprotected mode is only used for isolated tests and legacy imports.
-    if (await File(p.join(dir.path, LocalVault.databaseName)).exists()) {
-      throw const VaultUnavailable();
+    final Library library;
+    if (vault != null) {
+      library = await _openProtected(dir, vault, discardLegacyThrough);
+    } else {
+      // The unprotected mode is only used for isolated tests and legacy imports.
+      if (await File(p.join(dir.path, LocalVault.databaseName)).exists()) {
+        throw const VaultUnavailable();
+      }
+      library = Library._(
+        await databaseFactoryIo.openDatabase(p.join(dir.path, 'history.db')),
+      );
     }
-    return Library._(
-      await databaseFactoryIo.openDatabase(p.join(dir.path, 'history.db')),
-    );
+    if (relativeAttachments ?? Platform.isIOS) {
+      library._attachmentRoot = p.normalize(dir.absolute.path);
+    }
+    return library;
+  }
+
+  // An iOS app container may move when the app is updated. Only app-owned
+  // relative file names are portable. Desktop user files remain absolute.
+  String? _attachmentRoot;
+
+  String _resolve(String root, String relative) {
+    final parts = p.split(relative);
+    if (!p.isRelative(relative) ||
+        parts.length < 2 ||
+        !const {'burn', 'inbox', 'outbox'}.contains(parts.first) ||
+        parts.any((part) => part == '.' || part == '..') ||
+        p.normalize(relative) != relative) {
+      throw const FormatException('无效的本机附件路径');
+    }
+    return p.join(root, relative);
+  }
+
+  Map<String, Object?> _record(Entry entry) {
+    final data = entry.toMap();
+    final root = _attachmentRoot;
+    final path = entry.path;
+    if (root != null && path != null) {
+      final relative = p.relative(path, from: root);
+      _resolve(root, relative);
+      data['path'] = relative;
+    }
+    return data;
+  }
+
+  Entry _readEntry(String id, Map<String, Object?> value) {
+    final entry = Entry.from(id, value);
+    final root = _attachmentRoot;
+    final path = entry.path;
+    if (root != null && path != null) entry.path = _resolve(root, path);
+    return entry;
   }
 
   Future<List<Entry>> read() async {
     final rows = await _entries.find(db);
     // Append offline messages where received, display when originally sent.
-    return rows.map((r) => Entry.from(r.key, r.value)).toList()
+    return rows.map((r) => _readEntry(r.key, r.value)).toList()
       ..sort((a, b) => a.storedAt.compareTo(b.storedAt));
   }
 
@@ -270,14 +315,14 @@ class Library {
       db.transaction((tx) => _putPrefs(tx, settings));
 
   Future<void> save(Entry e) async {
-    await _entries.record(e.id).put(db, e.toMap());
+    await _entries.record(e.id).put(db, _record(e));
   }
 
   Future<void> saveBatch(List<Entry> entries) async {
     if (entries.length == 1) return save(entries.single);
     await db.transaction((tx) async {
       for (final entry in entries) {
-        await _entries.record(entry.id).put(tx, entry.toMap());
+        await _entries.record(entry.id).put(tx, _record(entry));
       }
     });
   }
@@ -326,7 +371,7 @@ class Library {
       if (remove) {
         await _entries.record(e.id).delete(tx);
       } else {
-        await _entries.record(e.id).put(tx, e.toMap());
+        await _entries.record(e.id).put(tx, _record(e));
       }
       await _receipts.record(e.id).put(tx, r.toMap());
     });

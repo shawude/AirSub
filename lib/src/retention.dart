@@ -175,6 +175,7 @@ extension LocalRetention on TransferController {
         inbox.path,
       if (Platform.isAndroid)
         p.join(home.parent.parent.path, 'cache', 'airsub-picks'),
+      if (Platform.isIOS) p.join(Directory.systemTemp.path, 'airsub-picks'),
     };
     bool ok = true;
     for (final path in paths) {

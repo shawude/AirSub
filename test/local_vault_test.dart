@@ -42,6 +42,81 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
+  test('iOS 应用容器变化后可以恢复加密历史、附件和待发回执', () async {
+    final home = Directory(p.join(root.path, 'first'));
+    final vault = await host.open(home);
+    final library = await Library.open(
+      home,
+      vault: vault,
+      relativeAttachments: true,
+    );
+    final files = [
+      p.join('inbox', '收到的照片.jpg'),
+      p.join('outbox', 'id', 'test.txt'),
+      p.join('burn', 'movie.sealed.mp4'),
+    ];
+    final entries = <Entry>[];
+    for (final relative in files) {
+      final file = File(p.join(home.path, relative));
+      await file.create(recursive: true);
+      await file.writeAsString('payload');
+      entries.add(
+        Entry(
+          id: newId(),
+          mine: false,
+          date: DateTime.now(),
+          fileName: p.basename(relative),
+          path: file.path,
+        ),
+      );
+    }
+    await library.saveBatch(entries);
+    await library.save(entries[1]);
+    await library.changeWithReceipt(
+      entries.first,
+      Receipt(entries.first.id, 'peer', 'read', DateTime.now()),
+    );
+    await expectLater(
+      library.save(
+        Entry(
+          id: newId(),
+          mine: true,
+          date: DateTime.now(),
+          path: p.join(root.path, 'outside.txt'),
+        ),
+      ),
+      throwsFormatException,
+    );
+    await expectLater(
+      library.save(
+        Entry(
+          id: newId(),
+          mine: true,
+          date: DateTime.now(),
+          path: p.join(home.path, 'link', 'data'),
+        ),
+      ),
+      throwsFormatException,
+    );
+    await library.close();
+    vault.dispose();
+    final next = await home.rename(p.join(root.path, 'second'));
+    final nextVault = await host.open(next);
+    final restored = await Library.open(
+      next,
+      vault: nextVault,
+      relativeAttachments: true,
+    );
+    final paths = (await restored.read()).map((m) => m.path!);
+    expect(paths, unorderedEquals(files.map((f) => p.join(next.path, f))));
+    for (final path in paths) {
+      expect(await File(path).readAsString(), 'payload');
+    }
+    expect((await restored.pendingReceipts()).single.id, entries.first.id);
+    await restored.close();
+    nextVault.dispose();
+  });
+
   test('同一存储版本的两种 AES-GCM 实现可双向读写', () async {
     final vault = await host.open(root);
     final sample = utf8.encode('AirSub storage compatibility test');

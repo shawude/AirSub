@@ -1,20 +1,21 @@
 part of 'controller.dart';
 
-// Only Android's own URI imports are disposable. A drag from Explorer and a
+// Only app-owned mobile picker imports are disposable. A drag from Explorer and a
 // path from any other directory always belong to the user.
 bool _pickerFile(File file, Directory home) {
-  if (!Platform.isAndroid) return false;
+  if (!Platform.isAndroid && !Platform.isIOS) return false;
   final parent = file.parent;
-  return (parent.parent.path ==
-              p.join(Directory.systemTemp.path, 'airsub-picks') ||
-          parent.parent.path ==
-              p.join(home.parent.parent.path, 'cache', 'airsub-picks')) &&
+  final picks = p.join(p.normalize(Directory.systemTemp.path), 'airsub-picks');
+  return (parent.parent.path == picks ||
+          (Platform.isAndroid &&
+              parent.parent.path ==
+                  p.join(home.parent.parent.path, 'cache', 'airsub-picks'))) &&
       RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$')
           .hasMatch(p.basename(parent.path));
 }
 
 Future<void> discardPickerFiles(Iterable<String> paths, Directory home) async {
-  if (!Platform.isAndroid) return;
+  if (!Platform.isAndroid && !Platform.isIOS) return;
   for (final path in paths) {
     final file = File(p.normalize(path));
     if (!_pickerFile(file, home)) continue;

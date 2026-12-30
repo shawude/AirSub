@@ -9,7 +9,7 @@ import 'package:cryptography/cryptography.dart'
 import 'package:cryptography/dart.dart' show DartAesGcm;
 
 /// Only the 32-byte data key crosses this boundary. The OS protects it for
-/// the current Windows user or the private Android app installation.
+/// the current Windows user or the private Android or iOS installation.
 typedef KeyOperation = Future<Uint8List> Function(Uint8List value);
 
 class VaultUnavailable implements Exception {

@@ -65,6 +65,7 @@ class DesktopBridge {
   Operation dialog_;
   Operation thumbnail_;
   Operation launch_;
+  Operation policy_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

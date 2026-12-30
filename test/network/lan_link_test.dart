@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:airsub/src/data/system_log.dart';
 import 'package:airsub/src/network/lan_link.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,6 +36,7 @@ void main() {
   LanLink makeLink(
     bool host, {
     String? directory,
+    SystemLog? systemLog,
     int? port,
     Uint8List? avatar,
     bool withReceipts = true,
@@ -46,6 +48,7 @@ void main() {
     final received = host ? receivedDesktop : receivedPhone;
     return LanLink(
       host: host,
+      systemLog: systemLog,
       avatar: avatar,
       onReceipt: withReceipts
           ? (id, type, time) async {
@@ -110,6 +113,28 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('扫码连接已关闭的本机监听，日志区分失败阶段且不包含配对票据', () async {
+    final qr = desktop.pairingQr!;
+    final port = desktop.port;
+    await phone.stop();
+    await desktop.stop();
+    final log = SystemLog(root, memoryOnly: true);
+    phone = makeLink(false, broadcast: false, port: port, systemLog: log);
+    await phone.start();
+    await phone.connectQr(qr);
+    expect(phone.online, isFalse);
+    expect(phone.error, isNotNull);
+    final rows = await log.snapshot();
+    final operation = rows.where((r) => r.event == LogEvent.qr).toList();
+    expect(operation.first.code, LogCode.begin);
+    expect(operation.last.level, LogLevel.error);
+    expect(operation.last.code, anyOf(LogCode.refused, LogCode.timeout));
+    expect(operation.last.elapsedMs, isNotNull);
+    expect(jsonEncode(rows), isNot(contains(qr.split('/').last)));
+    expect(jsonEncode(rows), isNot(contains('127.0.0.1')));
+    await log.close();
+  });
+
   test('不启用广播仍支持扫码和保存配对后的自动重连', () async {
     await phone.stop();
     phone = makeLink(false, broadcast: false);
@@ -130,6 +155,27 @@ void main() {
     expect(phone.peerKey, pairedKey);
     expect(phone.discoveryReady, isFalse);
     expect(phone.devices, isEmpty);
+  });
+
+  test('配对写入失败只记录本机存储错误，不重复记录会话中断', () async {
+    await phone.stop();
+    final log = SystemLog(root, memoryOnly: true);
+    phone = makeLink(false, broadcast: false, systemLog: log);
+    await phone.start();
+    await dial();
+    // Block the file rename after negotiation without changing permissions.
+    await Directory(p.join(root.path, 'phone', 'link', 'paired.json')).create();
+    await desktop.confirm();
+    await phone.confirm();
+    await _until(() => phone.error != null);
+    expect(phone.paired, isFalse);
+    final rows = await log.snapshot();
+    final error = rows.where((r) => r.event == LogEvent.storage).single;
+    expect(error.level, LogLevel.error);
+    expect(error.native, isNotNull);
+    expect(rows.where((r) => r.event == LogEvent.session), isEmpty);
+    expect(jsonEncode(rows), isNot(contains('paired.json')));
+    await log.close();
   });
 
   test('不启用广播的手动配对仍需双向核对', () async {
@@ -893,6 +939,34 @@ void main() {
     expect(receivedDesktop.last.text, '已重试');
     expect(receivedPhone.single.text, '电脑 → 手机');
     expect(desktop.online, isTrue);
+  });
+
+  test('接收目录被占用时记录系统码，重复失败仅提示一次，恢复后可重试', () async {
+    await phone.stop();
+    final log = SystemLog(root, memoryOnly: true);
+    final notices = <LogEntry>[];
+    log.onProblem = notices.add;
+    phone = makeLink(false, broadcast: false, systemLog: log);
+    await phone.start();
+    await pair();
+    final source = await File(p.join(root.path, 'secret.bin')).create();
+    final obstruction = await File(phone.inbox.path).create();
+    for (var i = 0; i < 2; ++i) {
+      await expectLater(desktop.sendFile('retry', source.path), blocked);
+    }
+    expect(receivedPhone, isEmpty);
+    expect(notices.single.event, LogEvent.receive);
+    await obstruction.delete();
+    await desktop.sendFile('retry', source.path);
+    expect(receivedPhone.single.name, 'secret.bin');
+    final rows = (await log.snapshot())
+        .where((r) => r.event == LogEvent.receive)
+        .toList();
+    expect(rows.map((r) => r.level), [LogLevel.error, LogLevel.info]);
+    expect(rows.first.native, isNotNull);
+    expect(rows.last.code, LogCode.ok);
+    expect(jsonEncode(rows), isNot(contains('secret.bin')));
+    await log.close();
   });
 
   test('双向流式文件传输，重名、空文件、路径分隔符和重复投递', () async {

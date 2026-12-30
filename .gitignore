@@ -80,6 +80,7 @@ vault.lock
 /burn/
 /partial/
 /outbox/
+/diagnostics/
 /link/
 /inbox/
 /airsub-picks/

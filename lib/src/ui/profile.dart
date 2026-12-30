@@ -185,16 +185,25 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     final home = widget.controller.home;
     var files = const <String>[];
     try {
-      files = await PlatformBridge.paths('pickFiles', {'images': true});
+      files = await PlatformBridge.chooseFiles(
+        widget.controller.systemLog,
+        avatar: true,
+      );
       if (!mounted || files.isEmpty) return;
       if (files.length != 1) throw const FormatException('请选择一张图片作为头像。');
       final thumbnail = await _avatarPng(files.single);
       if (mounted) _preview(thumbnail);
     } on FormatException catch (e) {
+      widget.controller.systemLog.failure(
+        LogEvent.pickAvatar,
+        e,
+        warning: true,
+      );
       _error = e.message;
-    } on PlatformException catch (e) {
-      _error = e.message ?? '无法选择图片，请重试。';
-    } catch (_) {
+    } on PlatformException {
+      _error = '无法选择图片，请重试。';
+    } catch (error) {
+      widget.controller.systemLog.failure(LogEvent.pickAvatar, error);
       _error = '无法读取图片，请选择有效的 PNG 或 JPEG 图片。';
     } finally {
       await discardPickerFiles(files, home);
@@ -254,6 +263,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
               ),
             ),
           ),
+        if (_error != null) _LogHelp(log: widget.controller.systemLog),
         const SizedBox(height: 18),
         TextFormField(
           key: const ValueKey('profile-nickname'),

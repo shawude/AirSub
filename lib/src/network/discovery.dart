@@ -151,7 +151,13 @@ extension _Discovery on LanLink {
       if (epoch != _epoch) return;
       String signature(List<LanInterface> list) =>
           list.map((r) => '${r.ip}/${r.prefix}').join(',');
-      if (signature(next) == signature(_routes)) return;
+      if (running && signature(next) == signature(_routes)) return;
+      systemLog?.record(
+        LogEvent.interfaces,
+        count: next.length,
+        level: next.isEmpty ? LogLevel.warning : LogLevel.info,
+        code: next.isEmpty ? LogCode.unavailable : LogCode.ok,
+      );
       _routes = next;
       _ips = List.unmodifiable(next.map((r) => r.ip));
       _nearby.clear();
@@ -160,7 +166,13 @@ extension _Discovery on LanLink {
         onChanged();
         discover();
       }
-    } on SocketException {
+    } on SocketException catch (error) {
+      systemLog?.failure(
+        LogEvent.interfaces,
+        error,
+        warning: true,
+        throttle: true,
+      );
       // Poll again when the network becomes available.
     }
   }
@@ -204,9 +216,16 @@ extension _Discovery on LanLink {
   void _listenDiscovery(RawDatagramSocket socket, int epoch) {
     if (!host && !loopbackOnly) socket.broadcastEnabled = true;
     _discovery = socket;
+    systemLog?.record(LogEvent.discovery, throttle: true);
     void unavailable() {
       if (epoch != _epoch || !identical(socket, _discovery)) return;
       _discovery = null;
+      systemLog?.record(
+        LogEvent.discovery,
+        level: LogLevel.warning,
+        code: LogCode.interrupted,
+        throttle: true,
+      );
       _nearby.clear();
       socket.close();
       if (running) onChanged();
@@ -250,7 +269,13 @@ extension _Discovery on LanLink {
         onChanged();
         _probe();
       }
-    } on SocketException {
+    } on SocketException catch (error) {
+      systemLog?.failure(
+        LogEvent.discovery,
+        error,
+        warning: true,
+        throttle: true,
+      );
       socket?.close();
       // The next refresh tries again. QR and manual pairing stay available.
     } finally {
@@ -262,6 +287,7 @@ extension _Discovery on LanLink {
     final old = _nearby[ip];
     if (old == null && _nearby.length >= 32) return;
     _nearby[ip] = device;
+    if (old == null) systemLog?.record(LogEvent.discoverPeer, throttle: true);
     if (old?.name != device.name ||
         old?.pin != device.pin ||
         old?.invitation != device.invitation) {
@@ -379,7 +405,13 @@ extension _Discovery on LanLink {
       for (final ip in targets) {
         try {
           udp.send(request, InternetAddress(ip), port);
-        } on SocketException {
+        } on SocketException catch (error) {
+          systemLog?.failure(
+            LogEvent.discovery,
+            error,
+            warning: true,
+            throttle: true,
+          );
           // Another interface or direct pairing may still work.
         }
       }

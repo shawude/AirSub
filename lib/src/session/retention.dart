@@ -80,7 +80,8 @@ extension LocalRetention on TransferController {
       return Future.value(false);
     }
     // Never remove a source or a .part file while a live transport owns it.
-    if (starting ||
+    if (systemLog.exporting ||
+        starting ||
         switching ||
         _draining != null ||
         _flushing ||
@@ -112,6 +113,13 @@ extension LocalRetention on TransferController {
     try {
       if (resume) await link.stop();
       if (due) {
+        // An inaccessible diagnostics directory must never block the scheduled
+        // removal of chat history and private media.
+        try {
+          await systemLog.clear();
+        } on FileSystemException {
+          onNotice?.call('日志暂时无法清空，将继续清理聊天记录');
+        }
         final next = nextDate(time, clearEveryDays);
         final settings = _profile()
           ..['drafts'] = <String, String>{}
@@ -150,7 +158,8 @@ extension LocalRetention on TransferController {
       await library.writePrefs(_profile());
       if (due) onNotice?.call(swept ? '已定期清空本机数据' : '已清空记录，稍后重试清理占用中的文件');
       return due;
-    } catch (_) {
+    } catch (error) {
+      systemLog.failure(LogEvent.storage, error, prompt: true, throttle: true);
       onNotice?.call('清理未全部完成，稍后会自动重试');
       return false;
     } finally {

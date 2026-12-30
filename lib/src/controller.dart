@@ -11,6 +11,7 @@ import 'data/message_alerts.dart';
 import 'data/photo_group.dart';
 import 'data/private_payload.dart';
 import 'data/transfer_rate.dart';
+import 'data/system_log.dart';
 import 'network/lan_link.dart';
 // The analyzer and the three UI targets use Flutter. The standalone Dart
 // runtime has dart:io but no dart:ui, so it can omit the whole renderer.
@@ -33,8 +34,11 @@ class TransferController extends SessionEvents {
     this.vault,
     this.testPort,
     this.loopback = false,
+    SystemLog? systemLog,
     bool? ios,
-  }) : ios = !desktop && (ios ?? Platform.isIOS);
+  }) : systemLog = systemLog ?? SystemLog(home, memoryOnly: loopback),
+       ios = !desktop && (ios ?? Platform.isIOS);
+  final SystemLog systemLog;
   final bool desktop, loopback, ios;
   bool get supportsResident => !desktop && !ios;
   final int? testPort;
@@ -284,6 +288,7 @@ class TransferController extends SessionEvents {
   }
 
   Future<void> init() async {
+    await systemLog.start();
     final profile = await library.prefs();
     _loadRetention(profile);
     deviceName = await PlatformBridge.deviceName(
@@ -346,6 +351,7 @@ class TransferController extends SessionEvents {
     }
     link = LanLink(
       host: desktop,
+      systemLog: systemLog,
       vault: vault,
       avatar: avatar,
       onReceipt: _handleReceipt,
@@ -383,9 +389,16 @@ class TransferController extends SessionEvents {
         final access = await PlatformBridge.androidPermissions();
         canScanPairingCode = access['cameraAvailable'] != false;
         if (access['network'] != true) {
+          systemLog.record(
+            LogEvent.networkPermission,
+            level: LogLevel.warning,
+            code: LogCode.denied,
+            throttle: true,
+          );
           networkDenied = true;
           return;
         }
+        systemLog.record(LogEvent.networkPermission);
         if ((notifications || keepConnected) &&
             access['notifications'] != true) {
           notifications = false;
@@ -398,6 +411,7 @@ class TransferController extends SessionEvents {
       await syncBackground();
       if (link.paired) unawaited(_drain());
     } catch (e) {
+      systemLog.failure(LogEvent.listen, e);
       issue = '无法启动局域网服务，请检查权限后重试。';
     } finally {
       starting = false;
@@ -800,6 +814,7 @@ class TransferController extends SessionEvents {
             );
           }
           e.delivery = Delivery.sent;
+          systemLog.record(LogEvent.send, throttle: true);
           // Sender previews use the private copy until the reader's timer expires.
         } catch (err) {
           if (e.delivery != Delivery.cancelled && e.readAt == null) {
@@ -808,6 +823,21 @@ class TransferController extends SessionEvents {
                 : link.online && !switching && link.peerKey == e.peerKey
                 ? Delivery.failed
                 : Delivery.queued;
+            if (e.delivery == Delivery.failed) {
+              systemLog.failure(
+                LogEvent.send,
+                err,
+                prompt: true,
+                throttle: true,
+              );
+            } else if (e.delivery == Delivery.queued) {
+              systemLog.failure(
+                LogEvent.send,
+                err,
+                warning: true,
+                throttle: true,
+              );
+            }
             e.note = err is FileSystemException
                 ? '文件不可用'
                 : err is LanException
@@ -1036,7 +1066,9 @@ class TransferController extends SessionEvents {
     }
   }
 
-  Future<void> shutdown() => _closing ??= Future<void>.microtask(_shutdown);
+  Future<void> shutdown() =>
+      _closing ??= Future<void>.microtask(_shutdown)
+          .whenComplete(systemLog.close);
 
   Future<void> _shutdown() async {
     foreground = false;

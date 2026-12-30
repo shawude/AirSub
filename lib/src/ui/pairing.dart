@@ -19,7 +19,16 @@ extension _Pairing on _Home {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('扫码配对未完成', style: TextStyle(fontSize: 19)),
-          content: Text(c.link.error ?? '请扫描电脑端最新的二维码'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(c.link.error ?? '请扫描电脑端最新的二维码'),
+                _LogHelp(log: c.systemLog),
+              ],
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -314,7 +323,13 @@ extension _Pairing on _Home {
           if (error != null && error.isNotEmpty && !c.paused && !waiting)
             Padding(
               padding: const EdgeInsets.only(top: 14),
-              child: _pairHint(error),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _pairHint(error),
+                  _LogHelp(log: c.systemLog),
+                ],
+              ),
             ),
         ];
         return SingleChildScrollView(

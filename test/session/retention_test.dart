@@ -94,6 +94,23 @@ void main() {
     );
   });
 
+  test('日志导出过程中暂缓定期清理，完成后清空本机日志并保留另存的 ZIP', () async {
+    client = await open();
+    await client.setClearInterval(7);
+    final due = client.nextClearAt!;
+    final log = client.systemLog;
+    late File userCopy;
+    final saved = await log.export((file, name) async {
+      expect(await client.checkRetention(now: due), isFalse);
+      userCopy = await file.copy(p.join(root.path, name));
+      return true;
+    });
+    expect(saved, isTrue);
+    expect(await client.checkRetention(now: due), isTrue);
+    expect(await log.snapshot(), isEmpty);
+    expect(await userCopy.length(), greaterThan(0));
+  });
+
   test('到期一次清理所有会话、草稿、收藏、回执和私有附件，外部原件及个人设置保留', () async {
     client = await open();
     final file = await sample('inbox/demo.bin');

@@ -34,7 +34,7 @@ flutter test --no-pub --concurrency=1
 | [lib/standby.dart](../lib/standby.dart) | Windows 轻量托盘的独立 Dart 入口 |
 | [lib/src/controller.dart](../lib/src/controller.dart) · [session](../lib/src/session/) | 设备切换、待发队列、阅后消息、回执、清理和后台状态 |
 | [lib/src/network](../lib/src/network/) | 局域网发现、配对、TLS 会话、文件传输与断点 |
-| [lib/src/data](../lib/src/data/) | 消息模型、加密存储、通知合并、传输速率和平台通道 |
+| [lib/src/data](../lib/src/data/) | 消息模型、加密存储、通知合并、传输速率、系统日志和平台通道 |
 | [lib/src/runtime](../lib/src/runtime/) | Flutter 和独立 Dart 运行时的适配，托盘原生接口 |
 | [lib/src/ui](../lib/src/ui/) | 聊天界面、设备列表、附件、设置和交互动画 |
 | [android](../android/) · [ios](../ios/) · [windows](../windows/) | 各平台工程与原生实现 |
@@ -116,11 +116,26 @@ python -B tool/packages.py --check
 
 下载后可在版本目录中用 `Get-FileHash -Algorithm SHA256 .\AirSub-v0.1.0-windows-x64.exe` 与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验六个包。
 
+## 系统日志约定
+
+[SystemLog](../lib/src/data/system_log.dart) 供 Flutter 客户端与独立托盘共用。用 `record` 记录事件，异常走 `failure`。事件与结果使用 `LogEvent` 和 `LogCode` 的固定值，不传入自由文本。新增事件时保持已发布的枚举名稳定，中文展示名可单独调整。高频事件可指定 `throttle: true`，同一事件和结果在 30 秒内只记录一次。记录条数不能用于统计消息数量。
+
+本机文件命名为 `diagnostics/events-YYYY-MM-DD.log`。写入按顺序分批处理，单个待写批次最多缓存 256 条，溢出时优先保留错误并用 `overflow` 事件记录跳过条数。退出或交接时等待 `close()` 完成。磁盘不可用时保留最近 128 条内存记录。
+
+[ZIP 导出](../lib/src/data/log_archive.dart)从经过字段校验的快照生成，文件名为 `AirSub-log-YYYYMMDDTHHMMSSZ.zip`。所有时间使用 UTC，文本为 UTF-8，换行为 LF。压缩包根目录只有三个文件。
+
+| 文件 | 内容 |
+| --- | --- |
+| `manifest.json` | `schema` 为 `airsub.log.v1`。含应用版本 `app`、平台 `platform`、架构 `abi`、导出时间 `exportedAt`、来源 `source`（`disk` 或 `memory`）、最早和最晚时间 `firstAt`、`lastAt`、总条数 `entries` 及分级计数 `levels` |
+| `events.log` | 与本机相同的 JSON Lines 格式。每行必含 ISO 8601 时间 `at`、级别 `level`（`info`、`warning`、`error`）、进程 `process`（`app`、`tray`）、事件 `event` 和结果 `code`。可选整数为 `osCode`、`count`、`elapsedMs` |
+| `report.log` | 中文概览和逐条日志。每条按时间、级别、进程、事件、结果、附加数值排列 |
+
 ## 按改动选择验证
 
 | 改动 | 推荐命令 |
 | --- | --- |
 | 存储、通知、速率 | `flutter test --no-pub test/data` |
+| 系统日志和 ZIP 导出 | `flutter test --no-pub test/data/system_log_test.dart test/ui/system_log_ui_test.dart` |
 | 发现、配对、文件传输 | `flutter test --no-pub test/network` |
 | 会话、离线队列、已读、阅后与清理 | `flutter test --no-pub --concurrency=1 test/session` |
 | 布局、键盘、交互、动效 | `flutter test --no-pub --concurrency=1 test/ui` |

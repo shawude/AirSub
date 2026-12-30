@@ -51,16 +51,25 @@ class _MediaPreviewState extends State<_MediaPreview> {
   Future<void> _load() async {
     if (!mounted) return;
     final path = widget.path;
+    final log = context.findAncestorStateOfType<_Home>()?.c.systemLog;
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
     try {
       if (widget.video) {
-        final bytes = await PlatformBridge.channel.invokeMethod<Uint8List>(
-          'videoThumbnail',
-          {'path': path},
-        );
-        if (!mounted || bytes == null || bytes.isEmpty) return;
+        final bytes = await PlatformBridge.channel
+            .invokeMethod<Uint8List>('videoThumbnail', {'path': path})
+            .timeout(const Duration(seconds: 5));
+        if (!mounted) return;
+        if (bytes == null || bytes.isEmpty) {
+          log?.record(
+            LogEvent.preview,
+            code: LogCode.unavailable,
+            level: LogLevel.warning,
+            throttle: true,
+          );
+          return;
+        }
         buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       } else {
         buffer = await ui.ImmutableBuffer.fromFilePath(path);
@@ -80,7 +89,8 @@ class _MediaPreviewState extends State<_MediaPreview> {
       } else {
         image.dispose();
       }
-    } catch (_) {
+    } catch (error) {
+      log?.failure(LogEvent.preview, error, warning: true, throttle: true);
       // A missing system codec does not make an ordinary file unsendable.
     } finally {
       if (mounted && _image == null) setState(() => _failed = true);

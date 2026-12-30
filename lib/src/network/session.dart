@@ -214,8 +214,10 @@ class _Session {
       }
     } on LanException catch (e) {
       close(e.message);
-    } on FileSystemException {
-      close('保存配对信息或文件失败');
+    } on FileSystemException catch (error) {
+      close('保存配对信息或文件失败', error);
+    } on VaultUnavailable catch (error) {
+      close('连接中断，请检查设备是否在线', error);
     } on Object {
       close('连接中断，请检查设备是否在线');
     } finally {
@@ -361,8 +363,8 @@ class _Session {
       if (_closed) return;
       _stage = _Stage.issued;
       await send({'op': 'paired', 'key': key});
-    } on FileSystemException {
-      close('配对信息保存失败，请确认本机有可用空间');
+    } on FileSystemException catch (error) {
+      close('配对信息保存失败，请确认本机有可用空间', error);
     }
   }
 
@@ -403,6 +405,7 @@ class _Session {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
+    owner.systemLog?.record(LogEvent.session);
     _sizeSendBuffer();
     owner._nearby.clear();
     owner._qrTicket = null;
@@ -418,8 +421,29 @@ class _Session {
     owner.onChanged();
   }
 
-  void close([String? reason]) {
+  void close([String? reason, Exception? storageError]) {
     if (_closed) return;
+    if (storageError != null) {
+      owner.systemLog?.failure(
+        LogEvent.storage,
+        storageError,
+        prompt: true,
+        throttle: true,
+      );
+    } else if (reason != null) {
+      final code = switch (reason) {
+        '二维码已失效，请重新扫码' => LogCode.expired,
+        '对方取消了配对' => LogCode.cancelled,
+        '设备连接超时' || _tooSlow => LogCode.timeout,
+        _ => LogCode.interrupted,
+      };
+      owner.systemLog?.record(
+        LogEvent.session,
+        code: code,
+        level: code == LogCode.cancelled ? LogLevel.info : LogLevel.warning,
+        throttle: true,
+      );
+    }
     _closed = true;
     _deadline?.cancel();
     _heartbeat?.cancel();

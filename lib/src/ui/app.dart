@@ -22,6 +22,7 @@ import '../data/app_version.dart';
 import '../data/library.dart';
 import '../data/photo_group.dart';
 import '../data/platform_bridge.dart';
+import '../data/system_log.dart';
 import '../data/window_frame.dart';
 import '../network/lan_link.dart' show LanException, PairedDevice;
 
@@ -32,6 +33,7 @@ part 'window_strip.dart';
 part 'device.dart';
 part 'device_list.dart';
 part 'preferences.dart';
+part 'diagnostics.dart';
 part 'cleanup_settings.dart';
 part 'permission_guide.dart';
 part 'video.dart';

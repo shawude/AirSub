@@ -600,7 +600,8 @@ extension _Transfer on _Session {
               if (offset > 0) 'offset': offset,
               if (offset > 0) 'prefix': _in!.prefix,
             });
-          } on FileSystemException {
+          } on FileSystemException catch (error) {
+            _receiveFailure(error);
             await send({'op': 'failed', 'id': id, 'reason': '接收端无法创建文件'});
           }
         }
@@ -638,7 +639,9 @@ extension _Transfer on _Session {
               size: current.size,
             ),
           );
-        } on FileSystemException {
+        } on FileSystemException catch (error) {
+          // Invalid private media also fails validation here, without an OS error.
+          _receiveFailure(error, prompt: error.osError != null);
           await current.discard();
           await send({'op': 'failed', 'id': id, 'reason': '接收端无法保存文件'});
         }
@@ -666,7 +669,8 @@ extension _Transfer on _Session {
         owner.onProgress(inbound.id, inbound.bytes, inbound.size);
         inbound.stopwatch.reset();
       }
-    } on FileSystemException {
+    } on FileSystemException catch (error) {
+      _receiveFailure(error);
       _in = null;
       owner.onProgress(inbound.id, -1, inbound.size);
       await inbound.discard();
@@ -678,14 +682,28 @@ extension _Transfer on _Session {
     }
   }
 
+  void _receiveFailure(Object error, {bool prompt = true}) {
+    final interrupted = error is LanException;
+    owner.systemLog?.failure(
+      LogEvent.receive,
+      error,
+      code: interrupted ? LogCode.interrupted : null,
+      warning: interrupted,
+      prompt: prompt && !interrupted,
+      throttle: true,
+    );
+  }
+
   Future<void> _deliver(LanMessage message) async {
     try {
       if (_closed && message.burnSeconds != 0) {
         throw const LanException('连接已断开');
       }
       await owner.onMessage(message);
+      owner.systemLog?.record(LogEvent.receive, throttle: true);
       await send({'op': 'delivered', 'id': message.id});
-    } catch (_) {
+    } catch (error) {
+      _receiveFailure(error);
       if (message.burnSeconds != 0 && message.path != null) {
         try {
           await File(message.path!).delete();

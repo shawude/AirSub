@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'src/controller.dart';
 import 'src/data/library.dart';
+import 'src/data/system_log.dart';
 import 'src/runtime/windows_tray.dart';
 
 Future<void> main(List<String> args) async {
@@ -16,6 +17,7 @@ Future<void> main(List<String> args) async {
   final tray = NativeTray(folder);
   final action = Completer<int>();
   TransferController? session;
+  SystemLog? log;
   var showWindow = false;
   var quitting = false;
   var failed = false;
@@ -28,9 +30,12 @@ Future<void> main(List<String> args) async {
       return;
     }
     final home = tray.home;
+    log = SystemLog(home, tray: true);
+    await log.start();
     final vault = await tray.unlock(home);
     final c = session = TransferController(
       desktop: true,
+      systemLog: log,
       home: home,
       inbox: tray.inbox,
       library: await Library.open(home, vault: vault),
@@ -55,7 +60,8 @@ Future<void> main(List<String> args) async {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
     }
-  } catch (_) {
+  } catch (error) {
+    log?.failure(LogEvent.runtime, error);
     failed = true;
   } finally {
     try {
@@ -63,6 +69,7 @@ Future<void> main(List<String> args) async {
     } catch (_) {
       failed = true;
     }
+    await log?.close();
     tray.stop();
   }
   if (!quitting && (showWindow || failed)) {

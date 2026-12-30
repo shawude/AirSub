@@ -61,7 +61,7 @@ ShellTask::Result Exercise(HWND owner, ShellTask::Request request,
   Require(task.Start(owner, request), "start failed");
   Require(GetTickCount64() - started < 1000, "UI thread blocked in Start");
   Require(!task.Start(owner, request), "a second dialog was accepted");
-  const bool modal = request.kind != Kind::thumbnail;
+  const bool modal = request.kind != Kind::thumbnail && request.kind != Kind::firewall;
   bool answered = false;
   int opened = -1;
   while (GetTickCount64() - started < 20000) {
@@ -157,8 +157,19 @@ int Check(const fs::path& directory) {
           "save cancellation failed");
   Require(SUCCEEDED(Exercise(window, save, copy.wstring()).status) &&
           fs::file_size(copy) == fs::file_size(file), "save failed");
+  const auto report = directory / L"AirSub-log-20261230T123456Z.zip";
+  const char empty_zip[22] = {'P', 'K', 5, 6};
+  std::ofstream(report, std::ios::binary).write(empty_zip, sizeof(empty_zip));
+  const ShellTask::Request zip{Kind::save, report.wstring(), report.filename().wstring()};
+  const auto renamed = directory / L"日志副本";
+  Require(SUCCEEDED(Exercise(window, zip, renamed.wstring()).status) &&
+          fs::file_size(directory / L"日志副本.zip") == sizeof(empty_zip),
+          "save lost the ZIP extension or changed the file size");
   Require(Exercise(window, {Kind::thumbnail, (directory / L"none.mp4").wstring()})
               .preview.empty(), "bad preview fallback");
+  const auto status = Exercise(window, {Kind::firewall});
+  Require(SUCCEEDED(status.status) && !status.policy.empty(), "missing firewall summary");
+  std::cout << "Local firewall hint: " << status.policy << std::endl;
   KillTimer(window, 1);
   DestroyWindow(window);
   std::cout << "Save and preview passed, UI ticks " << ticks
@@ -198,6 +209,9 @@ int wmain(int argc, wchar_t** argv) {
     CloseDesktop(desktop);
     fs::remove(temp / L"测试 file.png");
     fs::remove(temp / L"另存为.txt");
+    fs::remove(temp / L"AirSub-log-20261230T123456Z.zip");
+    fs::remove(temp / L"日志副本");
+    fs::remove(temp / L"日志副本.zip");
     fs::remove(temp / L"video.mp4");
     fs::remove(temp);
     return static_cast<int>(code);

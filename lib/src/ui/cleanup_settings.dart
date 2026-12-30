@@ -47,7 +47,10 @@ class _CleanupPickerState extends State<_CleanupPicker> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('每次到期会清空本机所有会话，包括最近的消息、草稿、待发项、收藏、剪贴板和应用内附件。', style: hint),
+              Text(
+                '到期会清空本机系统日志和所有会话，包括最近的消息、草稿、待发项、收藏、剪贴板和应用内附件。',
+                style: hint,
+              ),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 6,

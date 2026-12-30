@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../network/lan_link.dart' show LanInterface;
 import 'local_vault.dart';
+import 'system_log.dart';
 
 /// System integrations are kept behind one channel on each client.
 class PlatformBridge {
@@ -30,6 +31,34 @@ class PlatformBridge {
     );
     if (status == null) throw const FormatException();
     return status;
+  }
+
+  /// A rule hint for the running EXE, not a connectivity test. The native
+  /// bridge never supplies paths, rule names or other applications' data.
+  static Future<void> logFirewallStatus(SystemLog log) async {
+    if (!Platform.isWindows || log.memoryOnly) return;
+    LogCode code;
+    try {
+      final value = await channel
+          .invokeMethod<String>('firewallStatus')
+          .timeout(const Duration(seconds: 3));
+      code = switch (value) {
+        'inboundLocked' => LogCode.inboundLocked,
+        'blockRule' => LogCode.blockRule,
+        'allowRule' => LogCode.allowRule,
+        'noAppRule' => LogCode.noAppRule,
+        'firewallOff' => LogCode.firewallOff,
+        _ => LogCode.unavailable,
+      };
+    } catch (_) {
+      code = LogCode.unavailable;
+    }
+    log.record(
+      LogEvent.firewall,
+      code: code,
+      level: code == LogCode.allowRule ? LogLevel.info : LogLevel.warning,
+      throttle: true,
+    );
   }
 
   static Future<List<LanInterface>?> lanInterfaces() async {
@@ -100,6 +129,74 @@ class PlatformBridge {
     String method, [
     Map<String, Object>? data,
   ]) async => await channel.invokeListMethod<String>(method, data) ?? const [];
+  // File dialogs are modal, so share a guard across the composer, profile,
+  // save-as and diagnostics. A second tap must never start a second picker.
+  static bool _dialogActive = false;
+  static bool get dialogActive => _dialogActive;
+
+  static Future<T> _fileDialog<T>(
+    SystemLog log,
+    LogEvent event,
+    Future<T> Function() run,
+  ) async {
+    if (_dialogActive) {
+      throw PlatformException(code: 'busy', message: '请先完成当前文件操作');
+    }
+    _dialogActive = true;
+    final watch = Stopwatch()..start();
+    log.record(event, code: LogCode.begin);
+    try {
+      final value = await run();
+      final cancelled = value == false || (value is List && value.isEmpty);
+      log.record(
+        event,
+        code: cancelled ? LogCode.cancelled : LogCode.ok,
+        count: value is List ? value.length : null,
+        elapsedMs: watch.elapsedMilliseconds,
+      );
+      return value;
+    } catch (error) {
+      final native = error is PlatformException ? error.details : null;
+      final busy = error is PlatformException && error.code == 'busy';
+      log.failure(
+        event,
+        error,
+        code: busy ? LogCode.busy : null,
+        native: native is int ? native : null,
+        warning: busy,
+        elapsedMs: watch.elapsedMilliseconds,
+      );
+      rethrow;
+    } finally {
+      _dialogActive = false;
+    }
+  }
+
+  static Future<List<String>> chooseFiles(
+    SystemLog log, {
+    bool media = false,
+    bool avatar = false,
+  }) => _fileDialog(
+    log,
+    avatar
+        ? LogEvent.pickAvatar
+        : media
+        ? LogEvent.pickMedia
+        : LogEvent.pickFiles,
+    () => paths('pickFiles', avatar ? {'images': true} : {'media': media}),
+  );
+
+  static Future<bool> saveFile(
+    SystemLog log,
+    String path,
+    String name, {
+    bool report = false,
+  }) => _fileDialog(
+    log,
+    report ? LogEvent.export : LogEvent.save,
+    () => accepted('saveAs', {'path': path, 'name': name}),
+  );
+
   static Future<Directory> directory(String method) async {
     final path = await channel.invokeMethod<String>(method);
     if (path == null || path.isEmpty) {

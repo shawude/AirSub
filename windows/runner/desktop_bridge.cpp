@@ -298,7 +298,9 @@ void DesktopBridge::FinishShell(Operation& op) {
   const HRESULT hr = result->status;
   const bool cancelled = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
   const auto kind = result->kind;
-  if (kind == Kind::thumbnail) {
+  if (kind == Kind::firewall) {
+    reply->Success(Value(result->policy));
+  } else if (kind == Kind::thumbnail) {
     reply->Success(Value(std::move(result->preview)));
   } else if (FAILED(hr) && !cancelled) {
     const Value code(static_cast<int64_t>(hr));
@@ -328,7 +330,9 @@ void DesktopBridge::DrainShell() {
   FinishShell(dialog_);
   FinishShell(thumbnail_);
   FinishShell(launch_);
-  if (!dialog_.task.busy() && !thumbnail_.task.busy() && !launch_.task.busy()) {
+  FinishShell(policy_);
+  if (!dialog_.task.busy() && !thumbnail_.task.busy() && !launch_.task.busy() &&
+      !policy_.task.busy()) {
     KillTimer(window_, kShellTimer);
   }
 }
@@ -374,6 +378,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     } else {
       reply->Success(Value(Utf8FromUtf16(dir.c_str())));
     }
+  } else if (method == "firewallStatus") {
+    StartShell(policy_, {Kind::firewall}, std::move(reply));
   } else if (method == "videoThumbnail") {
     StartShell(thumbnail_, {Kind::thumbnail, text("path")}, std::move(reply));
   } else if (method == "pickFiles") {

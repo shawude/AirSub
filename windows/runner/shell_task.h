@@ -14,7 +14,7 @@
 class ShellTask {
  public:
   static constexpr UINT kFinished = WM_APP + 0x423;
-  enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder };
+  enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder, firewall };
   struct Request {
     Kind kind;
     std::wstring path{};
@@ -25,6 +25,7 @@ class ShellTask {
     HRESULT status = E_FAIL;
     std::vector<std::wstring> paths{};
     std::vector<uint8_t> preview{};
+    std::string policy{};
   };
 
   ShellTask() = default;

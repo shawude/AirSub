@@ -94,6 +94,8 @@ extension _WindowResources on _Home {
       !_drawerBusy &&
       !_submitting &&
       !choosing &&
+      !PlatformBridge.dialogActive &&
+      !c.systemLog.exporting &&
       !receivingShare &&
       !_scanning &&
       !_selectionBusy &&

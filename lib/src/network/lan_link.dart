@@ -13,6 +13,7 @@ import 'package:pointycastle/ecc/api.dart' show ECPrivateKey, ECPublicKey;
 import '../data/local_vault.dart';
 import '../data/photo_group.dart';
 import '../data/private_payload.dart';
+import '../data/system_log.dart';
 
 part 'identity.dart';
 part 'discovery.dart';
@@ -87,6 +88,7 @@ class LanLink {
     this.loopbackOnly = false,
     this.broadcastDiscovery = true,
     this.interfaces,
+    this.systemLog,
     this._port = 47871,
   }) : _name = _displayName(name),
        _avatar = _thumbnail(avatar),
@@ -94,6 +96,7 @@ class LanLink {
        _store = _Store(Directory(p.join(home.path, 'link')), vault);
 
   final bool host;
+  final SystemLog? systemLog;
   final bool loopbackOnly;
   // Direct pairing and pinned reconnection do not require UDP broadcast.
   final bool broadcastDiscovery;
@@ -258,6 +261,9 @@ class LanLink {
 
   Future<void> prepareStorage() => _store.upgrade();
 
+  static bool _storageFailure(Object error) =>
+      error is FileSystemException || error is VaultUnavailable;
+
   Future<void> start() async {
     if (running) return;
     final epoch = ++_epoch;
@@ -277,6 +283,7 @@ class LanLink {
           return;
         }
         _server = server;
+        systemLog?.record(LogEvent.listen);
         server.listen(
           (socket) {
             if (epoch != _epoch || _switching || _session != null) {
@@ -285,8 +292,16 @@ class LanLink {
             }
             _attach(socket, _identity!.pin);
           },
-          onError: (Object _) {
-            // Ignore failed TLS handshakes. Other connections remain usable.
+          onError: (Object error) {
+            // An individual failed handshake must not stop other connections.
+            if (epoch == _epoch) {
+              systemLog?.failure(
+                LogEvent.incoming,
+                error,
+                warning: true,
+                throttle: true,
+              );
+            }
           },
         );
       }
@@ -309,6 +324,10 @@ class LanLink {
       });
     } catch (e) {
       if (epoch != _epoch) return;
+      systemLog?.failure(
+        _storageFailure(e) ? LogEvent.storage : LogEvent.listen,
+        e,
+      );
       await stop();
       _error = e is SocketException
           ? '无法监听端口 $_port，请检查是否已开启另一个同频窗口'
@@ -367,6 +386,11 @@ class LanLink {
     if (host || !running || paired || connecting) return;
     final qr = _parseQr(value);
     if (qr == null) {
+      systemLog?.record(
+        LogEvent.qr,
+        code: LogCode.invalid,
+        level: LogLevel.warning,
+      );
       _error = '请扫描电脑端同频显示的配对二维码';
       onChanged();
       return;
@@ -398,6 +422,15 @@ class LanLink {
     final attempt = ++_attempt;
     final expected = _peer;
     final expectedPin = scan?.pin ?? expected?.pin;
+    final event = scan != null
+        ? LogEvent.qr
+        : expected != null
+        ? LogEvent.reconnect
+        : LogEvent.manual;
+    final watch = Stopwatch()..start();
+    final retry = event == LogEvent.reconnect;
+    bool mismatch = false;
+    systemLog?.record(event, code: LogCode.begin, throttle: retry);
     _dialing = true;
     _address = ip.address;
     _error = null;
@@ -409,8 +442,10 @@ class LanLink {
         context: SecurityContext()
           ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_2,
         // No QR ticket is sent unless this socket presents the scanned certificate.
-        onBadCertificate: (cert) =>
-            expectedPin == null || _pin(cert) == expectedPin,
+        onBadCertificate: (cert) {
+          mismatch = expectedPin != null && _pin(cert) != expectedPin;
+          return !mismatch;
+        },
         timeout: const Duration(seconds: 5),
       );
       if (epoch != _epoch || attempt != _attempt || expected != _peer) {
@@ -420,22 +455,42 @@ class LanLink {
       final cert = socket.peerCertificate;
       if (cert == null || (expectedPin != null && _pin(cert) != expectedPin)) {
         socket.destroy();
+        mismatch = true;
         throw const HandshakeException('证书不匹配');
       }
       final pin = _pin(cert);
       if (expected == null && _store.hasHost(pin)) {
         socket.destroy();
+        systemLog?.record(event, code: LogCode.busy, level: LogLevel.warning);
         _error = '这台电脑已配对，请从已配对设备中选择';
         return;
       }
+      systemLog?.record(event, elapsedMs: watch.elapsedMilliseconds);
       _attach(socket, pin, ticket: scan?.ticket);
     } catch (e) {
       if (epoch == _epoch && attempt == _attempt) {
-        _error = e is HandshakeException && expectedPin != null
-            ? (scan == null ? '设备身份已变化，请核对电脑并重新配对' : '与二维码中的电脑不符，请重新扫码')
-            : scan != null
-            ? '已识别二维码，但电脑没有响应。请检查两端的局域网权限，确认电脑端同频已打开。'
-            : '未连接到同频，请确认电脑和手机在同一局域网';
+        final cause = mismatch ? LogCode.identity : LogCode.classify(e);
+        systemLog?.failure(
+          event,
+          e,
+          code: cause,
+          elapsedMs: watch.elapsedMilliseconds,
+          warning: retry,
+          throttle: retry,
+        );
+        _error = switch (cause) {
+          LogCode.identity =>
+            scan == null ? '设备身份已变化，请核对电脑并重新配对' : '与二维码中的电脑不符，请重新扫码',
+          LogCode.timeout => '连接电脑超时。请检查防火墙是否允许同频在当前局域网通信。',
+          LogCode.refused => '电脑拒绝了连接。请在电脑端打开同频，确认正在等待配对。',
+          LogCode.denied => '系统阻止了连接，请检查同频的局域网权限。',
+          LogCode.unreachable => '无法到达电脑，请检查两端是否在同一局域网，或是否开启了设备隔离。',
+          LogCode.handshake => '安全连接未建立，请确认两端的同频版本并重试。',
+          _ =>
+            scan != null
+                ? '已识别二维码，但电脑没有响应。请检查两端的局域网权限，确认电脑端同频已打开。'
+                : '未连接到同频，请确认电脑和手机在同一局域网',
+        };
       }
     } finally {
       if (epoch == _epoch && attempt == _attempt) {
@@ -448,6 +503,7 @@ class LanLink {
 
   void _attach(SecureSocket socket, String pin, {String? ticket}) {
     _error = null;
+    if (host) systemLog?.record(LogEvent.incoming, throttle: true);
     final session = _Session(this, socket, pin, ticket);
     _session = session;
     onChanged();
@@ -502,7 +558,11 @@ class LanLink {
         discover();
       }
     });
-    _selection = change.catchError((Object _) {});
+    _selection = change.catchError((Object error) {
+      if (_storageFailure(error)) {
+        systemLog?.failure(LogEvent.storage, error, throttle: true);
+      }
+    });
     return change;
   }
 

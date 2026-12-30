@@ -5,6 +5,7 @@ import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/app_version.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
+import 'package:airsub/src/data/system_log.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -142,6 +143,7 @@ void main() {
             home: home,
             inbox: home,
             library: store,
+            systemLog: SystemLog(home, memoryOnly: true),
           );
           await tester.runAsync(controller.init);
           await tester.pumpWidget(

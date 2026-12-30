@@ -1,5 +1,7 @@
 #include "shell_task.h"
 
+#include "firewall_status.h"
+
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -137,6 +139,16 @@ HRESULT SaveFile(HWND owner, const ShellTask::Request& request,
     dialog->SetTitle(L"另存为");
     const auto separator = request.name.find_last_of(L"/\\:");
     const auto filename = request.name.substr(separator + 1);
+    const auto extension = filename.find_last_of(L'.');
+    if (extension != std::wstring::npos &&
+        _wcsicmp(filename.c_str() + extension, L".zip") == 0) {
+      const COMDLG_FILTERSPEC filters[] = {
+          {L"ZIP 压缩包", L"*.zip"}, {L"所有文件", L"*.*"}};
+      hr = dialog->SetFileTypes(2, filters);
+      if (FAILED(hr)) return hr;
+      hr = dialog->SetDefaultExtension(L"zip");
+      if (FAILED(hr)) return hr;
+    }
     hr = dialog->SetFileName(filename.c_str());
     if (FAILED(hr)) return hr;
     if (cancelled || !IsWindow(owner)) return kCancelled;
@@ -181,6 +193,9 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       return PickFiles(owner, request.kind, &result->paths, cancelled);
     case Kind::save:
       return SaveFile(owner, request, cancelled);
+    case Kind::firewall:
+      result->policy = ReadApplicationFirewallStatus();
+      return S_OK;
     case Kind::thumbnail:
       result->preview = VideoThumbnail(request.path);
       return S_OK;

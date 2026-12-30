@@ -88,8 +88,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     });
     query.addListener(refresh);
     c.onNotice = notice;
+    c.systemLog.onProblem = _problemNotice;
     c.canClearLocal = () =>
-        !_submitting && !choosing && !receivingShare && !_selectionBusy;
+        !_submitting &&
+        !choosing &&
+        !receivingShare &&
+        !_selectionBusy &&
+        !PlatformBridge.dialogActive &&
+        !c.systemLog.exporting;
     c.onLocalClear = () {
       if (!mounted) return;
       draftSave?.cancel();
@@ -219,11 +225,17 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         }
         if (call.method == 'dropFiles') {
           final paths = List<String>.from(call.arguments as List);
-          if (ModalRoute.of(context)?.isCurrent != true || _submitting) {
+          if (ModalRoute.of(context)?.isCurrent != true ||
+              _submitting ||
+              choosing) {
             if (c.ios) await discardPickerFiles(paths, c.home);
             return null;
           }
-          await receiveFiles(paths);
+          if (c.desktop) {
+            await _dropFiles(paths);
+          } else {
+            await receiveFiles(paths);
+          }
         }
         if (call.method == 'sharedReady') await shared();
         if (call.method == 'shareFailed') notice('无法读取分享的文件，请重试');
@@ -361,19 +373,82 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> pick(bool images) async {
-    if (choosing) return;
-    choosing = true;
+  bool _canAcceptFiles(String? peer) =>
+      mounted &&
+      peer == c.chatKey &&
+      !c.switching &&
+      !c.clearing &&
+      !_submitting;
+
+  Future<void> _dropFiles(List<String> paths) async {
+    if (choosing || c.clearing || c.switching || _submitting) return;
+    final key = c.chatKey;
+    final log = c.systemLog;
+    final watch = Stopwatch()..start();
+    setState(() => choosing = true);
     try {
-      final result = await PlatformBridge.paths('pickFiles', {
-        'media': images || c.burnMode,
-      });
+      // File attributes on a slow disk or share must not run in WM_DROPFILES.
+      // Preserve ordering without issuing one unbounded Future per file.
+      final accepted = <String>[];
+      for (var i = 0; i < paths.length && _canAcceptFiles(key); i += 12) {
+        final batch = paths.sublist(i, math.min(i + 12, paths.length));
+        final valid = await Future.wait(
+          batch.map((path) async {
+            try {
+              return await FileSystemEntity.type(path) ==
+                  FileSystemEntityType.file;
+            } on FileSystemException {
+              return false;
+            }
+          }),
+        ).timeout(const Duration(seconds: 5));
+        for (var j = 0; j < batch.length; ++j) {
+          if (valid[j]) accepted.add(batch[j]);
+        }
+      }
+      if (!_canAcceptFiles(key)) return;
+      log.record(
+        LogEvent.drop,
+        count: accepted.length,
+        elapsedMs: watch.elapsedMilliseconds,
+      );
+      await receiveFiles(accepted);
+      if (accepted.length != paths.length) notice('已跳过文件夹或无法访问的文件');
+    } catch (error) {
+      log.failure(LogEvent.drop, error, elapsedMs: watch.elapsedMilliseconds);
+      if (mounted) problem('未能读取拖入的文件');
+    } finally {
+      if (mounted) setState(() => choosing = false);
+    }
+  }
+
+  Future<void> pick(bool images) async {
+    if (choosing ||
+        c.clearing ||
+        c.switching ||
+        _submitting ||
+        PlatformBridge.dialogActive) {
+      return;
+    }
+    final key = c.chatKey;
+    final client = c;
+    setState(() => choosing = true);
+    try {
+      final result = await PlatformBridge.chooseFiles(
+        client.systemLog,
+        media: images || client.burnMode,
+      );
+      if (!_canAcceptFiles(key)) {
+        await discardPickerFiles(result, client.home);
+        return;
+      }
       await receiveFiles(result);
     } on PlatformException catch (e) {
-      notice(e.message ?? '无法选择文件');
+      if (mounted && e.code != 'busy') problem('无法选择文件，请重试');
+    } catch (_) {
+      if (mounted) problem('无法打开系统文件窗口');
     } finally {
-      choosing = false;
-      if (mounted) refresh();
+      if (mounted) setState(() => choosing = false);
     }
   }
 
@@ -434,6 +509,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.privateVisible = null;
     c.showingNewest = null;
     c.onNotice = null;
+    c.systemLog.onProblem = null;
     c.onNewEntry = null;
     c.onRemoving = null;
     c.onSealing = null;
@@ -556,7 +632,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       showDeviceList();
       return;
     }
-    if (c.clearing || c.switching || _submitting) return;
+    if (c.clearing || c.switching || _submitting || choosing) return;
     if (editor.text.trim().isEmpty && sharedFiles.isEmpty) {
       if (c.desktop) inputFocus.requestFocus();
       return;
@@ -582,7 +658,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       if (!mounted || key != c.link.peerKey) return;
       editor.text = content + editor.text;
       editor.selection = TextSelection.collapsed(offset: editor.text.length);
-      notice(
+      c.systemLog.failure(LogEvent.send, e);
+      problem(
         e is FormatException
             ? e.message
             : e is LanException
@@ -1428,8 +1505,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   Future<void> folder() async {
     try {
       await PlatformBridge.call('openFolder', {'path': c.inbox.path});
-    } on PlatformException {
-      notice('无法打开接收目录');
+    } on PlatformException catch (error) {
+      if (!mounted || error.code == 'busy') return;
+      c.systemLog.failure(
+        LogEvent.open,
+        error,
+        native: error.details is int ? error.details as int : null,
+      );
+      problem('无法打开接收目录');
     }
   }
 }

@@ -139,6 +139,7 @@ internal class AirSubStorage(private val context: Context) {
 
         fun mime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext == "zip") return "application/zip"
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: "application/octet-stream"
         }

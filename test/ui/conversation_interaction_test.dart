@@ -14,6 +14,7 @@ import 'package:flutter/services.dart'
         LogicalKeyboardKey,
         MethodCall,
         MethodChannel,
+        PlatformException,
         StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -447,6 +448,62 @@ void main() {
     });
   }
 
+  testWidgets('Windows 选择器慢响应、取消、原生失败后保留输入并可继续添加', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(1460, 900);
+      final file = File(p.join(pc.home.path, '重新选择.txt'))
+        ..writeAsStringSync('data');
+      final picker = Completer<List<String>>();
+      int opens = 0;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+        if (call.method != 'pickFiles') return null;
+        opens++;
+        if (opens == 1) return picker.future;
+        if (opens == 2) {
+          throw PlatformException(
+            code: 'picker',
+            message: 'test-secret',
+            details: -2147024891,
+          );
+        }
+        return [file.path, file.path];
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: false));
+      await _advance(t, 12);
+      await t.enterText(find.byType(TextField), '不丢草稿');
+      await t.tap(find.byTooltip('添加图片或视频'));
+      await t.pump();
+      await t.tap(find.byTooltip('添加文件'));
+      await _advance(t);
+      expect(opens, 1);
+      expect(PlatformBridge.dialogActive, isTrue);
+      picker.complete([]);
+      await _advance(t);
+      expect(find.text('导出日志'), findsNothing);
+      expect(PlatformBridge.dialogActive, isFalse);
+      await t.tap(find.byTooltip('添加文件'));
+      await _advance(t);
+      expect(find.text('导出日志'), findsOneWidget);
+      expect(find.textContaining('test-secret'), findsNothing);
+      expect(PlatformBridge.dialogActive, isFalse);
+      await t.pump(const Duration(seconds: 9));
+      await _advance(t);
+      await t.tap(find.byTooltip('添加文件'));
+      await _advance(t);
+      expect(opens, 3);
+      expect(find.text('重新选择.txt'), findsOneWidget);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        '不丢草稿',
+      );
+      expect(phone.messages.length, 2);
+    });
+  });
+
   testWidgets('Windows 拖入先暂存，切换设备隔离草稿，点通知回到聊天且不自动发送', (t) async {
     await _paired(t, (pc, phone) async {
       final key = pc.chatKey!;
@@ -480,7 +537,8 @@ void main() {
       }
 
       await signal('foregroundChanged', true);
-      await signal('dropFiles', [doc.path]);
+      await signal('dropFiles', [pc.home.path, doc.path, doc.path]);
+      expect(find.textContaining('已跳过文件夹'), findsOneWidget);
       expect(find.text('工作文档.txt'), findsOneWidget);
       expect(pc.messages, hasLength(2));
       expect(pc.showingNewest!(), isTrue);

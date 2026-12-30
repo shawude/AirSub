@@ -128,7 +128,9 @@ extension _Messages on _Home {
                   ),
                   const SizedBox(height: 18),
                   OutlinedButton.icon(
-                    onPressed: () => pick(false),
+                    onPressed: choosing || _submitting
+                        ? null
+                        : () => pick(false),
                     icon: const Icon(Icons.folder_open),
                     label: Text(c.burnMode ? '选择图片或视频' : '选择文件'),
                   ),
@@ -597,14 +599,14 @@ extension _Messages on _Home {
   Future<void> save(Entry m) async {
     if (m.ephemeral || !c.messages.contains(m)) return;
     try {
-      if (await PlatformBridge.accepted('saveAs', {
-        'path': m.path!,
-        'name': m.fileName!,
-      })) {
+      if (await PlatformBridge.saveFile(c.systemLog, m.path!, m.fileName!)) {
         notice('文件已保存');
       }
     } on PlatformException catch (e) {
-      notice(e.message ?? '保存失败，请检查文件是否存在');
+      if (e.code == 'busy') return;
+      problem('保存失败，请检查文件和保存位置');
+    } catch (_) {
+      problem('系统无法打开保存窗口');
     }
   }
 
@@ -745,8 +747,14 @@ extension _Messages on _Home {
       if (!await PlatformBridge.accepted('openFile', {'path': m.path!})) {
         notice('没有可用的打开方式，请另存为');
       }
-    } on PlatformException {
-      notice('无法打开文件，请尝试另存为');
+    } on PlatformException catch (error) {
+      if (!mounted || error.code == 'busy') return;
+      c.systemLog.failure(
+        LogEvent.open,
+        error,
+        native: error.details is int ? error.details as int : null,
+      );
+      problem('无法打开文件，请尝试另存为');
     }
   }
 
@@ -1024,10 +1032,14 @@ extension _Messages on _Home {
             tool(
               '添加图片或视频',
               c.burnMode ? Icons.perm_media_outlined : Icons.image_outlined,
-              () => pick(true),
+              choosing || _submitting ? null : () => pick(true),
             ),
             if (!c.burnMode)
-              tool('添加文件', Icons.folder_outlined, () => pick(false)),
+              tool(
+                '添加文件',
+                Icons.folder_outlined,
+                choosing || _submitting ? null : () => pick(false),
+              ),
             if (tiny && parent != null)
               tool('取消回复', Icons.reply_rounded, () => c.chooseReply(null))
             else if (bounds.maxWidth >= (_canMergePhotos ? 285 : 246))

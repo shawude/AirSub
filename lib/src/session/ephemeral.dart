@@ -182,10 +182,16 @@ extension MessageLifecycle on TransferController {
         e.readAt != null ||
         !_live(e) ||
         e.peerKey == null ||
-        e.peerKey != link.peerKey) {
+        e.peerKey != chatKey) {
       return;
     }
-    final receipt = Receipt(e.id, e.peerKey!, type, now);
+    final receipt = Receipt(
+      e.id,
+      e.peerKey!,
+      type,
+      now,
+      member: e.group?.author,
+    );
     e.readAt = now;
     try {
       await library.changeWithReceipt(e, receipt);
@@ -208,15 +214,17 @@ extension MessageLifecycle on TransferController {
   }
 
   Receipt? get _nextReceipt {
-    if (_closed || _pending.isEmpty || !link.supportsReceipts) return null;
+    if (_closed || _pending.isEmpty) return null;
     return _pending.values
         .where(
-          (r) =>
-              r.peer == link.peerKey &&
-              (r.type == 'read' ||
-                  r.type == 'opened' ||
-                  r.type == 'burned' ||
-                  link.supportsActions),
+          (r) => r.member != null
+              ? link.groups.online(r.peer, r.member!)
+              : link.supportsReceipts &&
+                    r.peer == link.peerKey &&
+                    (r.type == 'read' ||
+                        r.type == 'opened' ||
+                        r.type == 'burned' ||
+                        link.supportsActions),
         )
         .firstOrNull;
   }
@@ -231,7 +239,14 @@ extension MessageLifecycle on TransferController {
       while (true) {
         final receipt = _nextReceipt;
         if (receipt == null) break;
-        if (receipt.peer == link.peerKey) {
+        if (receipt.member case final target?) {
+          await link.groups.markRead(
+            receipt.peer,
+            target,
+            receipt.id,
+            receipt.at,
+          );
+        } else if (receipt.peer == link.peerKey) {
           await link.sendReceipt(receipt.id, receipt.type, receipt.at);
         }
         if (_closed) return;
@@ -253,7 +268,7 @@ extension MessageLifecycle on TransferController {
   }
 
   Future<void> _handleReceipt(String id, String type, DateTime at) async {
-    final e = messages.lastWhereOrNull((m) => m.id == id);
+    final e = _thread(link.peerKey).lastWhereOrNull((m) => m.id == id);
     if (e == null ||
         !_live(e) ||
         e.peerKey != link.peerKey ||
@@ -379,6 +394,7 @@ extension MessageLifecycle on TransferController {
   }
 
   void _checkBurn(int seconds) {
+    if (_groupSelected) throw const LanException('阅后即焚仅用于私聊');
     if (seconds < 5 || seconds > 60) throw const FormatException('请选择 5～60 秒');
     if (!link.paired || link.peerKey == null) {
       throw const LanException('需要先完成配对');

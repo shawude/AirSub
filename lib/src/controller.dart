@@ -24,6 +24,7 @@ part 'session/outbox.dart';
 part 'session/retention.dart';
 part 'session/background.dart';
 part 'session/message_actions.dart';
+part 'session/groups.dart';
 
 class TransferController extends SessionEvents {
   TransferController({
@@ -50,14 +51,20 @@ class TransferController extends SessionEvents {
   late final frame = WindowFrame(desktop: desktop);
   final _threads = <String?, List<Entry>>{};
   final _drafts = <String, String>{};
+  final _groupWorkers = <(String, String), Future<void>>{};
+  final _groupTransfers = <(String, String), int>{};
+  final _groupUpdates = <Future<void>>{};
+  final _groupVersions = <String, int>{};
+  void Function(String key)? onGroupRetired;
+  bool _groupSelected = false;
   String? _chatKey;
-  String? get chatKey => _chatKey;
+  String? get chatKey => _chatKey ?? (ready ? link.peerKey : null);
   int unreadCount(String key) => (_threads[key] ?? const <Entry>[])
       .where(
         (e) => !e.mine && e.readAt == null && (e.canReceipt || e.ephemeral),
       )
       .length;
-  List<Entry> get messages => _thread(_chatKey);
+  List<Entry> get messages => _thread(chatKey);
   List<Entry> _thread(String? key) =>
       _threads.putIfAbsent(key, () => <Entry>[]);
   Iterable<Entry> get _allMessages => _threads.values.expand((items) => items);
@@ -85,6 +92,8 @@ class TransferController extends SessionEvents {
       !clearing &&
       _preparing == 0 &&
       _draining == null &&
+      _groupWorkers.isEmpty &&
+      _groupUpdates.isEmpty &&
       !_flushing &&
       _sealing.isEmpty &&
       _removals.isEmpty &&
@@ -104,21 +113,18 @@ class TransferController extends SessionEvents {
     }
   }
 
-  void _activatePeer() {
-    final key = link.peerKey;
+  void _activateChat(String? key, {bool group = false}) {
     if (_chatKey == key) return;
     _saveDraft();
-    final legacy = _chatKey == null && _drafts.isEmpty && !burnMode
+    final legacy = !group && _chatKey == null && _drafts.isEmpty && !burnMode
         ? draft
         : '';
     _chatKey = key;
+    _groupSelected = group;
     draft = key == null ? '' : _drafts[key] ?? legacy;
     replyTo = null;
     burnMode = false;
-    incoming.clear();
-    _rates.clear();
-    _clearTransferNotices();
-    if (key != null && _threads[null]?.isNotEmpty == true) {
+    if (!group && key != null && _threads[null]?.isNotEmpty == true) {
       final previous = _threads.remove(null)!;
       for (final entry in previous) {
         entry.peerKey = key;
@@ -127,18 +133,21 @@ class TransferController extends SessionEvents {
       messages.insertAll(0, previous);
     }
     onChatReset?.call();
+    unawaited(syncBackground());
     unawaited(savePrefs());
   }
 
   Future<void> selectDevice(String? key) async {
-    if (clearing || switching || key == link.peerKey) return;
+    if (clearing || switching || (key == link.peerKey && !_groupSelected)) {
+      return;
+    }
     switching = true;
     _refresh();
     try {
       await savePrefs();
       await Future.wait(_sealing.values.toList());
       await link.selectPeer(key);
-      _activatePeer();
+      _activateChat(link.peerKey);
     } finally {
       switching = false;
       _refresh();
@@ -180,9 +189,7 @@ class TransferController extends SessionEvents {
 
   Entry? referenced(String? id) => id == null
       ? null
-      : messages.lastWhereOrNull(
-          (e) => e.id == id && e.peerKey == link.peerKey,
-        );
+      : messages.lastWhereOrNull((e) => e.id == id && e.peerKey == chatKey);
 
   void chooseReply(Entry? entry) {
     replyTo = entry?.id;
@@ -190,6 +197,7 @@ class TransferController extends SessionEvents {
   }
 
   void setBurnMode(bool value, String draftText) {
+    if (value && _groupSelected) return;
     burnMode = value;
     draft = value ? '' : draftText;
     _refresh();
@@ -232,7 +240,9 @@ class TransferController extends SessionEvents {
     return true;
   }
 
-  final incoming = <String, (int, int)>{};
+  final _incoming = <String?, Map<String, (int, int)>>{};
+  Map<String, (int, int)> get incoming =>
+      _incoming.putIfAbsent(chatKey, () => {});
   bool ready = false,
       starting = false,
       paused = false,
@@ -277,11 +287,12 @@ class TransferController extends SessionEvents {
     dismiss: (key) =>
         unawaited(_notificationCall('dismissNotification', {'peer': key})),
   );
-  String get peer => link.peerName ?? '其他设备';
+  String get peer => currentGroup?.name ?? link.peerName ?? '其他设备';
   String get localIp => link.localIps.firstOrNull ?? '未连接网络';
   String get stateLabel {
     if (networkDenied) return '需要局域网权限';
     if (paused) return '已暂停连接';
+    if (currentGroup case final group?) return groupStatus(group);
     if (link.online) return '局域网直连';
     if (!link.paired && link.qrRequest) return '请确认扫码配对';
     if (link.code != null) return '请核对配对码';
@@ -361,6 +372,10 @@ class TransferController extends SessionEvents {
       vault: vault,
       avatar: avatar,
       onReceipt: _handleReceipt,
+      onGroupMessage: _receiveGroup,
+      onGroupRead: _groupRead,
+      onGroupProgress: _groupProgress,
+      onGroupsChanged: _groupsChanged,
       name: name,
       home: home,
       inbox: inbox,
@@ -376,9 +391,12 @@ class TransferController extends SessionEvents {
       onProgress: _progress,
       hasMessage: _seen.contains,
     );
-    if (vault != null) await link.prepareStorage();
+    await link.prepareStorage();
+    _groupVersions.addEntries(groups.map((g) => MapEntry(g.key, g.revision)));
+    _groupSelected = _groupVersions.containsKey(_chatKey);
     await checkRetention();
     await _restoreLifecycle();
+    await _reconcileGroupQueues();
     ready = true;
   }
 
@@ -468,6 +486,20 @@ class TransferController extends SessionEvents {
   }
 
   Future<void> forget() async {
+    if (_groupSelected) throw const LanException('请从设备列表选择要解除配对的设备');
+    if (switching || clearing) return;
+    switching = true;
+    _refresh();
+    try {
+      if (chatKey case final key?) await link.groups.prepareUnpair(key);
+      await _forgetDevice();
+    } finally {
+      switching = false;
+      _refresh();
+    }
+  }
+
+  Future<void> _forgetDevice() async {
     replyTo = null;
     burnMode = false;
     if (chatKey case final key?) alerts.clear(key);
@@ -487,7 +519,7 @@ class TransferController extends SessionEvents {
     draft = '';
     _drafts.remove(_chatKey);
     await link.forget();
-    _activatePeer();
+    _activateChat(link.peerKey);
     await start();
   }
 
@@ -616,12 +648,20 @@ class TransferController extends SessionEvents {
 
   void _changed() {
     if (_closed) return;
-    if (link.running || link.paired) _activatePeer();
+    if (!_groupSelected && (link.running || link.paired)) {
+      _activateChat(link.peerKey);
+    }
     unawaited(syncBackground());
-    if (!link.online) {
-      incoming.clear();
-      _rates.clear();
-      _clearTransferNotices();
+    if (!link.online && _wasOnline) {
+      for (final key
+          in _incoming.keys
+              .where((k) => !_groupVersions.containsKey(k))
+              .toList()) {
+        for (final id in _incoming.remove(key)!.keys) {
+          _rates.remove(id);
+          _finishTransferNotice(id);
+        }
+      }
     }
     final request = link.qrRequest ? 'scan' : link.code;
     if (request != null && request != _lastPairCode && !foreground) {
@@ -662,12 +702,16 @@ class TransferController extends SessionEvents {
     }
   }
 
-  Future<void> _receive(LanMessage raw) async {
+  Future<void> _receive(
+    LanMessage raw, {
+    LanGroup? room,
+    GroupMember? author,
+  }) async {
     if (clearing) throw const LanException('正在清理本机记录');
     if (_seen.contains(raw.id)) return;
     final now = DateTime.now();
-    final key = link.peerKey;
-    final sender = peer;
+    final key = room?.key ?? link.peerKey;
+    final sender = room?.name ?? link.peerName ?? '其他设备';
     if (key == null) throw const LanException('未配对的设备');
     final burn = raw.burnSeconds > 0;
     final image = raw.path != null;
@@ -692,7 +736,10 @@ class TransferController extends SessionEvents {
       date: raw.sentAt ?? now,
       storedAt: now,
       peerKey: key,
-      canReceipt: link.supportsReceipts,
+      group: author == null
+          ? null
+          : GroupDelivery(author.id, link.groups.nameOf(author), const []),
+      canReceipt: room != null || link.supportsReceipts,
       burnSeconds: raw.burnSeconds,
       imageOnly: burn && image && !raw.video,
       videoOnly: burn && raw.video,
@@ -710,10 +757,10 @@ class TransferController extends SessionEvents {
     _seen.add(m.id);
     _thread(key).add(m);
     if (!_closed && notifications && !loopback) alerts.receive(m, sender);
-    if (key != _chatKey || _closed) return;
-    incoming.remove(m.id);
+    if (_closed) return;
+    _incoming[key]?.remove(m.id);
     notifyListeners();
-    onNewEntry?.call([m]);
+    if (key == _chatKey) onNewEntry?.call([m]);
   }
 
   void _clearTransferNotices() {
@@ -728,7 +775,13 @@ class TransferController extends SessionEvents {
     }
   }
 
-  void _androidProgress(String id, int bytes, int total, bool sending) {
+  void _androidProgress(
+    String id,
+    int bytes,
+    int total,
+    bool sending,
+    String? key,
+  ) {
     if (!Platform.isAndroid ||
         loopback ||
         !notifications ||
@@ -749,7 +802,7 @@ class TransferController extends SessionEvents {
     unawaited(
       _notificationCall('transferProgress', {
         'id': id,
-        'peer': chatKey ?? '',
+        'peer': key ?? '',
         'title': '同频 · 正在$label',
         'percent': percent,
         'detail':
@@ -758,9 +811,11 @@ class TransferController extends SessionEvents {
     );
   }
 
-  void _progress(String id, int bytes, int total) {
+  void _progress(String id, int bytes, int total, {String? room}) {
     if (_closed) return;
-    final sending = messages.lastWhereOrNull((m) => m.id == id && m.mine);
+    final key = room ?? link.peerKey;
+    final incoming = _incoming.putIfAbsent(key, () => {});
+    final sending = _thread(key).lastWhereOrNull((m) => m.id == id && m.mine);
     if (sending != null) {
       sending.transferred = bytes;
     } else if (bytes < 0 || bytes >= total) {
@@ -775,7 +830,7 @@ class TransferController extends SessionEvents {
     } else if (_rates[id] case (final clock, final rate)) {
       rate.sample(bytes, clock.elapsedMicroseconds);
     }
-    _androidProgress(id, bytes, total, sending != null);
+    _androidProgress(id, bytes, total, sending != null, key);
     // The transport already limits samples per direction to one every 90 ms.
     notifyListeners();
   }
@@ -785,10 +840,11 @@ class TransferController extends SessionEvents {
     _draining = Completer<void>();
     try {
       while (link.online && _closing == null && !_closed && !switching) {
-        final e = messages
+        final e = _thread(link.peerKey)
             .where(
               (m) =>
                   m.mine &&
+                  m.group == null &&
                   m.delivery == Delivery.queued &&
                   !_removals.containsKey(m.id),
             )
@@ -896,12 +952,13 @@ class TransferController extends SessionEvents {
       return;
     }
     e.delivery = Delivery.cancelled;
-    link.cancel(e.id);
+    _cancelTransfer(e);
     notifyListeners();
     await library.save(e);
   }
 
   Future<void> retry(Entry e) async {
+    if (e.group != null) return _retryGroup(e);
     if (!link.paired || !_live(e)) return;
     if (e.peerKey != null && e.peerKey != link.peerKey) {
       onNotice?.call('配对已变更，请重新发送。');
@@ -987,7 +1044,7 @@ class TransferController extends SessionEvents {
       for (final e in targets) {
         if (e.active) {
           e.delivery = Delivery.cancelled;
-          if (e.peerKey == link.peerKey) link.cancel(e.id);
+          _cancelTransfer(e);
         }
       }
       await library.removeEntries(targets.map((e) => e.id), events);
@@ -1063,7 +1120,7 @@ class TransferController extends SessionEvents {
     _expiry.remove(e.id)?.cancel();
     if (e.active) {
       e.delivery = Delivery.cancelled;
-      link.cancel(e.id);
+      _cancelTransfer(e);
     }
     if (forBoth) {
       final r = Receipt(e.id, e.peerKey!, 'deleted', DateTime.now());
@@ -1130,6 +1187,8 @@ class TransferController extends SessionEvents {
     _saveDraft();
     await library.writePrefs(_profile());
     await link.stop();
+    await Future.wait(_groupWorkers.values.toList());
+    await Future.wait(_groupUpdates.toList());
     await Future.wait(_releasingVideo.values.toList());
     // An ACK or disconnect can finish while the last outbox update is pending.
     await _draining?.future;

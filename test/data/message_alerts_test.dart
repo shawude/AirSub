@@ -49,6 +49,31 @@ void main() {
     expect(alerts.has('A'), isFalse);
   });
 
+  testWidgets('群通知按会话合并，只有开启预览后才展示发言人和正文', (t) async {
+    final first = Entry(
+      id: 'm1',
+      mine: false,
+      date: DateTime(2026),
+      peerKey: 'group',
+      text: '西门集合',
+      group: GroupDelivery('member', '手机', const []),
+    );
+    alerts.receive(first, '周末徒步');
+    await t.pump(const Duration(milliseconds: 600));
+    expect(shown.single.title, '周末徒步');
+    expect(shown.single.body, '收到一条新消息');
+    alerts.clear('group');
+    previews = true;
+    alerts.receive(first, '周末徒步');
+    await t.pump(const Duration(milliseconds: 600));
+    expect(shown.last.body, '手机 · 西门集合');
+    alerts.receive(incoming('m2', key: 'group'), '周末徒步');
+    await t.pump(const Duration(milliseconds: 600));
+    expect(shown.last.peer, 'group');
+    expect(shown.last.body, '收到 2 条新消息');
+    alerts.clearAll();
+  });
+
   testWidgets('按设备合并，连发时静音更新，阅读后仅撤回对应会话', (t) async {
     alerts.receive(incoming('1'), '电脑');
     alerts.receive(incoming('2', file: '草稿.txt'), '电脑');

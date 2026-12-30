@@ -80,7 +80,10 @@ class MessageAlerts {
     } else if (last.ephemeral) {
       body = '收到一条阅后即焚消息';
     } else if (preview()) {
-      final value = last.text ?? '文件 · ${last.fileName}';
+      final content = last.text ?? '文件 · ${last.fileName}';
+      final value = last.group == null
+          ? content
+          : '${last.group!.authorName} · $content';
       final clean = value.replaceAll(RegExp(r'[\s\x00-\x1f\x7f]+'), ' ').trim();
       body =
           String.fromCharCodes(clean.runes.take(90)) +

@@ -10,6 +10,7 @@ import 'local_vault.dart';
 import 'photo_group.dart';
 
 part 'protected_database.dart';
+part 'group_delivery.dart';
 
 enum Delivery { queued, sending, sent, failed, cancelled }
 
@@ -41,11 +42,13 @@ String fullTimestamp(DateTime instant) {
 }
 
 class Receipt {
-  const Receipt(this.id, this.peer, this.type, this.at);
+  const Receipt(this.id, this.peer, this.type, this.at, {this.member});
   final String id, peer, type;
+  final String? member;
   final DateTime at;
   Map<String, Object?> toMap() => {
     'peer': peer,
+    'member': ?member,
     'type': type,
     'at': at.millisecondsSinceEpoch,
   };
@@ -54,6 +57,7 @@ class Receipt {
     map['peer'] as String,
     map['type'] as String,
     DateTime.fromMillisecondsSinceEpoch(map['at'] as int),
+    member: map['member'] as String?,
   );
 }
 
@@ -102,6 +106,7 @@ class Entry {
     this.delivery = Delivery.sent,
     this.note,
     this.peerKey,
+    this.group,
     this.replyTo,
     this.photoGroup,
     this.burnSeconds = 0,
@@ -116,6 +121,7 @@ class Entry {
   final DateTime date;
   final DateTime storedAt;
   String? peerKey;
+  final GroupDelivery? group;
   final String? replyTo;
   final PhotoGroup? photoGroup;
   final String? text, fileName;
@@ -138,22 +144,25 @@ class Entry {
   bool get active =>
       delivery == Delivery.sending || delivery == Delivery.queued;
   String get preview => ephemeral ? '阅后即焚' : text ?? fileName ?? '文件';
-  String get status => switch (delivery) {
-    Delivery.queued => '等待连接',
-    Delivery.sending =>
-      size > 0
-          ? '已传 ${(transferred * 100 / size).clamp(0, 100).round()}%'
-          : '发送中',
-    Delivery.sent => mine ? (readAt == null ? '已送达' : '已读') : '已接收',
-    Delivery.failed => note ?? '传输失败',
-    Delivery.cancelled => '已取消',
-  };
+  String get status => group != null && mine
+      ? group!.status(this)
+      : switch (delivery) {
+          Delivery.queued => '等待连接',
+          Delivery.sending =>
+            size > 0
+                ? '已传 ${(transferred * 100 / size).clamp(0, 100).round()}%'
+                : '发送中',
+          Delivery.sent => mine ? (readAt == null ? '已送达' : '已读') : '已接收',
+          Delivery.failed => note ?? '传输失败',
+          Delivery.cancelled => '已取消',
+        };
   Map<String, Object?> toMap() => {
     'mine': mine,
     'date': date.millisecondsSinceEpoch,
     'text': ephemeral ? null : text,
     'storedAt': storedAt.microsecondsSinceEpoch,
     'peer': peerKey,
+    'group': ?group?.toMap(),
     if (replyTo != null) 'replyTo': replyTo,
     if (picture) 'photos': ?photoGroup?.toMap(),
     'burn': burnSeconds,
@@ -176,6 +185,9 @@ class Entry {
       date: DateTime.fromMillisecondsSinceEpoch(v['date'] as int),
       text: v['text'] as String?,
       peerKey: v['peer'] as String?,
+      group: v['group'] == null
+          ? null
+          : GroupDelivery.from(v['group'] as Map<String, Object?>),
       replyTo: v['replyTo'] as String?,
       photoGroup: PhotoGroup.parse(v['photos']),
       burnSeconds: (v['burn'] as int?) ?? 0,
@@ -383,6 +395,7 @@ class Library {
       final current = await row.get(tx);
       if (current?['type'] == r.type &&
           current?['peer'] == r.peer &&
+          current?['member'] == r.member &&
           current?['at'] == r.at.millisecondsSinceEpoch) {
         await row.delete(tx);
       }

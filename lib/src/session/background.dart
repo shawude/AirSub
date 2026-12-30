@@ -5,7 +5,7 @@ extension BackgroundConnection on TransferController {
       supportsResident &&
       keepConnected &&
       !paused &&
-      link.paired &&
+      (link.paired || groups.isNotEmpty) &&
       link.running;
 
   /// A yes/no decision is remembered even on first launch without a pairing.
@@ -32,8 +32,10 @@ extension BackgroundConnection on TransferController {
 
   Future<void> syncBackground({bool force = false}) {
     if (desktop || loopback || !Platform.isAndroid) return Future.value();
-    final desired = (!_closed && canKeepSession) ? link.peerKey : null;
-    final online = desired != null && link.online;
+    final desired = (!_closed && canKeepSession)
+        ? chatKey ?? link.peerKey ?? groups.firstOrNull?.key
+        : null;
+    final online = desired != null && chatOnline;
     final state = (desired, online);
     if (!force && state == _requestedBackground) return _residentUpdates;
     if (desired != null && !foreground && !residentActive) {

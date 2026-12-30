@@ -84,6 +84,9 @@ extension LocalRetention on TransferController {
         starting ||
         switching ||
         _draining != null ||
+        _groupWorkers.isNotEmpty ||
+        _groupUpdates.isNotEmpty ||
+        link.groups.busy ||
         _flushing ||
         _preparing > 0 ||
         incoming.isNotEmpty ||
@@ -103,6 +106,7 @@ extension LocalRetention on TransferController {
       _armCleanup(retry: _sweepPending || overdue);
       _refresh();
       if (!_closed && link.online) unawaited(_drain());
+      _drainGroups();
     });
     return _cleanupTask!;
   }
@@ -142,6 +146,7 @@ extension LocalRetention on TransferController {
           await closeVideo(e);
         }
         _threads.clear();
+        _incoming.clear();
         _drafts.clear();
         draft = '';
         replyTo = null;

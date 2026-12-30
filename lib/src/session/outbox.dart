@@ -85,8 +85,13 @@ extension ComposerOutbox on TransferController {
   }) async {
     final text = content.trim();
     if (text.isEmpty && paths.isEmpty) return;
-    final key = link.peerKey;
-    if (key == null || !link.paired) throw const LanException('请先配对设备');
+    final key = chatKey;
+    final room = currentGroup;
+    if (room != null && room.others.isEmpty) {
+      throw const LanException('请先邀请群成员');
+    }
+    if (room != null && seconds != 0) throw const LanException('阅后即焚仅用于私聊');
+    if (key == null || !hasChat) throw const LanException('请先配对设备');
     if (switching) throw const LanException('正在切换设备');
     final parent = replyTo;
     final burn = seconds != 0;
@@ -95,6 +100,9 @@ extension ComposerOutbox on TransferController {
       throw const FormatException('文字过长，请分次发送');
     }
     final entries = <Entry>[];
+    GroupDelivery? audience() => room == null
+        ? null
+        : GroupDelivery(room.me, name, room.others.map((m) => m.id));
     final photoCount = burn || !mergePhotos
         ? 0
         : paths.where(isPhotoName).length;
@@ -108,7 +116,7 @@ extension ComposerOutbox on TransferController {
     DateTime nextTime() => now.add(Duration(microseconds: entries.length));
     try {
       if (text.isNotEmpty) {
-        final id = newId();
+        final id = room?.messageId() ?? newId();
         File? file;
         if (burn) {
           file = await _privateFile('.txt');
@@ -121,6 +129,7 @@ extension ComposerOutbox on TransferController {
             mine: true,
             date: nextTime(),
             peerKey: key,
+            group: audience(),
             replyTo: parent,
             text: burn ? null : text,
             path: file?.path,
@@ -130,7 +139,7 @@ extension ComposerOutbox on TransferController {
         );
       }
       for (final path in paths) {
-        if (switching || link.peerKey != key) {
+        if (switching || chatKey != key) {
           throw const LanException('设备已切换，消息未发送');
         }
         final name = p.basename(path);
@@ -139,7 +148,7 @@ extension ComposerOutbox on TransferController {
         if (stat.type != FileSystemEntityType.file) {
           throw FormatException('无法读取「$name」，请移除或重新选择');
         }
-        final id = newId();
+        final id = room?.messageId() ?? newId();
         var file = src;
         var image = false;
         if (burn || !desktop) {
@@ -180,6 +189,7 @@ extension ComposerOutbox on TransferController {
             mine: true,
             date: nextTime(),
             peerKey: key,
+            group: audience(),
             replyTo: entries.isEmpty ? parent : null,
             path: file.path,
             fileName: burn ? null : name,
@@ -221,21 +231,32 @@ extension ComposerOutbox on TransferController {
   }
 
   Future<void> _queueAll(List<Entry> entries) async {
-    if (!link.paired) throw const LanException('请先配对设备');
-    if (clearing ||
-        switching ||
-        entries.first.peerKey != link.peerKey ||
-        _closed) {
+    if (!hasChat) throw const LanException('请先配对设备');
+    final room = currentGroup;
+    if (room != null &&
+        (entries.first.group?.author != room.me ||
+            entries.first.group!.recipients.keys.any(
+              (id) => room.member(id) == null,
+            ))) {
+      throw const LanException('群成员已变更，请核对后重新发送');
+    }
+    if (clearing || switching || entries.first.peerKey != chatKey || _closed) {
       throw const LanException('设备已切换，消息未发送');
     }
     final rows = messages;
     await library.saveBatch(entries);
     _seen.addAll(entries.map((m) => m.id));
     rows.addAll(entries);
+    if (room != null) {
+      if (link.groups.find(room.key) != room) {
+        _trackGroupUpdate(_reconcileGroupQueues());
+      }
+      _drainGroups();
+    }
     if (!identical(rows, messages) || _closed) return;
     if (replyTo == entries.first.replyTo) replyTo = null;
     _refresh();
     onNewEntry?.call(entries);
-    unawaited(_drain());
+    if (room == null) unawaited(_drain());
   }
 }

@@ -142,7 +142,6 @@ class _Store {
 
   Future<void> upgrade() => _change(() async {
     if (_prepared) return;
-    await folder.create(recursive: true);
     for (final label in ['local', 'paired', 'groups']) {
       final protected = File(p.join(folder.path, '$label.vault'));
       if (vault == null) {
@@ -176,6 +175,9 @@ class _Store {
     if (await file.exists()) {
       data = await _read(file);
     } else {
+      // Inspecting saved groups before startup must not create a link
+      // directory on a profile that has never opened a listener.
+      await folder.create(recursive: true);
       final pem = await Isolate.run(_generatePem);
       await _save(file, pem);
       data = pem;

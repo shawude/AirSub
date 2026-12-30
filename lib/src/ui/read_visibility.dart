@@ -153,57 +153,59 @@ class _ExitRow {
 
 extension _Exits on _Home {
   void stageRemoval(Entry e, int index) {
-    if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
+    if (e.ephemeral ||
+        (e.photoGroup != null && !selecting && page == 0) ||
+        !mounted ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
     if (page != 0 || searching) {
-      if (!e.ephemeral) {
-        final originContext = _collectionKeys.remove(e.id);
-        final row = originContext?.mounted == true
-            ? originContext!.findRenderObject()
-            : null;
-        if (row is RenderBox && row.attached && row.hasSize) {
-          final overlay = Overlay.of(context);
-          final origin = row.localToGlobal(
-            Offset.zero,
-            ancestor: overlay.context.findRenderObject(),
-          );
-          final size = row.size;
-          final label = e.preview;
-          late OverlayEntry layer;
-          layer = OverlayEntry(
-            builder: (ctx) => Positioned(
-              left: origin.dx,
-              top: origin.dy,
-              width: size.width,
-              height: size.height,
-              child: IgnorePointer(
-                child: RemovalEffect(
-                  burn: false,
-                  mine: e.mine,
-                  onFinished: () {
-                    if (layer.mounted) layer.remove();
-                  },
-                  child: Material(
-                    color: ctx.paper,
-                    child: ListTile(
-                      leading: Icon(
-                        e.text == null
-                            ? Icons.insert_drive_file_outlined
-                            : Icons.content_paste,
-                      ),
-                      title: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(fullTimestamp(e.date)),
+      final originContext = _collectionKeys.remove(e.id);
+      final row = originContext?.mounted == true
+          ? originContext!.findRenderObject()
+          : null;
+      if (row is RenderBox && row.attached && row.hasSize) {
+        final overlay = Overlay.of(context);
+        final origin = row.localToGlobal(
+          Offset.zero,
+          ancestor: overlay.context.findRenderObject(),
+        );
+        final size = row.size;
+        final label = e.preview;
+        late OverlayEntry layer;
+        layer = OverlayEntry(
+          builder: (ctx) => Positioned(
+            left: origin.dx,
+            top: origin.dy,
+            width: size.width,
+            height: size.height,
+            child: IgnorePointer(
+              child: RemovalEffect(
+                mine: e.mine,
+                onFinished: () {
+                  if (layer.mounted) layer.remove();
+                },
+                child: Material(
+                  color: ctx.paper,
+                  child: ListTile(
+                    leading: Icon(
+                      e.text == null
+                          ? Icons.insert_drive_file_outlined
+                          : Icons.content_paste,
                     ),
+                    title: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(fullTimestamp(e.date)),
                   ),
                 ),
               ),
             ),
-          );
-          overlay.insert(layer);
-        }
+          ),
+        );
+        overlay.insert(layer);
       }
       return;
     }
@@ -233,13 +235,12 @@ extension _Exits on _Home {
     refresh();
   }
 
-  // Keep the exact row dimensions and bubble origin. Only the sealed cover
-  // is in the list during private-message removal, never its payload.
+  // Keep the ordinary bubble in place while its neighbours move together.
   Widget closingRow(Entry e, Widget row) {
     return TweenAnimationBuilder<double>(
       key: ValueKey(e.id),
       tween: Tween(begin: 0, end: 1),
-      duration: _duration(context, e.ephemeral ? 470 : 270),
+      duration: _duration(context, 270),
       builder: (ctx, t, child) => ClipRect(
         child: Align(
           alignment: Alignment.bottomCenter,

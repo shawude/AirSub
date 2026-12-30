@@ -130,26 +130,6 @@ Future<Uint8List> _avatarPng(String path) async {
   }
 }
 
-// Android's picker creates one private cache subdirectory per selected URI.
-// Do not touch the user's source file or another selection's directory.
-Future<void> _discardAvatarPicks(List<String> paths, Directory home) async {
-  if (!Platform.isAndroid) return;
-  final roots = {
-    p.join(Directory.systemTemp.path, 'airsub-picks'),
-    p.join(home.parent.parent.path, 'cache', 'airsub-picks'),
-  };
-  for (final path in paths) {
-    final file = File(p.normalize(path));
-    if (!roots.contains(file.parent.parent.path)) continue;
-    try {
-      await file.delete();
-      await file.parent.delete();
-    } on FileSystemException {
-      // Android can evict staged files at any time.
-    }
-  }
-}
-
 class _ProfileEditor extends StatefulWidget {
   const _ProfileEditor({
     required this.controller,
@@ -212,7 +192,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     } catch (_) {
       _error = '无法读取图片，请选择有效的 PNG 或 JPEG 图片。';
     } finally {
-      await _discardAvatarPicks(files, home);
+      await discardPickerFiles(files, home);
       if (mounted) {
         setState(() => _busy = false);
         widget.onPicking(false);

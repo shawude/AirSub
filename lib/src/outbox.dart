@@ -1,0 +1,211 @@
+part of 'controller.dart';
+
+// Only Android's own URI imports are disposable. A drag from Explorer and a
+// path from any other directory always belong to the user.
+bool _pickerFile(File file, Directory home) {
+  if (!Platform.isAndroid) return false;
+  final parent = file.parent;
+  return (parent.parent.path ==
+              p.join(Directory.systemTemp.path, 'airsub-picks') ||
+          parent.parent.path ==
+              p.join(home.parent.parent.path, 'cache', 'airsub-picks')) &&
+      RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$')
+          .hasMatch(p.basename(parent.path));
+}
+
+Future<void> discardPickerFiles(Iterable<String> paths, Directory home) async {
+  if (!Platform.isAndroid) return;
+  for (final path in paths) {
+    final file = File(p.normalize(path));
+    if (!_pickerFile(file, home)) continue;
+    try {
+      if (await file.exists()) await file.delete();
+      await file.parent.delete();
+    } on FileSystemException {
+      // The system may already have evicted this cache entry.
+    }
+  }
+}
+
+extension ComposerOutbox on TransferController {
+  Future<void> enqueueText(String text) => enqueueBatch(text, const []);
+  Future<void> enqueueFile(String filePath) => enqueueBatch('', [filePath]);
+
+  Future<void> enqueueBurnText(String content, {int seconds = 10}) async {
+    _checkBurn(seconds);
+    if (content.trim().isEmpty) throw const FormatException('请输入文字');
+    await _prepareBatch(content, const [], seconds);
+  }
+
+  Future<void> enqueueBurnMedia(String source, {required int seconds}) async {
+    _checkBurn(seconds);
+    await _prepareBatch('', [source], seconds);
+  }
+
+  /// Nothing is sent until the complete, ordered batch is ready and durable.
+  /// A failed selection can be corrected and retried without duplicates.
+  Future<void> enqueueBatch(
+    String text,
+    List<String> paths, {
+    bool mergePhotos = true,
+  }) => _prepareBatch(
+    text,
+    List.of(paths),
+    burnMode ? burnDuration : 0,
+    mergePhotos: mergePhotos,
+  );
+
+  Future<void> _prepareBatch(
+    String content,
+    List<String> paths,
+    int seconds, {
+    bool mergePhotos = true,
+  }) async {
+    final text = content.trim();
+    if (text.isEmpty && paths.isEmpty) return;
+    final key = link.peerKey;
+    if (key == null || !link.paired) throw const LanException('请先配对设备');
+    if (switching) throw const LanException('正在切换设备');
+    final parent = replyTo;
+    final burn = seconds != 0;
+    if (burn) _checkBurn(seconds);
+    if (utf8.encode(text).length > 60000) {
+      throw const FormatException('文字过长，请分次发送');
+    }
+    final entries = <Entry>[];
+    final photoCount = burn || !mergePhotos
+        ? 0
+        : paths.where(isPhotoName).length;
+    final group = photoCount >= PhotoGroup.minimum ? newId() : null;
+    var photoIndex = 0;
+    // Key is always a new app-owned file. A non-null value is its original
+    // picker cache location, to be restored if the transaction fails.
+    final owned = <File, File?>{};
+    final folders = <Directory>[];
+    final now = DateTime.now();
+    DateTime nextTime() => now.add(Duration(microseconds: entries.length));
+    try {
+      if (text.isNotEmpty) {
+        File? file;
+        if (burn) {
+          file = await _privateFile('.txt');
+          owned[file] = null;
+          await file.writeAsString(text, flush: true);
+        }
+        entries.add(
+          Entry(
+            id: newId(),
+            mine: true,
+            date: nextTime(),
+            peerKey: key,
+            replyTo: parent,
+            text: burn ? null : text,
+            path: file?.path,
+            burnSeconds: seconds,
+            delivery: Delivery.queued,
+          ),
+        );
+      }
+      for (final path in paths) {
+        if (switching || link.peerKey != key) {
+          throw const LanException('设备已切换，消息未发送');
+        }
+        final name = p.basename(path);
+        final src = File(path);
+        final stat = await src.stat();
+        if (stat.type != FileSystemEntityType.file) {
+          throw FormatException('无法读取「$name」，请移除或重新选择');
+        }
+        final id = newId();
+        var file = src;
+        var image = false;
+        if (burn || !desktop) {
+          if (burn) {
+            image = await _validateBurnMedia(path);
+            file = await _privateFile(p.extension(path).toLowerCase());
+          } else {
+            final folder = await Directory(p.join(home.path, 'outbox', id))
+                .create(recursive: true);
+            folders.add(folder);
+            file = File(p.join(folder.path, name));
+          }
+          owned[file] = null;
+          if (_pickerFile(src, home)) {
+            // Imported URIs are already private copies on the same volume.
+            // Moving one into its final directory avoids another full read
+            // and write, including large disappearing videos.
+            try {
+              await src.rename(file.path);
+              owned[file] = src;
+            } on FileSystemException {
+              // Fall back to a copy on a different mount.
+            }
+          }
+          if (owned[file] == null) await src.copy(file.path);
+        } else {
+          // Detect locked or unreadable sources before committing any siblings.
+          final handle = await src.open();
+          await handle.close();
+        }
+        entries.add(
+          Entry(
+            id: id,
+            mine: true,
+            date: nextTime(),
+            peerKey: key,
+            replyTo: entries.isEmpty ? parent : null,
+            path: file.path,
+            fileName: burn ? null : name,
+            photoGroup: group != null && isPhotoName(name)
+                ? PhotoGroup(group, photoIndex++, photoCount)
+                : null,
+            size: await file.length(),
+            burnSeconds: seconds,
+            imageOnly: image,
+            videoOnly: burn && !image,
+            delivery: Delivery.queued,
+          ),
+        );
+      }
+      await _queueAll(entries);
+    } catch (_) {
+      for (final pair in owned.entries) {
+        try {
+          final original = pair.value;
+          if (original != null) {
+            await pair.key.rename(original.path);
+          } else {
+            await pair.key.delete();
+          }
+        } on FileSystemException {
+          // Keep the original failure and never delete a source on rollback.
+        }
+      }
+      for (final folder in folders) {
+        try {
+          await folder.delete();
+        } on FileSystemException {
+          // Never recursively delete a directory that may still hold a draft.
+        }
+      }
+      rethrow;
+    }
+    await discardPickerFiles(paths, home);
+  }
+
+  Future<void> _queueAll(List<Entry> entries) async {
+    if (!link.paired) throw const LanException('请先配对设备');
+    if (switching || entries.first.peerKey != link.peerKey || _closed) {
+      throw const LanException('设备已切换，消息未发送');
+    }
+    final rows = messages;
+    await library.saveBatch(entries);
+    _seen.addAll(entries.map((m) => m.id));
+    rows.addAll(entries);
+    if (!identical(rows, messages) || _closed) return;
+    if (replyTo == entries.first.replyTo) replyTo = null;
+    _refresh();
+    onNewEntry?.call(entries);
+    unawaited(_drain());
+  }
+}

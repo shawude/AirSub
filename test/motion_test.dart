@@ -49,6 +49,8 @@ class _Memory extends Fake implements Library {
   @override
   Future<void> save(Entry e) async {}
   @override
+  Future<void> saveBatch(List<Entry> entries) async {}
+  @override
   Future<void> remove(Entry e) async {}
   @override
   Future<void> changeWithReceipt(
@@ -367,11 +369,15 @@ void main() {
           await c.delete(e);
           await t.pump();
           expect(c.messages.contains(e), isFalse);
+          if (e.ephemeral) {
+            expect(target, findsNothing);
+            expect(find.byType(RemovalEffect), findsNothing);
+            await t.pump(const Duration(milliseconds: 16));
+            expect(target, findsNothing);
+            continue;
+          }
           expect(t.getRect(target), rect);
-          expect(
-            t.widget<RemovalEffect>(find.byType(RemovalEffect)).burn,
-            e.ephemeral,
-          );
+          expect(find.byType(RemovalEffect), findsOneWidget);
           await t.pump(const Duration(milliseconds: 120));
           expect(target, findsOneWidget);
           await settleMotion();

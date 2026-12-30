@@ -19,34 +19,19 @@ extension _Messages on _Home {
     }
   }
 
-  Widget pendingFiles() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: ListTile(
-      title: Text('待发送  ${sharedFiles.length} 个文件'),
-      leading: IconButton(
-        tooltip: '移除',
-        onPressed: () {
-          sharedFiles.clear();
-          refresh();
-        },
-        icon: const Icon(Icons.close),
-      ),
-      trailing: FilledButton(
-        onPressed: c.link.paired
-            ? () {
-                final files = List.of(sharedFiles);
-                sharedFiles.clear();
-                refresh();
-                unawaited(receiveFiles(files));
-              }
-            : null,
-        child: const Text('确认发送'),
-      ),
-    ),
-  );
+  String _rateSuffix(String id) {
+    final bytes = c.transferRate(id);
+    return bytes == 0 ? '' : ' · ${formatSize(bytes)}/s';
+  }
+
   Widget incomingBar() {
     final job = c.incoming.entries.first;
     final (received, total) = job.value;
+    final speed = c.transferRate(job.key);
+    const metric = TextStyle(
+      fontSize: 12,
+      fontFeatures: [ui.FontFeature.tabularFigures()],
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
       child: Row(
@@ -57,9 +42,23 @@ extension _Messages on _Home {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '正在接收   ${formatSize(received)} / ${formatSize(total)}',
-                  style: const TextStyle(fontSize: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FittedBox(
+                        alignment: Alignment.centerLeft,
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '接收中  ${formatSize(received)} / ${formatSize(total)}',
+                          style: metric,
+                        ),
+                      ),
+                    ),
+                    if (speed > 0) ...[
+                      const SizedBox(width: 8),
+                      Text('${formatSize(speed)}/s', style: metric),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 5),
                 _Meter(key: ValueKey(job.key), bytes: received, total: total),
@@ -77,12 +76,21 @@ extension _Messages on _Home {
   }
 
   Widget conversation({double reserve = 0}) {
-    final entries = _leaving.isEmpty ? c.messages : List<Entry>.of(c.messages);
+    final source = _leaving.isEmpty ? c.messages : List<Entry>.of(c.messages);
     for (final exit
         in _leaving.values.toList()
           ..sort((a, b) => a.index.compareTo(b.index))) {
-      entries.insert(exit.index.clamp(0, entries.length), exit.entry);
+      source.insert(exit.index.clamp(0, source.length), exit.entry);
     }
+    final cached = _photoRows;
+    final layout = selecting
+        ? null
+        : cached != null &&
+              identical(cached.source, source) &&
+              cached.count == source.length
+        ? cached
+        : (_photoRows = _PhotoRows(source));
+    final entries = layout?.entries ?? source;
     if (entries.isEmpty) {
       return Padding(
         padding: EdgeInsets.only(bottom: reserve),
@@ -154,6 +162,15 @@ extension _Messages on _Home {
             itemBuilder: (ctx, i) {
               final index = entries.length - i - 1;
               final m = entries[index];
+              // Early close releases the payload before the deletion receipt
+              // reaches disk. Hide the whole row, including avatar and time.
+              if (m.ephemeral &&
+                  !m.mine &&
+                  m.readAt != null &&
+                  !_disclosed.containsKey(m) &&
+                  !_loadingPrivate.contains(m)) {
+                return SizedBox.shrink(key: ValueKey(m.id));
+              }
               final day =
                   index == 0 ||
                   !DateUtils.isSameDay(m.date, entries[index - 1].date);
@@ -167,7 +184,7 @@ extension _Messages on _Home {
                         style: TextStyle(color: ctx.muted, fontSize: 12),
                       ),
                     ),
-                  selectionRow(m, _message(m, reserve)),
+                  selectionRow(m, _message(m, reserve, layout?.piles[m.id])),
                   const SizedBox(height: 9),
                 ],
               );
@@ -223,8 +240,15 @@ extension _Messages on _Home {
     );
   }
 
-  Widget _message(Entry m, double reserve) {
+  Widget _message(Entry m, double reserve, List<Entry>? photos) {
+    final delivered =
+        photos?.every((e) => e.delivery == Delivery.sent) ??
+        m.delivery == Delivery.sent;
+    final read = photos?.every((e) => e.readAt != null) ?? m.readAt != null;
     final narrow = context.compact;
+    final status = m.delivery == Delivery.queued && c.link.online
+        ? '排队中'
+        : '${m.status}${_rateSuffix(m.id)}';
     final historical =
         !m.mine && m.peerKey != null && m.peerKey != c.link.peerKey;
     final dir = m.mine ? TextDirection.rtl : TextDirection.ltr;
@@ -308,18 +332,18 @@ extension _Messages on _Home {
                     Text(fullTimestamp(m.date), style: caption),
                     if (m.mine)
                       _Arrival(
-                        phase: (m.delivery, m.readAt != null),
+                        phase: (m.delivery, read),
                         offset: const Offset(0, 3),
                         child: Tooltip(
-                          message: m.readAt == null
-                              ? m.status
+                          message: m.readAt == null || photos != null
+                              ? ''
                               : '已读  ${fullTimestamp(m.readAt!)}',
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (m.delivery == Delivery.sent) ...[
+                              if (delivered) ...[
                                 Icon(
-                                  m.readAt == null
+                                  !read
                                       ? Icons.check_rounded
                                       : Icons.done_all_rounded,
                                   size: 15,
@@ -329,11 +353,11 @@ extension _Messages on _Home {
                               ],
                               Flexible(
                                 child: Text(
-                                  m.canReceipt &&
-                                          m.readAt == null &&
-                                          m.delivery == Delivery.sent
+                                  photos != null
+                                      ? _albumStatus(photos)
+                                      : m.canReceipt && !read && delivered
                                       ? '未读'
-                                      : m.status,
+                                      : status,
                                   style: caption,
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
@@ -343,6 +367,10 @@ extension _Messages on _Home {
                           ),
                         ),
                       ),
+                    if (m.mine &&
+                        m.delivery != Delivery.sent &&
+                        (m.text != null || m.ephemeral))
+                      _TransferAction(entry: m, controller: c, small: true),
                     AnimatedSwitcher(
                       duration: _duration(context, 150),
                       transitionBuilder: (child, a) =>
@@ -364,8 +392,12 @@ extension _Messages on _Home {
                 ),
               ),
               const SizedBox(height: 6),
-              _SendPart(bubble: true, child: messageBody(m, reserve, width)),
-              if (m.mine) _TransferAction(entry: m, controller: c),
+              _SendPart(
+                bubble: true,
+                child: photos == null
+                    ? messageBody(m, reserve, width)
+                    : _album(photos, reserve, width),
+              ),
             ],
           ),
         ),
@@ -376,7 +408,6 @@ extension _Messages on _Home {
   Widget _visibleMessageHost(Entry m, double reserve, Widget child) {
     if (_leaving.containsKey(m.id)) {
       return RemovalEffect(
-        burn: m.ephemeral,
         mine: m.mine,
         onFinished: () => finishRemoval(m.id),
         child: child,
@@ -419,102 +450,143 @@ extension _Messages on _Home {
   Widget _content(Entry m) {
     if (m.ephemeral) return burnCover(m);
     if (m.text != null) return _textBubble(m, m.text!);
-    if (m.picture && m.delivery == Delivery.sent) {
-      return GestureDetector(
-        onTap: () => view(m),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: context.compact ? 260 : 352,
-              maxHeight: 300,
-            ),
-            child: Image.file(
-              File(m.path!),
-              cacheWidth: 800,
-              fit: BoxFit.contain,
-              errorBuilder: (_, _, _) => _file(m),
-            ),
-          ),
-        ),
-      );
+    if ((m.picture || m.video) && m.path != null) {
+      return _mediaBubble(m);
     }
     return _file(m);
   }
 
+  Widget _mediaBubble(Entry m) {
+    final narrow = context.compact;
+    return Semantics(
+      label: m.video ? '播放视频' : '查看图片',
+      button: true,
+      child: GestureDetector(
+        key: ValueKey('media-bubble-${m.id}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => view(m),
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: narrow ? 252 : 332,
+            maxHeight: narrow ? 276 : 334,
+          ),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: context.surface,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Stack(
+            children: [
+              _MediaPreview(
+                key: ValueKey(m.path),
+                path: m.path!,
+                video: m.video,
+                bubble: true,
+              ),
+              if (m.mine && m.delivery != Delivery.sent)
+                Positioned(
+                  top: 7,
+                  right: 7,
+                  child: _TransferAction(
+                    entry: m,
+                    controller: c,
+                    overlay: true,
+                  ),
+                ),
+              if (m.delivery == Delivery.sending)
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: _Meter(bytes: m.transferred, total: m.size),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _file(Entry m) {
-    final suffix = p.extension(m.fileName!).replaceFirst('.', '').toUpperCase();
-    return Container(
-      width: 310,
-      decoration: BoxDecoration(
-        color: gray(context.dark ? 36 : 255),
-        border: Border.all(color: gray(context.dark ? 61 : 222)),
-        borderRadius: BorderRadius.circular(13),
+    final name = m.fileName!;
+    final compact = context.compact;
+    final radius = BorderRadius.circular(13);
+    return Material(
+      key: ValueKey('file-bubble-${m.id}'),
+      color: context.dark ? gray(35) : Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(color: gray(context.dark ? 57 : 223)),
       ),
-      padding: EdgeInsets.symmetric(
-        vertical: 13,
-        horizontal: context.compact ? 9 : 15,
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 37,
-            height: 44,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: context.ink,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            padding: const EdgeInsets.all(3),
-            child: FittedBox(
-              child: Text(
-                suffix.isEmpty || suffix.length > 5 ? 'FILE' : suffix,
-                style: TextStyle(
-                  color: context.contrasting,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 12,
+      child: InkWell(
+        onTap: () => view(m),
+        child: Container(
+          width: compact ? 250 : 280,
+          padding: EdgeInsets.fromLTRB(compact ? 10 : 13, 11, 9, 11),
+          child: Row(
+            children: [
+              _FileSymbol(name: name, side: compact ? 35 : 40),
+              SizedBox(width: compact ? 9 : 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Tooltip(
+                      message: name,
+                      child: Text(
+                        name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          height: 1.35,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      formatSize(m.size),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.25,
+                        color: context.muted,
+                      ),
+                    ),
+                    if (m.delivery == Delivery.sending)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: _Meter(bytes: m.transferred, total: m.size),
+                      ),
+                  ],
                 ),
               ),
-            ),
+              const SizedBox(width: 6),
+              if (m.mine && m.delivery != Delivery.sent)
+                _TransferAction(entry: m, controller: c)
+              else
+                IconButton(
+                  tooltip: '另存为',
+                  onPressed: () => save(m),
+                  icon: Icon(
+                    Icons.download_rounded,
+                    size: 19,
+                    color: context.muted,
+                  ),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(34),
+                    maximumSize: const Size.square(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(width: 11),
-          Expanded(
-            child: InkWell(
-              onTap: () => view(m),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    m.fileName!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    '${formatSize(m.size)} · ${m.status}',
-                    style: TextStyle(fontSize: 12, color: context.muted),
-                  ),
-                  _Band(
-                    child: m.delivery == Delivery.sending
-                        ? _Meter(bytes: m.transferred, total: m.size)
-                        : null,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (!m.active)
-            IconButton(
-              tooltip: '另存为',
-              onPressed: () => save(m),
-              icon: const Icon(Icons.download_rounded, size: 20),
-              visualDensity: VisualDensity.compact,
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -573,7 +645,7 @@ extension _Messages on _Home {
       return;
     }
     if (!mounted || !c.messages.contains(m)) return;
-    if (m.picture) {
+    if (m.picture || m.video) {
       await showDialog<void>(
         context: context,
         builder: (ctx) {
@@ -599,17 +671,30 @@ extension _Messages on _Home {
                     ],
                   ),
                   Expanded(
-                    child: InteractiveViewer(
-                      minScale: .5,
-                      maxScale: 5,
-                      child: Center(
-                        child: Image.file(
-                          File(m.path!),
-                          cacheWidth: 3000,
-                          errorBuilder: (_, _, _) => const Text('无法预览这张图片'),
-                        ),
-                      ),
-                    ),
+                    child: m.video
+                        ? ColoredBox(
+                            color: Colors.black,
+                            child: Center(
+                              child: _InlineVideo(
+                                key: ObjectKey(m),
+                                entry: m,
+                                path: m.path!,
+                                expanded: true,
+                              ),
+                            ),
+                          )
+                        : InteractiveViewer(
+                            minScale: .5,
+                            maxScale: 5,
+                            child: Center(
+                              child: Image.file(
+                                File(m.path!),
+                                cacheWidth: 3000,
+                                errorBuilder: (_, _, _) =>
+                                    const Text('无法预览这张图片'),
+                              ),
+                            ),
+                          ),
                   ),
                 ],
               ),
@@ -667,7 +752,8 @@ extension _Messages on _Home {
       if (!m.preview.toLowerCase().contains(text)) return false;
       return switch (filter) {
         1 => m.picture,
-        2 => m.fileName != null && !m.picture,
+        2 => m.video,
+        3 => m.fileName != null && !m.picture && !m.video,
         _ => true,
       };
     }).toList();
@@ -681,13 +767,13 @@ extension _Messages on _Home {
               child: Wrap(
                 spacing: 8,
                 children: [
-                  for (int i = 0; i < 3; i++)
+                  for (int i = 0; i < 4; i++)
                     ChoiceChip(
                       showCheckmark: false,
                       selectedColor: context.ink,
                       selected: filter == i,
                       label: Text(
-                        ['全部', '图片', '文件'][i],
+                        ['全部', '图片', '视频', '其他'][i],
                         style: TextStyle(
                           color: filter == i
                               ? context.contrasting
@@ -749,25 +835,24 @@ extension _Messages on _Home {
                         ),
                         leading: clipboard && context.compact
                             ? null
-                            : m.picture
-                            ? ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Image.file(
-                                  File(m.path!),
-                                  width: 43,
-                                  height: 44,
-                                  cacheWidth: 120,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) =>
-                                      const Icon(Icons.broken_image_outlined),
+                            : (m.picture || m.video) && m.path != null
+                            ? Container(
+                                width: 44,
+                                height: 44,
+                                clipBehavior: Clip.antiAlias,
+                                decoration: BoxDecoration(
+                                  color: ctx.surface,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: _MediaPreview(
+                                  key: ValueKey(m.path),
+                                  path: m.path!,
+                                  video: m.video,
                                 ),
                               )
-                            : Icon(
-                                m.text == null
-                                    ? Icons.insert_drive_file_outlined
-                                    : Icons.content_paste,
-                                size: 26,
-                              ),
+                            : m.fileName != null
+                            ? _FileSymbol(name: m.fileName!, side: 40)
+                            : const Icon(Icons.content_paste, size: 26),
                         title: Text(
                           m.preview,
                           maxLines: clipboard ? 2 : 1,
@@ -915,21 +1000,26 @@ extension _Messages on _Home {
               onPressed: tap,
               icon: Icon(icon, size: 21),
               constraints: BoxConstraints.tightFor(width: btnSize, height: 40),
+              style: _canMergePhotos
+                  ? IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    )
+                  : null,
               padding: EdgeInsets.zero,
               visualDensity: VisualDensity.standard,
             );
         return Row(
           children: [
             tool(
-              c.burnMode ? '发送图片或视频' : '发送图片',
+              '添加图片或视频',
               c.burnMode ? Icons.perm_media_outlined : Icons.image_outlined,
               () => pick(true),
             ),
             if (!c.burnMode)
-              tool('发送文件', Icons.folder_outlined, () => pick(false)),
+              tool('添加文件', Icons.folder_outlined, () => pick(false)),
             if (tiny && parent != null)
               tool('取消回复', Icons.reply_rounded, () => c.chooseReply(null))
-            else if (bounds.maxWidth >= 246)
+            else if (bounds.maxWidth >= (_canMergePhotos ? 285 : 246))
               tool('粘贴文字', Icons.content_paste_rounded, () async {
                 final text = await Clipboard.getData(Clipboard.kTextPlain);
                 if (!mounted) return;
@@ -954,7 +1044,19 @@ extension _Messages on _Home {
                 inputFocus.requestFocus();
               }),
             burnSwitch(narrow || bounds.maxWidth < 460),
-            const Spacer(),
+            if (_canMergePhotos) ...[
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _mergeButton(bounds.maxWidth),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ] else
+              const Spacer(),
             SizedBox(
               width: compact ? 76 : 92,
               child: FilledButton(
@@ -969,7 +1071,7 @@ extension _Messages on _Home {
                     borderRadius: BorderRadius.circular(11),
                   ),
                 ),
-                onPressed: c.switching ? null : submit,
+                onPressed: c.switching || _submitting ? null : submit,
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Row(

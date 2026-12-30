@@ -49,8 +49,8 @@ void main() {
     );
   }
 
-  for (final burn in [false, true]) {
-    testWidgets('Removal effect completes exactly once, burn=$burn', (
+  for (final mine in [false, true]) {
+    testWidgets('Removal effect completes exactly once, mine=$mine', (
       tester,
     ) async {
       var completed = 0;
@@ -63,8 +63,7 @@ void main() {
               height: 56,
               child: RemovalEffect(
                 key: ValueKey(reduced),
-                burn: burn,
-                mine: burn,
+                mine: mine,
                 onFinished: () => completed++,
                 child: const ColoredBox(color: Colors.black),
               ),
@@ -80,7 +79,7 @@ void main() {
           of: find.byType(RemovalEffect),
           matching: find.byType(ShaderMask),
         ),
-        burn ? findsOneWidget : findsNothing,
+        findsNothing,
       );
       await tester.pump(const Duration(milliseconds: 340));
       expect(completed, 1);

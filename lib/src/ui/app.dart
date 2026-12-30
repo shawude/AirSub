@@ -7,7 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart'
-    show EagerGestureRecognizer, LongPressGestureRecognizer;
+    show EagerGestureRecognizer, LongPressGestureRecognizer, PointerScrollEvent;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +17,7 @@ import 'package:qr/qr.dart' as qr;
 
 import '../controller.dart';
 import '../data/library.dart';
+import '../data/photo_group.dart';
 import '../data/platform_bridge.dart';
 import '../data/window_frame.dart';
 import '../network/lan_link.dart' show LanException, PairedDevice;
@@ -39,6 +40,10 @@ part 'message_actions.dart';
 part 'selection.dart';
 part 'expiry_motion.dart';
 part 'messages.dart';
+part 'attachments.dart';
+part 'media.dart';
+part 'file_symbol.dart';
+part 'photo_stack.dart';
 
 Color gray(int level) => Color.fromARGB(255, level, level, level);
 

@@ -102,6 +102,7 @@ extension MessageLifecycle on TransferController {
       rethrow;
     }
     if (!_live(e)) return;
+    alerts.withdraw(e);
     _pending[e.id] = receipt;
     _refresh();
     unawaited(_flushReceipts());
@@ -295,36 +296,6 @@ extension MessageLifecycle on TransferController {
     }
   }
 
-  Future<void> enqueueBurnText(String content, {int seconds = 10}) async {
-    _checkBurn(seconds);
-    final text = content.trim();
-    if (text.isEmpty) throw const FormatException('请输入文字');
-    if (utf8.encode(text).length > 60000) {
-      throw const FormatException('文字过长，请分次发送');
-    }
-    final key = link.peerKey;
-    final parent = replyTo;
-    final file = await _privateFile('.txt');
-    try {
-      await file.writeAsString(text, flush: true);
-      await _queue(
-        Entry(
-          id: newId(),
-          replyTo: parent,
-          date: DateTime.now(),
-          mine: true,
-          path: file.path,
-          peerKey: key,
-          burnSeconds: seconds,
-          delivery: Delivery.queued,
-        ),
-      );
-    } catch (_) {
-      if (await file.exists()) await file.delete();
-      rethrow;
-    }
-  }
-
   Future<void> enqueueBurnImage(Uint8List png, {int seconds = 10}) async {
     _checkBurn(seconds);
     if (png.isEmpty || png.length > 32 * 1024 * 1024) {
@@ -335,7 +306,7 @@ extension MessageLifecycle on TransferController {
     final file = await _privateFile('.png');
     try {
       await file.writeAsBytes(png, flush: true);
-      await _queue(
+      await _queueAll([
         Entry(
           id: newId(),
           replyTo: parent,
@@ -348,7 +319,7 @@ extension MessageLifecycle on TransferController {
           size: png.length,
           delivery: Delivery.queued,
         ),
-      );
+      ]);
     } catch (_) {
       if (await file.exists()) await file.delete();
       rethrow;

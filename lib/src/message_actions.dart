@@ -6,7 +6,8 @@ extension PrivateActions on TransferController {
       !e.ephemeral &&
       belongsToPeer(e) &&
       e.delivery == Delivery.sent &&
-      (e.text != null || e.picture || e.video);
+      (e.text != null ||
+          (e.fileName != null && isPrivateMediaName(e.fileName!)));
 
   Future<void> seal(Entry e, int seconds) {
     if (!canSeal(e)) throw const LanException('仅支持把自己发出的文字、图片或视频设为阅后即焚');
@@ -66,6 +67,7 @@ extension PrivateActions on TransferController {
               final index = records.indexOf(e);
               if (index < 0) return;
               records[index] = next;
+              alerts.withdraw(e);
               onSealing?.call(e);
               _refresh();
               if (inform) unawaited(_flushReceipts());
@@ -97,7 +99,7 @@ extension PrivateActions on TransferController {
     );
   }
 
-  Future<File> _mediaCopy(String source, {String? name}) async {
+  Future<bool> _validateBurnMedia(String source, {String? name}) async {
     final image = await isBurnImageFile(source, name: name);
     final video = !image && await isBurnVideoFile(source, name: name);
     if (!image && !video) {
@@ -106,6 +108,11 @@ extension PrivateActions on TransferController {
     if (video && link.online && !link.supportsBurnVideo) {
       throw const LanException('请更新另一台设备后发送阅后视频');
     }
+    return image;
+  }
+
+  Future<File> _mediaCopy(String source, {String? name}) async {
+    await _validateBurnMedia(source, name: name);
     final result = await _privateFile(
       p.extension(name ?? source).toLowerCase(),
     );
@@ -113,34 +120,6 @@ extension PrivateActions on TransferController {
       return await File(source).copy(result.path);
     } catch (_) {
       if (await result.exists()) await result.delete();
-      rethrow;
-    }
-  }
-
-  Future<void> enqueueBurnMedia(String source, {required int seconds}) async {
-    _checkBurn(seconds);
-    final key = link.peerKey;
-    final parent = replyTo;
-    final file = await _mediaCopy(source);
-    try {
-      final isImage = await isBurnImageFile(file.path);
-      await _queue(
-        Entry(
-          id: newId(),
-          mine: true,
-          date: DateTime.now(),
-          peerKey: key,
-          replyTo: parent,
-          path: file.path,
-          size: await file.length(),
-          burnSeconds: seconds,
-          imageOnly: isImage,
-          videoOnly: !isImage,
-          delivery: Delivery.queued,
-        ),
-      );
-    } catch (_) {
-      if (await file.exists()) await file.delete();
       rethrow;
     }
   }

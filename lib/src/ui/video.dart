@@ -3,7 +3,13 @@ part of 'app.dart';
 /// The decoder owns a native texture, not a player window, public URI or
 /// temporary export. Each private file is released before its timer removes it.
 class _InlineVideo extends StatefulWidget {
-  const _InlineVideo({super.key, required this.entry, required this.path});
+  const _InlineVideo({
+    super.key,
+    required this.entry,
+    required this.path,
+    this.expanded = false,
+  });
+  final bool expanded;
   final Entry entry;
   final String path;
   @override
@@ -115,9 +121,11 @@ class _InlineVideoState extends State<_InlineVideo> {
     child: ColoredBox(
       color: Colors.black,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 340, maxHeight: 310),
+        constraints: widget.expanded
+            ? const BoxConstraints()
+            : const BoxConstraints(maxWidth: 340, maxHeight: 310),
         child: AspectRatio(
-          aspectRatio: aspect.clamp(.55, 2.2),
+          aspectRatio: widget.expanded ? aspect : aspect.clamp(.55, 2.2),
           child: GestureDetector(
             onTap: failed ? null : toggle,
             behavior: HitTestBehavior.opaque,

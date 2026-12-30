@@ -136,18 +136,16 @@ class _RollingSeconds extends StatelessWidget {
   }
 }
 
-/// Runs once per overlay entry. For expiring messages [child] must be the safe
-/// cover. No image capture, texture readback or saved message content is needed.
+/// Ordinary deletions only. Private messages never leave a visual copy.
 class RemovalEffect extends StatefulWidget {
   const RemovalEffect({
     super.key,
-    required this.burn,
     required this.mine,
     required this.child,
     required this.onFinished,
   });
 
-  final bool burn, mine;
+  final bool mine;
   final Widget child;
   final VoidCallback onFinished;
 
@@ -160,7 +158,7 @@ class _RemovalEffectState extends State<RemovalEffect>
   late final AnimationController _motion =
       AnimationController(
         vsync: this,
-        duration: Duration(milliseconds: widget.burn ? 470 : 270),
+        duration: const Duration(milliseconds: 270),
       )..addStatusListener((status) {
         if (status == AnimationStatus.completed) _finish();
       });
@@ -200,99 +198,16 @@ class _RemovalEffectState extends State<RemovalEffect>
         builder: (context, child) {
           final t = _motion.value;
           if (t >= 1) return const SizedBox.shrink();
-          if (!widget.burn) {
-            final progress = Curves.easeInCubic.transform(t);
-            return Transform.scale(
-              alignment: widget.mine
-                  ? Alignment.centerRight
-                  : Alignment.centerLeft,
-              scale: 1 - .45 * progress,
-              child: Opacity(opacity: 1 - t * t, child: child),
-            );
-          }
-          return Stack(
-            fit: StackFit.passthrough,
-            clipBehavior: Clip.none,
-            children: [
-              ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (rect) {
-                  // Erase toward the sender. Dust rises where the mask passes.
-                  final start = widget.mine
-                      ? rect.centerLeft
-                      : rect.centerRight;
-                  final edge = Offset(
-                    widget.mine ? rect.width : -rect.width,
-                    0,
-                  );
-                  final head = t / _ExpiryDust.sweep * 1.22;
-                  return ui.Gradient.linear(
-                    start + edge * (head - .22),
-                    start + edge * head,
-                    const [Colors.transparent, Colors.white],
-                  );
-                },
-                child: child,
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                top: -_ExpiryDust.lift,
-                bottom: 0,
-                child: CustomPaint(
-                  painter: _ExpiryDust(t, widget.mine, context.ink),
-                ),
-              ),
-            ],
+          final progress = Curves.easeInCubic.transform(t);
+          return Transform.scale(
+            alignment: widget.mine
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
+            scale: 1 - .45 * progress,
+            child: Opacity(opacity: 1 - t * t, child: child),
           );
         },
       ),
     ),
   );
-}
-
-class _ExpiryDust extends CustomPainter {
-  _ExpiryDust(this.t, this.mine, this.ink);
-  final double t;
-  final bool mine;
-  final Color ink;
-  static const sweep = .68, lift = 28.0;
-
-  // Stable positions across frames. Cap work even for a wide desktop bubble.
-  static final _dots = () {
-    final random = math.Random(12);
-    double sample() => random.nextDouble();
-    return List.generate(
-      200,
-      (_) => (
-        x: sample(),
-        y: sample(),
-        radius: .7 + sample() * 1.4,
-        drift: sample() * 16 - 8,
-        rise: 10 + sample() * 16,
-      ),
-    );
-  }();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final height = size.height - lift;
-    if (size.width <= 0 || height <= 0) return;
-    final count = (height * size.width / 76).round().clamp(32, _dots.length);
-    final paint = Paint();
-    for (final dot in _dots.take(count)) {
-      final born = (dot.x + .11) * sweep / 1.22;
-      final age = (t - born) / (1 - sweep);
-      if (age < 0 || age >= 1) continue;
-      final x = (mine ? dot.x : 1 - dot.x) * size.width + age * dot.drift;
-      final y = lift + dot.y * height - age * dot.rise;
-      if (x < 2 || x > size.width - 2 || y > size.height - 2) continue;
-      paint.color = ink.withValues(alpha: math.sin(age * math.pi) * .82);
-      canvas.drawCircle(Offset(x, y), dot.radius * (1 - age), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ExpiryDust oldDelegate) =>
-      oldDelegate.t != t || oldDelegate.mine != mine || oldDelegate.ink != ink;
 }

@@ -7,11 +7,15 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'data/library.dart';
+import 'data/message_alerts.dart';
 import 'data/platform_bridge.dart';
+import 'data/photo_group.dart';
 import 'data/window_frame.dart';
+import 'data/transfer_rate.dart';
 import 'network/lan_link.dart';
 
 part 'ephemeral.dart';
+part 'outbox.dart';
 part 'message_actions.dart';
 
 class TransferController extends ChangeNotifier {
@@ -69,6 +73,8 @@ class TransferController extends ChangeNotifier {
     replyTo = null;
     burnMode = false;
     incoming.clear();
+    _rates.clear();
+    _clearTransferNotices();
     if (key != null && _threads[null]?.isNotEmpty == true) {
       final previous = _threads.remove(null)!;
       for (final entry in previous) {
@@ -167,6 +173,7 @@ class TransferController extends ChangeNotifier {
     if (idx < 0) return false;
     if (replyTo == e.id) replyTo = null;
     rows.removeAt(idx);
+    alerts.withdraw(e);
     if (!_closed && identical(rows, messages)) onRemoving?.call(e, idx);
     return true;
   }
@@ -180,16 +187,31 @@ class TransferController extends ChangeNotifier {
       ctrlEnter = false;
   bool floating = true, blur = true, liquid = false, tilt = false;
   bool networkDenied = false;
-  bool _draining = false, _wasOnline = false, _closed = false;
-  int lastProgress = 0;
+  bool _wasOnline = false, _closed = false;
+  Completer<void>? _draining;
+  final _rates = <String, (Stopwatch, TransferRate)>{};
+  final _largeTransfers = <String, Stopwatch>{};
+  int transferRate(String id) => _rates[id]?.$2.bytesPerSecond ?? 0;
   String name = '', draft = '', issue = '';
   String? _lastPairCode;
   Appearance appearance = Appearance.system;
   Future<void> Function(List<String> paths)? onFiles;
   void Function(String text)? onText;
   void Function(String text)? onNotice;
-  void Function()? onNewEntry;
+  void Function(List<Entry>)? onNewEntry;
   bool foreground = true;
+  bool notificationPreview = false;
+  bool Function()? showingNewest;
+  late final alerts = MessageAlerts(
+    visible: (key) =>
+        !notifications ||
+        _closed ||
+        (key == chatKey && foreground && showingNewest?.call() == true),
+    preview: () => notificationPreview,
+    show: (alert) => unawaited(_notificationCall('notify', alert.toMap())),
+    dismiss: (key) =>
+        unawaited(_notificationCall('dismissNotification', {'peer': key})),
+  );
   String get peer => link.peerName ?? (desktop ? '我的手机' : '我的电脑');
   String get localIp => link.localIps.firstOrNull ?? '未连接网络';
   String get stateLabel {
@@ -239,6 +261,7 @@ class TransferController extends ChangeNotifier {
     liquid = profile['glassOptIn'] == true && profile['liquid'] == true;
     tilt = profile['glassOptIn'] == true && profile['tilt'] == true;
     notifications = profile['notifications'] != false;
+    notificationPreview = profile['notificationPreview'] == true;
     ctrlEnter = profile['ctrlEnter'] == true;
     _chatKey = profile['activePeer'] as String?;
     final drafts = profile['drafts'];
@@ -331,6 +354,7 @@ class TransferController extends ChangeNotifier {
   Future<void> forget() async {
     replyTo = null;
     burnMode = false;
+    if (chatKey case final key?) alerts.clear(key);
     await pause();
     for (final e in messages.where((m) => m.active && !m.ephemeral).toList()) {
       e.delivery = Delivery.cancelled;
@@ -366,6 +390,7 @@ class TransferController extends ChangeNotifier {
       'tilt': tilt,
       'ctrlEnter': ctrlEnter,
       'notifications': notifications,
+      'notificationPreview': notificationPreview,
       'nickname': nickname,
       'burnDuration': burnDuration,
       if (avatar != null) 'avatar': base64Encode(avatar!),
@@ -390,6 +415,7 @@ class TransferController extends ChangeNotifier {
     required bool useGlass,
     required bool useTilt,
     bool? customTitleBar,
+    bool? previewNotifications,
   }) async {
     if (notify && !notifications && Platform.isAndroid) {
       notify = await PlatformBridge.accepted('requestPermission');
@@ -411,7 +437,13 @@ class TransferController extends ChangeNotifier {
     blur = useBlur;
     liquid = useGlass;
     tilt = useTilt;
+    if (!notify || (notificationPreview && previewNotifications == false)) {
+      alerts.clearAll();
+      _clearTransferNotices();
+      unawaited(_notificationCall('dismissAllNotifications', {}));
+    }
     notifications = notify;
+    notificationPreview = previewNotifications ?? notificationPreview;
     link.updateProfile(name, avatar);
     notifyListeners();
     await savePrefs();
@@ -420,7 +452,11 @@ class TransferController extends ChangeNotifier {
   void _changed() {
     if (_closed) return;
     if (link.running || link.paired) _activatePeer();
-    if (!link.online) incoming.clear();
+    if (!link.online) {
+      incoming.clear();
+      _rates.clear();
+      _clearTransferNotices();
+    }
     final request = link.qrRequest ? 'scan' : link.code;
     if (request != null && request != _lastPairCode && !foreground) {
       unawaited(
@@ -441,11 +477,22 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> _notify(String title, String text) async {
-    if (!notifications || loopback) return;
+    if (notifications) {
+      await _notificationCall('notify', {'title': title, 'body': text});
+    }
+  }
+
+  Future<void> _notificationCall(
+    String method,
+    Map<String, Object> args,
+  ) async {
+    if (loopback) return;
     try {
-      await PlatformBridge.call('notify', {'title': title, 'body': text});
+      await PlatformBridge.call(method, args);
     } on PlatformException {
-      /* A disabled system notification never affects delivery. */
+      // Delivery remains independent of host notification permissions.
+    } on MissingPluginException {
+      // A client without native notifications still supports chat.
     }
   }
 
@@ -453,6 +500,7 @@ class TransferController extends ChangeNotifier {
     if (_seen.contains(raw.id)) return;
     final now = DateTime.now();
     final key = link.peerKey;
+    final sender = peer;
     if (key == null) throw const LanException('未配对的设备');
     final burn = raw.burnSeconds > 0;
     final image = raw.path != null;
@@ -470,6 +518,9 @@ class TransferController extends ChangeNotifier {
     final m = Entry(
       id: raw.id,
       replyTo: raw.replyTo,
+      photoGroup: !burn && raw.name != null && isPhotoName(raw.name!)
+          ? raw.photoGroup
+          : null,
       mine: false,
       date: raw.sentAt ?? now,
       storedAt: now,
@@ -491,22 +542,53 @@ class TransferController extends ChangeNotifier {
     }
     _seen.add(m.id);
     _thread(key).add(m);
-    if (key != _chatKey) return;
+    if (!_closed && notifications && !loopback) alerts.receive(m, sender);
+    if (key != _chatKey || _closed) return;
     incoming.remove(m.id);
     notifyListeners();
-    onNewEntry?.call();
-    if (desktop || !foreground) {
-      unawaited(
-        _notify(
-          peer,
-          burn
-              ? '收到一条阅后即焚消息'
-              : m.fileName == null
-              ? '收到一条新消息'
-              : '收到文件  ${m.fileName}',
-        ),
-      );
+    onNewEntry?.call([m]);
+  }
+
+  void _clearTransferNotices() {
+    if (_largeTransfers.isEmpty) return;
+    _largeTransfers.clear();
+    unawaited(_notificationCall('transferProgress', {}));
+  }
+
+  void _finishTransferNotice(String id) {
+    if (_largeTransfers.remove(id) != null) {
+      unawaited(_notificationCall('transferProgress', {'id': id}));
     }
+  }
+
+  void _androidProgress(String id, int bytes, int total, bool sending) {
+    if (!Platform.isAndroid ||
+        loopback ||
+        !notifications ||
+        total < 8 * 1024 * 1024) {
+      return;
+    }
+    if (bytes < 0 || bytes >= total) {
+      _finishTransferNotice(id);
+      return;
+    }
+    final first = !_largeTransfers.containsKey(id);
+    final clock = _largeTransfers.putIfAbsent(id, () => Stopwatch()..start());
+    if (!first && bytes > 0 && clock.elapsedMilliseconds < 850) return;
+    clock.reset();
+    final speed = transferRate(id);
+    final percent = bytes * 100 ~/ total;
+    final label = sending ? '发送' : '接收';
+    unawaited(
+      _notificationCall('transferProgress', {
+        'id': id,
+        'peer': chatKey ?? '',
+        'title': '同频 · 正在$label',
+        'percent': percent,
+        'detail':
+            '$label $percent%${speed == 0 ? '' : ' · ${formatSize(speed)}/s'}',
+      }),
+    );
   }
 
   void _progress(String id, int bytes, int total) {
@@ -519,103 +601,21 @@ class TransferController extends ChangeNotifier {
     } else {
       incoming[id] = (bytes, total);
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - lastProgress > 90 || bytes >= total || bytes < 0) {
-      lastProgress = now;
-      notifyListeners();
+    if (bytes < 0 || bytes >= total) {
+      _rates.remove(id);
+    } else if (bytes == 0 || !_rates.containsKey(id)) {
+      _rates[id] = (Stopwatch()..start(), TransferRate(initialBytes: bytes));
+    } else if (_rates[id] case (final clock, final rate)) {
+      rate.sample(bytes, clock.elapsedMicroseconds);
     }
-  }
-
-  Future<void> enqueueText(String text) async {
-    if (burnMode) return enqueueBurnText(text, seconds: burnDuration);
-    final v = text.trim();
-    if (v.isEmpty) return;
-    if (utf8.encode(v).length > 60000) {
-      throw const FormatException('文字过长，请改用文件发送。');
-    }
-    await _queue(
-      Entry(
-        id: newId(),
-        mine: true,
-        replyTo: replyTo,
-        date: DateTime.now(),
-        text: v,
-        peerKey: link.peerKey,
-        delivery: Delivery.queued,
-      ),
-    );
-  }
-
-  Future<void> enqueueFile(String filePath) async {
-    if (burnMode) return enqueueBurnMedia(filePath, seconds: burnDuration);
-    // A picker grant and a large file copy can outlive a chat switch.
-    final target = link.peerKey;
-    final parent = replyTo;
-    final src = File(filePath);
-    final name = p.basename(filePath);
-    if (!await src.exists()) throw const FileSystemException('文件已移动或无法读取');
-    final id = newId();
-    // The system picker on Android grants temporary access. Keep a private
-    // copy in the durable outbox until the user removes the corresponding item.
-    String sendPath = filePath;
-    if (!desktop) {
-      final folder = await Directory(p.join(home.path, 'outbox', id))
-          .create(recursive: true);
-      sendPath = (await src.copy(p.join(folder.path, name))).path;
-      if (p.split(filePath).contains('airsub-picks') &&
-          p.isWithin(Directory.systemTemp.path, filePath)) {
-        try {
-          await src.delete();
-        } on FileSystemException {
-          /* Android also clears caches. */
-        }
-      }
-    }
-    try {
-      await _queue(
-        Entry(
-          id: id,
-          mine: true,
-          replyTo: parent,
-          date: DateTime.now(),
-          path: sendPath,
-          peerKey: target,
-          fileName: name,
-          size: await File(sendPath).length(),
-          delivery: Delivery.queued,
-        ),
-      );
-    } catch (_) {
-      if (!desktop && p.isWithin(p.join(home.path, 'outbox', id), sendPath)) {
-        try {
-          await File(sendPath).delete();
-        } on FileSystemException {
-          /* Nothing to retry. */
-        }
-      }
-      rethrow;
-    }
-  }
-
-  Future<void> _queue(Entry m) async {
-    if (!link.paired) throw const LanException('请先配对设备');
-    if (switching || m.peerKey != link.peerKey) {
-      throw const LanException('设备已切换，消息未发送');
-    }
-    final rows = messages;
-    await library.save(m);
-    if (identical(rows, messages) && replyTo == m.replyTo) replyTo = null;
-    _seen.add(m.id);
-    rows.add(m);
-    if (!identical(rows, messages)) return;
+    _androidProgress(id, bytes, total, sending != null);
+    // The transport already limits samples per direction to one every 90 ms.
     notifyListeners();
-    onNewEntry?.call();
-    unawaited(_drain());
   }
 
   Future<void> _drain() async {
-    if (_draining || _closed) return;
-    _draining = true;
+    if (_draining != null || _closed) return;
+    _draining = Completer<void>();
     try {
       while (link.online && !_closed && !switching) {
         final e = messages
@@ -673,6 +673,7 @@ class TransferController extends ChangeNotifier {
               e.path!,
               name: e.ephemeral ? 'media${p.extension(e.path!)}' : e.fileName,
               video: e.videoOnly,
+              photoGroup: e.photoGroup,
               sentAt: e.date,
               replyTo: e.replyTo,
               burnSeconds: e.burnSeconds,
@@ -682,7 +683,9 @@ class TransferController extends ChangeNotifier {
           // Sender previews use the private copy until the reader's timer expires.
         } catch (err) {
           if (e.delivery != Delivery.cancelled && e.readAt == null) {
-            e.delivery = link.online && !switching && link.peerKey == e.peerKey
+            e.delivery = err is TransferDeclined
+                ? Delivery.cancelled
+                : link.online && !switching && link.peerKey == e.peerKey
                 ? Delivery.failed
                 : Delivery.queued;
             e.note = err is FileSystemException
@@ -692,12 +695,15 @@ class TransferController extends ChangeNotifier {
                 : '发送未完成';
           }
         } finally {
+          _rates.remove(e.id);
+          _finishTransferNotice(e.id);
           if (_live(e)) await library.save(e);
           if (!_closed) notifyListeners();
         }
       }
     } finally {
-      _draining = false;
+      _draining!.complete();
+      _draining = null;
     }
   }
 
@@ -815,6 +821,7 @@ class TransferController extends ChangeNotifier {
         }
         _expiry.remove(e.id)?.cancel();
         if (current && replyTo == e.id) replyTo = null;
+        alerts.withdraw(e);
         if (animate && current && !_closed) onRemoving?.call(e, kept);
       }
       rows.removeWhere(targets.contains);
@@ -919,12 +926,16 @@ class TransferController extends ChangeNotifier {
     await Future.wait(_sealing.values.toList());
     await Future.wait(_removals.values.toList());
     _closed = true;
+    alerts.clearAll();
+    _clearTransferNotices();
     _retryReceipt?.cancel();
     for (final t in _expiry.values) {
       t.cancel();
     }
     await savePrefs();
     await link.stop();
+    // An ACK or disconnect can finish while the last outbox update is pending.
+    await _draining?.future;
     await library.close();
   }
 }

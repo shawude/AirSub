@@ -173,6 +173,153 @@ void main() {
     expect((await pc.library.read()), isEmpty);
   });
 
+  test('同批三张照片起折叠，跨端、重启和单张删除保持分组，普通文件和阅后除外', () async {
+    final originals = <String>[];
+    for (int i = 0; i < 6; i++) {
+      originals.add(
+        (await File('assets/avatar.png').copy(p.join(root.path, '图 $i.PNG')))
+            .path,
+      );
+    }
+    final file = await File(p.join(root.path, '资料.7z')).writeAsString('file');
+    await pc.enqueueBatch('说明', [
+      originals.first,
+      file.path,
+      ...originals.skip(1).take(2),
+    ]);
+    await sent(pc, a);
+    expect(a.messages, hasLength(5));
+    expect(a.messages.first.photoGroup, isNull);
+    expect(a.messages[2].photoGroup, isNull);
+    final group = pc.messages[1].photoGroup!.id;
+    for (final client in [pc, a]) {
+      final photos = client.messages.where((e) => e.picture).toList();
+      expect(photos.map((e) => e.photoGroup?.index), orderedEquals([0, 1, 2]));
+      expect(
+        photos.every(
+          (e) => e.photoGroup!.id == group && e.photoGroup!.count == 3,
+        ),
+        isTrue,
+      );
+      final persisted = await client.library.read();
+      expect(persisted[1].photoGroup?.id, group);
+    }
+    await pc.enqueueBatch('', originals.take(2).toList());
+    await sent(pc, a);
+    expect(a.messages.sublist(5).every((e) => e.photoGroup == null), isTrue);
+    await pc.enqueueBatch('', originals, mergePhotos: false);
+    await sent(pc, a);
+    expect(a.messages.sublist(7).every((e) => e.photoGroup == null), isTrue);
+    await pc.enqueueBatch('', originals);
+    await sent(pc, a);
+    final next = a.messages.last.photoGroup!;
+    expect(next.id, isNot(group));
+    expect(next.count, 6);
+    await pc.delete(pc.messages.last, forBoth: true);
+    await sync(pc);
+    await eventually(
+      () => a.messages.where((m) => m.photoGroup?.id == next.id).length == 5,
+      '只删一张',
+    );
+    pc.setBurnMode(true, '');
+    await pc.enqueueBatch('', originals.take(3).toList());
+    await sent(pc, a);
+    expect(
+      a.messages.reversed
+          .take(3)
+          .every((e) => e.imageOnly && e.photoGroup == null),
+      isTrue,
+    );
+  });
+
+  test('对方主动取消后本机为已取消，重新连接不会自动重发', () async {
+    final source = await File(p.join(root.path, 'cancel-large.bin'))
+        .writeAsBytes(Uint8List(9 * 1024 * 1024));
+    void decline() {
+      if (a.incoming.isNotEmpty) a.link.cancel(a.incoming.keys.first);
+    }
+
+    a.addListener(decline);
+    await pc.enqueueFile(source.path);
+    await eventually(
+      () => pc.messages.last.delivery == Delivery.cancelled,
+      '接收端取消',
+    );
+    a.removeListener(decline);
+    await a.pause();
+    await a.start();
+    await a.link.connect('127.0.0.1');
+    await connect(a);
+    await pc.enqueueText('取消后仍能发消息');
+    await sent(pc, a);
+    expect(a.messages, hasLength(1));
+    expect(a.messages.single.text, '取消后仍能发消息');
+    expect(pc.messages.first.delivery, Delivery.cancelled);
+  });
+
+  test('批量先检查文件，失败不发出半批，重试按顺序入库且保留原件', () async {
+    final first = await File(p.join(root.path, '第一份.txt')).writeAsString('one');
+    final second = File(p.join(root.path, '第二份.txt'));
+    for (final (from, to) in [(pc, a), (a, pc)]) {
+      if (await second.exists()) await second.delete();
+      final count = from.messages.length;
+      await expectLater(
+        from.enqueueBatch('说明', [first.path, second.path]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(from.messages, hasLength(count));
+      expect(await from.library.read(), hasLength(count));
+      expect(to.messages, hasLength(count));
+      expect(await first.readAsString(), 'one');
+      await second.writeAsString('two');
+      await from.enqueueBatch('说明', [first.path, second.path]);
+      await sent(from, to);
+      final ordered = from.messages.skip(count).map((m) => m.id);
+      expect(ordered, hasLength(3));
+      expect(to.messages.skip(count).map((m) => m.id), orderedEquals(ordered));
+      expect(
+        (await from.library.read()).skip(count).map((m) => m.id),
+        orderedEquals(ordered),
+      );
+      expect(to.messages[count].text, '说明');
+      expect(await File(to.messages[count + 1].path!).readAsString(), 'one');
+      expect(await File(to.messages[count + 2].path!).readAsString(), 'two');
+      expect(await first.readAsString(), 'one');
+      expect(await second.readAsString(), 'two');
+    }
+  });
+
+  test('阅后整批校验不降级，错误回滚临时副本，图片和文字使用同一时长', () async {
+    final img = await File('assets/avatar.png')
+        .copy(p.join(root.path, 'sample.png'));
+    final doc = await File(p.join(root.path, 'file.pdf'))
+        .writeAsString('ordinary');
+    pc.setBurnMode(true, '');
+    await pc.setDuration(17);
+    await expectLater(
+      pc.enqueueBatch('整批不发', [img.path, doc.path]),
+      throwsFormatException,
+    );
+    expect(pc.messages, isEmpty);
+    expect(a.messages, isEmpty);
+    expect(
+      await Directory(p.join(pc.home.path, 'burn')).list().toList(),
+      isEmpty,
+    );
+    expect(await img.exists(), isTrue);
+    await pc.enqueueBatch('同时发送', [img.path]);
+    await sent(pc, a);
+    expect(a.messages, hasLength(2));
+    expect(
+      a.messages.every(
+        (m) => m.ephemeral && m.burnSeconds == 17 && m.text == null,
+      ),
+      isTrue,
+    );
+    expect(a.messages.last.imageOnly, isTrue);
+    expect(await img.exists(), isTrue);
+  });
+
   test('连续发送阅后文字图片视频，自己预览不计时，禁止普通文件降级', () async {
     const png =
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';

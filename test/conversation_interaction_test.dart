@@ -3,9 +3,17 @@ import 'dart:io';
 
 import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/data/platform_bridge.dart';
+import 'package:airsub/src/data/photo_group.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart' show SystemChannels, LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show
+        SystemChannels,
+        LogicalKeyboardKey,
+        MethodCall,
+        MethodChannel,
+        StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -269,6 +277,547 @@ void main() {
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  for (final desktop in [false, true]) {
+    testWidgets('暂存图片、视频和文档，逐项移除后连同文字一次发送 desktop=$desktop', (t) async {
+      await _paired(t, (pc, phone) async {
+        final client = desktop ? pc : phone;
+        final other = desktop ? phone : pc;
+        final photo = File('assets/avatar.png')
+            .copySync(p.join(client.home.path, '照片.png'));
+        final clip = File(p.join(client.home.path, '小片段.mp4'))
+          ..writeAsStringSync('video');
+        final doc = File(p.join(client.home.path, '说明文档.pdf'))
+          ..writeAsStringSync('document');
+        final messenger = t.binding.defaultBinaryMessenger;
+        var pick = [photo.path, clip.path, doc.path];
+        var thumbs = 0;
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, (
+          call,
+        ) async {
+          switch (call.method) {
+            case 'pickFiles':
+              return pick;
+            case 'videoThumbnail':
+              thumbs++;
+              expect(call.arguments['path'], clip.path);
+              return photo.readAsBytesSync();
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+        );
+        t.view.physicalSize = desktop
+            ? const Size(1460, 900)
+            : const Size(360, 792);
+        await t.pumpWidget(AirSubApp(controller: client, autoStart: false));
+        await _advance(t, 12);
+        const content = '这是一起发送的说明';
+        await t.enterText(find.byType(TextField), content);
+        await t.tap(find.byTooltip('添加文件'));
+        await _advance(t);
+        final tray = find.byKey(const ValueKey('attachment-tray'));
+        final send = find.byKey(const ValueKey('send-message'));
+        expect(tray, findsOneWidget);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('说明文档.pdf'), findsOneWidget);
+        expect(
+          t.getBottomLeft(find.byKey(const ValueKey('draft-media'))).dy,
+          lessThanOrEqualTo(
+            t.getTopLeft(find.byKey(const ValueKey('draft-documents'))).dy,
+          ),
+        );
+        expect(
+          find.descendant(of: send, matching: find.text('发送')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: send, matching: find.byIcon(Icons.send_rounded)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: tray, matching: find.byType(IconButton)),
+          findsNWidgets(3),
+        );
+        expect(
+          t.getBottomLeft(tray).dy,
+          lessThanOrEqualTo(
+            t.getTopLeft(find.byKey(const ValueKey('composer-panel'))).dy,
+          ),
+        );
+        for (final item in [photo, clip]) {
+          await _until(
+            t,
+            () => find
+                .byKey(ValueKey('thumbnail-${item.path}'))
+                .evaluate()
+                .isNotEmpty,
+            '显示媒体缩略图 ${item.path}',
+          );
+        }
+        expect(thumbs, 1);
+        expect(client.messages.length, 2);
+        expect(other.messages.length, 2);
+        if (!desktop) {
+          client.incoming['test-data'] = (1024, 204800);
+          client.chooseReply(client.messages.first);
+          await _advance(t);
+          for (final inset in [
+            120.0,
+            280.0,
+            398.0,
+            451.0,
+            506.0,
+            542.0,
+            558.0,
+            588.0,
+            240.0,
+            0.0,
+          ]) {
+            t.view.viewInsets = FakeViewPadding(bottom: inset);
+            await t.pump(const Duration(milliseconds: 50));
+            expect(t.takeException(), isNull, reason: '键盘高度 $inset');
+            expect(
+              t.getBottomLeft(send).dy,
+              lessThanOrEqualTo(792 - inset + 1),
+            );
+          }
+          client.incoming.clear();
+          client.chooseReply(null);
+          await _advance(t);
+        }
+        final remove = find.byKey(ValueKey('remove-attachment-${clip.path}'));
+        await t.ensureVisible(remove);
+        await t.tap(remove);
+        await _advance(t);
+        expect(clip.existsSync(), isTrue);
+        expect(remove, findsNothing);
+        pick = [photo.path];
+        await t.tap(find.byTooltip('添加图片或视频'));
+        await _advance(t);
+        expect(
+          find.descendant(of: send, matching: find.text('发送')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: tray, matching: find.byType(IconButton)),
+          findsNWidgets(2),
+        );
+        await t.tap(send);
+        await t.tap(send);
+        await _until(t, () => other.messages.length >= 5, '文字和两个附件送达');
+        await _advance(t, 15);
+        expect(client.messages, hasLength(5));
+        expect(other.messages, hasLength(5));
+        expect(other.messages[2].text, content);
+        expect(other.messages[3].fileName, '照片.png');
+        expect(other.messages.last.fileName, '说明文档.pdf');
+        expect(File(other.messages.last.path!).readAsStringSync(), 'document');
+        expect(tray, findsNothing);
+        expect(find.text('发送'), findsOneWidget);
+        expect(
+          t.widget<TextField>(find.byType(TextField)).controller!.text,
+          isEmpty,
+        );
+        expect(photo.existsSync() && doc.existsSync(), isTrue);
+        await t.tap(find.byTooltip('添加图片或视频'));
+        await _advance(t);
+        await t.tap(send);
+        await _until(t, () => other.messages.length == 6, '没有文字也能单独发送附件');
+        await _advance(t);
+        expect(other.messages.last.picture, isTrue);
+      });
+    });
+  }
+
+  testWidgets('Windows 拖入先暂存，切换设备隔离草稿，点通知回到聊天且不自动发送', (t) async {
+    await _paired(t, (pc, phone) async {
+      final key = pc.chatKey!;
+      final doc = File(p.join(pc.home.path, '工作文档.txt'))
+        ..writeAsStringSync('keep');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+        return call.method == 'isForeground' ? true : null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      t.view.physicalSize = const Size(1460, 900);
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: true));
+      await _advance(t, 12);
+      Future<void> signal(String action, Object value) async {
+        var handled = false;
+        unawaited(
+          messenger.handlePlatformMessage(
+            PlatformBridge.channel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall(action, value),
+            ),
+            (_) {
+              handled = true;
+            },
+          ),
+        );
+        await _until(t, () => handled, action);
+        await _advance(t, 12);
+      }
+
+      await signal('foregroundChanged', true);
+      await signal('dropFiles', [doc.path]);
+      expect(find.text('工作文档.txt'), findsOneWidget);
+      expect(pc.messages, hasLength(2));
+      expect(pc.showingNewest!(), isTrue);
+      await t.tap(find.text('剪贴板'));
+      await _advance(t);
+      expect(pc.showingNewest!(), isFalse);
+      expect(find.text('工作文档.txt'), findsNothing);
+      await signal('openNotification', key);
+      expect(find.text('工作文档.txt'), findsOneWidget);
+      expect(pc.showingNewest!(), isTrue);
+      await signal('openNotification', 'unknown-device');
+      expect(pc.chatKey, key);
+      unawaited(pc.selectDevice(null));
+      await _until(t, () => pc.chatKey == null && !pc.switching, '进入配对页');
+      await _advance(t);
+      expect(find.text('工作文档.txt'), findsNothing);
+      unawaited(pc.selectDevice(key));
+      await _until(t, () => pc.chatKey == key && !pc.switching, '切回原会话');
+      await _advance(t);
+      expect(find.text('工作文档.txt'), findsOneWidget);
+      expect(phone.messages, hasLength(2));
+      await t.tap(find.byTooltip('移除 工作文档.txt'));
+      await _advance(t);
+      expect(find.text('工作文档.txt'), findsNothing);
+      expect(doc.readAsStringSync(), 'keep');
+    });
+  });
+
+  for (final desktop in [true, false]) {
+    testWidgets('三张起叠放，两端可以展开、收起、查看，控制不挤压发送按钮 desktop=$desktop', (t) async {
+      await _paired(t, (pc, phone) async {
+        final client = desktop ? pc : phone;
+        final other = desktop ? phone : pc;
+        final samples = [
+          for (int i = 0; i < 6; i++)
+            File('assets/avatar.png')
+                .copySync(p.join(client.home.path, '第$i张.jpg'))
+                .path,
+        ];
+        final messenger = t.binding.defaultBinaryMessenger;
+        var pick = samples.take(2).toList();
+        messenger.setMockMethodCallHandler(
+          PlatformBridge.channel,
+          (call) async => call.method == 'pickFiles' ? pick : null,
+        );
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+        );
+        t.view.physicalSize = desktop
+            ? const Size(1460, 900)
+            : const Size(360, 792);
+        await t.pumpWidget(AirSubApp(controller: client, autoStart: false));
+        await _advance(t);
+        final add = find.byTooltip('添加图片或视频');
+        final merge = find.byKey(const ValueKey('merge-photos'));
+        await t.tap(add);
+        await _advance(t);
+        expect(merge, findsNothing);
+        pick = [samples[2]];
+        await t.tap(add);
+        await _advance(t);
+        expect(merge, findsOneWidget);
+        expect(find.text('发送'), findsOneWidget);
+        if (!desktop) {
+          for (final width in [320.0, 360.0, 400.0]) {
+            t.view.physicalSize = Size(width, 792);
+            await _advance(t, 3);
+            expect(t.takeException(), isNull);
+          }
+        }
+        await t.tap(find.byKey(const ValueKey('send-message')));
+        await _until(
+          t,
+          () =>
+              other.messages.length == 5 &&
+              client.messages.last.delivery == Delivery.sent,
+          '三张发送',
+        );
+        await _advance(t);
+        expect(find.text('展开 3'), findsOneWidget);
+        expect(merge, findsNothing);
+        final groupId = client.messages.last.photoGroup!.id;
+        final toggle = find.byKey(ValueKey('toggle-photos-$groupId'));
+        final front = find.byKey(
+          ValueKey('album-photo-${client.messages[2].id}'),
+        );
+        final start = t.getRect(front);
+        await t.tap(toggle);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 110));
+        final middle = t.getRect(front);
+        await _advance(t);
+        final end = t.getRect(front);
+        expect(middle, isNot(start));
+        expect(middle, isNot(end));
+        expect(find.text('收起'), findsOneWidget);
+        await t.tap(toggle);
+        await _advance(t);
+        expect(t.getRect(front), start);
+        await t.pumpWidget(const SizedBox.shrink());
+        t.view.physicalSize = desktop
+            ? const Size(360, 792)
+            : const Size(1460, 900);
+        await t.pumpWidget(AirSubApp(controller: other, autoStart: false));
+        await _advance(t, 15);
+        expect(find.text('展开 3'), findsOneWidget);
+        await t.tap(toggle);
+        await _advance(t);
+        final second = find.byKey(
+          ValueKey('album-photo-${other.messages[3].id}'),
+        );
+        await t.tap(second);
+        await _until(
+          t,
+          () => find.byType(InteractiveViewer).evaluate().isNotEmpty,
+          '点开单张',
+        );
+        await _advance(t);
+        await t.tap(find.byType(CloseButton));
+        await _advance(t);
+        expect(find.text('收起'), findsOneWidget);
+        await t.tap(toggle);
+        await _advance(t);
+        expect(find.text('展开 3'), findsOneWidget);
+      });
+    });
+  }
+
+  testWidgets('折叠照片左右滑动，展开超过九张可以翻页，封底未查看不发已读', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(360, 792);
+      final group = newId();
+      final photo = File('assets/avatar.png').absolute;
+      phone.messages.clear();
+      for (int i = 0; i < 11; i++) {
+        phone.messages.add(
+          Entry(
+            id: newId(),
+            mine: false,
+            date: DateTime.now(),
+            path: photo.path,
+            fileName: '第$i张.png',
+            canReceipt: true,
+            peerKey: phone.chatKey,
+            photoGroup: PhotoGroup(group, i, 11),
+          ),
+        );
+      }
+      await t.pumpWidget(AirSubApp(controller: phone, autoStart: false));
+      await _advance(t);
+      Finder member(int i) => find
+          .byKey(ValueKey('album-photo-${phone.messages[i].id}'))
+          .hitTestable();
+      expect(member(0), findsOneWidget);
+      expect(member(1), findsNothing);
+      expect(phone.messages[1].readAt, isNull);
+      await t.drag(member(0), const Offset(-68, 0));
+      await _advance(t);
+      expect(member(1), findsOneWidget);
+      await t.tap(find.text('展开 11'));
+      await _advance(t);
+      expect(find.text('1/2'), findsOneWidget);
+      expect(member(8), findsOneWidget);
+      await t.tap(find.byTooltip('下一组'));
+      await _advance(t);
+      expect(find.text('2/2'), findsOneWidget);
+      expect(member(10), findsOneWidget);
+      await t.tap(find.text('收起'));
+      await _advance(t);
+      expect(member(9), findsOneWidget);
+      expect(member(10), findsNothing);
+    });
+  });
+
+  testWidgets('普通视频点击封面后才创建播放器，关闭预览释放播放器', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(1220, 800);
+      const channel = MethodChannel('airsub/video');
+      final messenger = t.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      final poster = File('assets/avatar.png').readAsBytesSync();
+      final movie = File(p.join(pc.home.path, '测试.mp4'))
+        ..writeAsBytesSync([1, 2, 3]);
+      messenger.setMockMethodCallHandler(
+        PlatformBridge.channel,
+        (call) async => call.method == 'videoThumbnail' ? poster : null,
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'create') {
+          return {'id': 135, 'width': 320, 'height': 180};
+        }
+        return true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final entry = Entry(
+        id: newId(),
+        mine: true,
+        date: DateTime.now(),
+        path: movie.path,
+        fileName: '测试.MP4',
+        peerKey: pc.chatKey,
+      );
+      pc.messages.add(entry);
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: false));
+      await _advance(t);
+      await _until(
+        t,
+        () => find
+            .byKey(ValueKey('thumbnail-${movie.path}'))
+            .evaluate()
+            .isNotEmpty,
+        '缩略图就绪',
+      );
+      expect(calls, isEmpty);
+      await t.tap(find.byKey(ValueKey('media-bubble-${entry.id}')));
+      await _until(t, () => calls.contains('play'), '点击后播放');
+      await _advance(t);
+      expect(find.byType(Texture), findsOneWidget);
+      await t.tap(find.byType(CloseButton));
+      await _advance(t);
+      expect(calls, orderedEquals(['create', 'play', 'dispose']));
+      await t.tap(find.text('全部文件'));
+      await _advance(t);
+      await t.tap(find.text('视频'));
+      await _advance(t);
+      expect(find.text('测试.MP4'), findsOneWidget);
+      await t.tap(find.text('其他'));
+      await _advance(t);
+      expect(find.text('测试.MP4'), findsNothing);
+    });
+  });
+
+  testWidgets('等待发送时图和视频直接显示缩略图，压缩包用图标，操作和状态不重复', (t) async {
+    await _paired(t, (pc, phone) async {
+      await t.runAsync(pc.pause);
+      final photo = File('assets/avatar.png').absolute;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        PlatformBridge.channel,
+        (call) async =>
+            call.method == 'videoThumbnail' ? photo.readAsBytesSync() : null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      t.view.physicalSize = const Size(1460, 1100);
+      pc.messages.clear();
+      for (final name in ['屏幕.JPG', '视频.MP4', '备份.7z']) {
+        pc.messages.add(
+          Entry(
+            id: newId(),
+            mine: true,
+            date: DateTime.now(),
+            fileName: name,
+            path: name.endsWith('JPG') ? photo.path : name,
+            delivery: Delivery.queued,
+            peerKey: pc.chatKey,
+          ),
+        );
+      }
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: false));
+      await _advance(t, 12);
+      for (final e in pc.messages) {
+        final action = find.byKey(ValueKey('transfer-action-${e.id}'));
+        final bubble = find.byKey(ValueKey('bubble-${e.id}'));
+        expect(t.getRect(bubble).contains(t.getCenter(action)), isTrue);
+        if (e.picture || e.video) {
+          await _until(
+            t,
+            () => find
+                .byKey(ValueKey('thumbnail-${e.path}'))
+                .evaluate()
+                .isNotEmpty,
+            '预览',
+          );
+          expect(find.byKey(ValueKey('file-bubble-${e.id}')), findsNothing);
+        }
+      }
+      expect(find.text('7Z'), findsNothing);
+      expect(find.byKey(const ValueKey('file-symbol-archive')), findsOneWidget);
+      expect(find.text('取消发送'), findsNothing);
+      expect(find.text('等待连接'), findsNWidgets(3));
+      final cancel = find.byKey(
+        ValueKey('transfer-action-${pc.messages.last.id}'),
+      );
+      await t.tap(cancel);
+      await _advance(t);
+      expect(pc.messages.last.delivery, Delivery.cancelled);
+      expect(find.byTooltip('重试'), findsOneWidget);
+    });
+  });
+
+  testWidgets('文件失效时保留文字和待发送项，移除后可用 Enter 重试', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(1200, 800);
+      final good = File(p.join(pc.home.path, '保留.txt'))
+        ..writeAsStringSync('sample');
+      final missing = File(p.join(pc.home.path, '已移走.txt'))
+        ..writeAsStringSync('sample');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+        if (call.method == 'pickFiles') return [good.path, missing.path];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: false));
+      await _advance(t);
+      await t.tap(find.byTooltip('添加文件'));
+      await _advance(t);
+      await t.tap(find.byKey(const ValueKey('compose-burn')));
+      await _advance(t);
+      expect(pc.burnMode, isFalse);
+      missing.deleteSync();
+      const content = '发送前校验';
+      await t.enterText(find.byType(TextField), content);
+      await t.tap(find.byKey(const ValueKey('send-message')));
+      await _until(
+        t,
+        () => find.text('无法读取「已移走.txt」，请移除或重新选择').evaluate().isNotEmpty,
+        '失效提示',
+      );
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        content,
+      );
+      expect(pc.messages, hasLength(2));
+      expect(phone.messages, hasLength(2));
+      expect(find.text('发送'), findsOneWidget);
+      expect(find.byTooltip('移除 保留.txt'), findsOneWidget);
+      await t.tap(find.byTooltip('移除 已移走.txt'));
+      await _advance(t);
+      await t.tap(find.byType(TextField));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _until(
+        t,
+        () =>
+            phone.messages.length == 4 &&
+            pc.messages.last.delivery == Delivery.sent,
+        'Enter 一次发送剩余项',
+      );
+      expect(phone.messages[2].text, content);
+      expect(phone.messages.last.fileName, '保留.txt');
+      expect(good.readAsStringSync(), 'sample');
+    });
+  });
+
   testWidgets('两端原位揭开，发送方预览不计时，收件人点击才已读，阅后回复隐藏正文', (t) async {
     await _paired(t, (pc, phone) async {
       const text = '只看一次的内容';
@@ -336,7 +885,13 @@ void main() {
       await t.tap(find.text('回复'));
       await _advance(t);
       expect(find.text('阅后即焚消息'), findsOneWidget);
+      final destroyedId = pc.messages.last.id;
       await t.tap(find.byTooltip('提前销毁'));
+      await t.pump();
+      expect(find.byKey(ValueKey('nickname-$destroyedId')), findsNothing);
+      expect(cover, findsNothing);
+      expect(find.byType(RemovalEffect), findsNothing);
+      expect(find.text(text), findsNothing);
       await _until(
         t,
         () => pc.messages.length == 2 && phone.messages.length == 2,

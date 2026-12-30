@@ -37,20 +37,18 @@ extension _DeviceList on _Home {
   }
 
   Future<void> _switchDevice(String? id) async {
-    if (c.switching) return;
+    if (c.switching || _submitting) return;
     final adding = id == null;
     dismissKeyboard();
     dismissDisclosures();
-    if (c.burnMode && editor.text.isNotEmpty && id != c.link.peerKey) {
+    if (c.burnMode &&
+        (editor.text.isNotEmpty || sharedFiles.isNotEmpty) &&
+        id != c.link.peerKey) {
       if (!await confirm('切换设备？', '未发出的阅后即焚草稿不会保留。', '切换')) return;
     }
     if (!mounted) return;
     final previous = c.chatKey;
-    if (previous != id && sharedFiles.isNotEmpty) {
-      if (!await confirm('切换设备？', '这会清除待确认的分享列表，原文件将保留。', '切换')) return;
-      sharedFiles.clear();
-    }
-    if (!mounted) return;
+    if (c.burnMode && previous != id) discardAttachments(previous);
     navigate(0);
     try {
       await c.selectDevice(id);

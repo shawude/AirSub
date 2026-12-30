@@ -72,7 +72,7 @@ extension _Devices on _Home {
 
   Future<void> unlinkSelected() async {
     final key = c.link.peerKey;
-    if (key == null || c.switching) return;
+    if (key == null || c.switching || _submitting) return;
     if (!await confirm(
       '解除与${c.peer}的配对？',
       '取消这台设备的待发消息，清除阅后副本。普通记录和其他设备的配对会保留。',
@@ -81,6 +81,7 @@ extension _Devices on _Home {
       return;
     }
     if (!mounted || c.link.peerKey != key) return;
+    discardAttachments(key);
     await c.forget();
     if (mounted) navigate(0);
   }

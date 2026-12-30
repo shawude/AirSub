@@ -74,6 +74,11 @@ extension _BurnUI on _Home {
   }
 
   void toggleBurn() {
+    if (_submitting) return;
+    if (!c.burnMode && sharedFiles.any((f) => !f.privateMedia)) {
+      notice('阅后模式只支持图片和视频，请先移除其他附件');
+      return;
+    }
     if (!c.burnMode && c.link.online && !c.link.supportsBurn) {
       notice('请先更新另一台设备的同频');
       return;
@@ -162,7 +167,7 @@ extension _BurnUI on _Home {
     if (route != null && route.isActive) route.navigator?.removeRoute(route);
     _loadingPrivate.remove(e);
     _disclosed.remove(e)?.dispose();
-    if (e.videoOnly) unawaited(_InlineVideoState.release(e));
+    if (e.videoOnly || e.video) unawaited(_InlineVideoState.release(e));
     _restoreCapture();
   }
 
@@ -230,7 +235,7 @@ extension _BurnUI on _Home {
   }
 
   Widget burnCover(Entry e) {
-    final payload = _leaving.containsKey(e.id) ? null : _disclosed[e];
+    final payload = _disclosed[e];
     final media = e.imageOnly || e.videoOnly;
     final opened = payload != null;
     final child = payload == null
@@ -258,8 +263,7 @@ extension _BurnUI on _Home {
               seconds: e.burnSeconds,
               image: media,
               video: e.videoOnly,
-              indicator:
-                  !opened && e.readAt != null && !_leaving.containsKey(e.id)
+              indicator: !opened && e.readAt != null
                   ? _ExpiryLine(entry: e)
                   : null,
               child: child,

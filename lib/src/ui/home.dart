@@ -60,7 +60,20 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   final _leaving = <String, _ExitRow>{};
   final _exitTimers = <String, Timer>{};
   final _collectionKeys = <String, BuildContext>{};
-  final sharedFiles = <String>[];
+  final _attachments = <String?, List<_DraftFile>>{};
+  List<_DraftFile> get sharedFiles =>
+      _attachments.putIfAbsent(c.chatKey, () => []);
+  bool _submitting = false, _shareAgain = false;
+  final _separatePhotos = <String?>{};
+  _PhotoRows? _photoRows;
+  bool get _canMergePhotos =>
+      !c.burnMode &&
+      sharedFiles
+              .where((file) => isPhotoName(file.name))
+              .take(PhotoGroup.minimum)
+              .length >=
+          PhotoGroup.minimum;
+  String? _notificationTarget;
   @override
   void initState() {
     super.initState();
@@ -73,7 +86,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     });
     query.addListener(refresh);
     c.onNotice = notice;
+    c.showingNewest = _showingNewest;
+    scroll.addListener(_clearVisibleAlerts);
     c.onRemoving = (e, i) {
+      _photoRows = null;
       _selectionRows.remove(e.id);
       if (_drag?.anchor == e.id) endDrag(rebuild: false);
       hideContent(e);
@@ -81,13 +97,21 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       _selected.remove(e.id);
       _drag?.original.remove(e.id);
     };
-    c.onSealing = hideContent;
+    c.onSealing = (entry) {
+      _photoRows = null;
+      hideContent(entry);
+    };
     c.releaseVideo = _InlineVideoState.release;
     c.onChatReset = () {
+      _photoRows = null;
       if (!mounted) return;
       dismissDisclosures();
       resetSelection(rebuild: false);
       _selectionRows.clear();
+      if (c.chatKey != null) {
+        final unassigned = _attachments.remove(null);
+        if (unassigned != null) sharedFiles.addAll(unassigned);
+      }
       _changingChat = true;
       draftSave?.cancel();
       editor.text = c.draft;
@@ -116,14 +140,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       c.foreground =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     }
-    c.onNewEntry = () {
+    c.onNewEntry = (entries) {
       if (page == 0 &&
           !selecting &&
           !searching &&
           (c.messages.last.mine ||
               !scroll.hasClients ||
               (scroll.positions.length == 1 && scroll.offset < 130))) {
-        _freshIds.add(c.messages.last.id);
+        _freshIds.addAll(entries.reversed.take(12).map((m) => m.id));
         toLatest();
       }
     };
@@ -132,9 +156,19 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
         if (call.method == 'frameState') c.frame.update(call.arguments);
+        if (call.method == 'notificationReady') {
+          await _takeNotification();
+          return null;
+        }
+        if (call.method == 'openNotification') {
+          _notificationTarget = call.arguments as String?;
+          refresh();
+        }
         if (call.method == 'foregroundChanged') {
           c.foreground = call.arguments == true;
-          if (!c.foreground) {
+          if (c.foreground) {
+            refresh();
+          } else {
             endDrag();
             resetReadTimers();
             dismissDisclosures();
@@ -150,13 +184,80 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         await c.start();
-        if (Platform.isAndroid) await shared();
+        if (mounted && Platform.isAndroid) {
+          await _takeNotification();
+          await shared();
+        }
       });
     }
   }
 
+  bool _showingNewest() =>
+      mounted &&
+      c.foreground &&
+      page == 0 &&
+      !searching &&
+      !selecting &&
+      !_drawerBusy &&
+      !choosing &&
+      !c.switching &&
+      ModalRoute.isCurrentOf(context) == true &&
+      scaffold.currentState?.isDrawerOpen != true &&
+      (!scroll.hasClients ||
+          (scroll.positions.length == 1 && scroll.offset < 130));
+
+  void _clearVisibleAlerts() {
+    if (!mounted) return;
+    final key = c.chatKey;
+    if (key != null && c.alerts.has(key) && _showingNewest()) {
+      c.alerts.clear(key);
+    }
+  }
+
+  Future<void> _takeNotification() async {
+    final target = await PlatformBridge.channel.invokeMethod<String>(
+      'takeNotification',
+    );
+    if (target == null || !mounted) return;
+    _notificationTarget = target;
+    refresh();
+  }
+
+  Future<void> _handleNotification() async {
+    if (!mounted ||
+        !c.foreground ||
+        c.switching ||
+        _submitting ||
+        choosing ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    final key = _notificationTarget;
+    _notificationTarget = null;
+    if (key == null) {
+      _clearVisibleAlerts();
+      return;
+    }
+    if (key.isEmpty) {
+      if (!c.link.paired) navigate(0);
+      return;
+    }
+    if (key != c.chatKey) {
+      if (!c.link.pairedDevices.any((d) => d.key == key)) return;
+      await _switchDevice(key);
+      if (!mounted || c.chatKey != key) return;
+    }
+    navigate(0);
+    toLatest();
+    c.alerts.clear(key);
+  }
+
   Future<void> shared() async {
-    if (receivingShare || !Platform.isAndroid || !mounted) return;
+    if (!Platform.isAndroid || !mounted) return;
+    if (receivingShare) {
+      _shareAgain = true;
+      return;
+    }
     receivingShare = true;
     try {
       final paths = await PlatformBridge.paths('takeShared');
@@ -174,50 +275,41 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       notice('无法读取分享内容');
     } finally {
       receivingShare = false;
+      if (_shareAgain && mounted) {
+        _shareAgain = false;
+        unawaited(shared());
+      }
     }
   }
 
   Future<void> receiveFiles(List<String> paths) async {
     if (paths.isEmpty || !mounted) return;
-    navigate(0);
-    if (!c.link.paired) {
-      sharedFiles.addAll(paths);
-      refresh();
-      notice('已暂存 ${sharedFiles.length} 个文件，配对后可确认发送');
-      return;
+    if (page != 0 || searching || selecting) navigate(0);
+    final staged = sharedFiles;
+    final known = staged.map((f) => f.path).toSet();
+    for (final path in paths) {
+      if (path.isNotEmpty && known.add(path)) staged.add(_DraftFile(path));
     }
-    final mode = c.burnMode;
-    final seconds = c.burnDuration;
-    final key = c.link.peerKey;
-    final ok = await confirm(
-      mode ? '阅后即焚 · $seconds 秒' : '发送到${c.peer}？',
-      '${paths.take(4).map(p.basename).join('\n')}${paths.length > 4 ? '\n共 ${paths.length} 个文件' : ''}${c.link.online ? '' : '\n设备离线，重连后发送。'}',
-      '发送',
-    );
-    try {
-      if (ok && mounted) {
-        for (final path in paths) {
-          if (!mounted || key != c.link.peerKey || mode != c.burnMode) break;
-          try {
-            if (mode) {
-              await c.enqueueBurnMedia(path, seconds: seconds);
-            } else {
-              await c.enqueueFile(path);
-            }
-          } catch (e) {
-            notice(
-              e is FormatException
-                  ? e.message
-                  : e is LanException
-                  ? e.message
-                  : '无法添加 ${p.basename(path)}',
-            );
-          }
-        }
-        toLatest();
-      }
-    } finally {
-      if (mode) await _discardAvatarPicks(paths, c.home);
+    refresh();
+    if (!c.link.paired) {
+      notice('已暂存 ${staged.length} 个附件，配对后可发送');
+    } else if (c.burnMode && staged.any((f) => !f.privateMedia)) {
+      notice('阅后模式只支持图片和视频，请移除其他附件');
+    }
+  }
+
+  void removeAttachment(_DraftFile file) {
+    if (_submitting || !sharedFiles.remove(file)) return;
+    if (!_canMergePhotos) _separatePhotos.remove(c.chatKey);
+    unawaited(discardPickerFiles([file.path], c.home));
+    refresh();
+  }
+
+  void discardAttachments(String? peer) {
+    _separatePhotos.remove(peer);
+    final removed = _attachments.remove(peer);
+    if (removed != null) {
+      unawaited(discardPickerFiles(removed.map((f) => f.path), c.home));
     }
   }
 
@@ -226,14 +318,14 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     choosing = true;
     try {
       final result = await PlatformBridge.paths('pickFiles', {
-        'images': images && !c.burnMode,
-        'media': c.burnMode,
+        'media': images || c.burnMode,
       });
       await receiveFiles(result);
     } on PlatformException catch (e) {
       notice(e.message ?? '无法选择文件');
     } finally {
       choosing = false;
+      if (mounted) refresh();
     }
   }
 
@@ -261,6 +353,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
     if (!widget.autoStart) return;
     if (c.foreground) {
+      refresh();
       if (Platform.isAndroid) {
         unawaited(c.resumeIfAllowed());
         unawaited(shared());
@@ -276,6 +369,12 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     HardwareKeyboard.instance.removeHandler(_globalKeys);
     WidgetsBinding.instance.removeObserver(this);
     if (widget.autoStart) PlatformBridge.channel.setMethodCallHandler(null);
+    if (!_submitting) {
+      for (final key in _attachments.keys.toList()) {
+        discardAttachments(key);
+      }
+    }
+    c.showingNewest = null;
     c.onNotice = null;
     c.onNewEntry = null;
     c.onRemoving = null;
@@ -399,29 +498,42 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       showDeviceList();
       return;
     }
-    if (editor.text.trim().isEmpty) {
+    if (c.switching || _submitting) return;
+    if (editor.text.trim().isEmpty && sharedFiles.isEmpty) {
       if (c.desktop) inputFocus.requestFocus();
       return;
     }
-    if (c.switching) return;
     final key = c.link.peerKey;
     final content = editor.text;
+    final drafts = sharedFiles;
+    final batch = List.of(drafts);
+    _submitting = true;
     editor.clear();
+    refresh();
     try {
-      await c.enqueueText(content);
+      await c.enqueueBatch(
+        content,
+        batch.map((f) => f.path).toList(),
+        mergePhotos: !_separatePhotos.contains(key),
+      );
+      _separatePhotos.remove(key);
+      drafts.removeWhere(batch.toSet().contains);
       if (!mounted || key != c.link.peerKey) return;
-      toLatest();
       if (c.desktop) inputFocus.requestFocus();
     } catch (e) {
       if (!mounted || key != c.link.peerKey) return;
       editor.text = content + editor.text;
+      editor.selection = TextSelection.collapsed(offset: editor.text.length);
       notice(
         e is FormatException
             ? e.message
             : e is LanException
             ? e.message
-            : '消息未发送，请检查连接与存储',
+            : '消息未发送，请检查文件与存储',
       );
+    } finally {
+      _submitting = false;
+      if (mounted) refresh();
     }
   }
 
@@ -497,10 +609,61 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
   }
 
+  // The keyboard, reply, and multiline composer all change the available
+  // height independently. Measure the space left after the editor is laid
+  // out so neither animated strip can push the send button off screen.
+  Widget _chatHistory(bool attachmentsVisible) => LayoutBuilder(
+    builder: (ctx, bounds) {
+      final height = bounds.maxHeight;
+      final tight = height < 232;
+      // A collapsing strip can briefly retain both rows while the IME
+      // moves. Reserve its largest animated height until there is room.
+      const trayBudget = 110.0;
+      final showTray =
+          !selecting &&
+          height >= trayBudget &&
+          (attachmentsVisible ||
+              c.incoming.isEmpty ||
+              height >= trayBudget + 66);
+      final showProgress = height >= (showTray ? trayBudget : 0) + 66;
+      return Column(
+        children: [
+          Offstage(
+            offstage: !showProgress,
+            child: _Band(child: c.incoming.isEmpty ? null : incomingBar()),
+          ),
+          Expanded(child: c.link.paired ? conversation() : connectPanel()),
+          Offstage(
+            offstage: !showTray,
+            child: TextFieldTapRegion(
+              key: ValueKey(('drafts', c.chatKey)),
+              child: _Band(
+                fromTop: false,
+                child: attachmentsVisible
+                    ? _AttachmentTray(
+                        files: List.of(sharedFiles),
+                        compact: tight,
+                        onRemove: _submitting ? null : removeAttachment,
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: c,
     builder: (context, _) {
+      if ((_notificationTarget != null || c.alerts.has(c.chatKey)) &&
+          ModalRoute.isCurrentOf(context) == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_handleNotification());
+        });
+      }
       final narrow = context.compact;
       final rail = !narrow && !collapsed;
       final phone = !c.desktop && narrow;
@@ -530,7 +693,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           MediaQuery.sizeOf(context).height -
           MediaQuery.viewPaddingOf(context).top -
           bottomSpace;
-      final shortChat = phone && chatHeight < 225;
+      final attachmentsVisible = isChat && !selecting && sharedFiles.isNotEmpty;
+      final shortChat = phone && chatHeight < (attachmentsVisible ? 388 : 225);
       final body = Scaffold(
         key: scaffold,
         onDrawerChanged: drawerChanged,
@@ -622,27 +786,19 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                             child: Column(
                               children: [
                                 if (isChat) ...[
-                                  _Band(
-                                    child: !shortChat && c.incoming.isNotEmpty
-                                        ? incomingBar()
-                                        : null,
-                                  ),
                                   Expanded(
-                                    child: !c.link.paired
-                                        ? connectPanel()
-                                        : conversation(),
-                                  ),
-                                  _Band(
-                                    fromTop: false,
-                                    child: !shortChat && sharedFiles.isNotEmpty
-                                        ? pendingFiles()
-                                        : null,
+                                    child: _chatHistory(attachmentsVisible),
                                   ),
                                   if (c.link.paired)
                                     selectionDock(
                                       TextFieldTapRegion(
                                         child: composer(
-                                          tiny: phone && chatHeight < 175,
+                                          tiny:
+                                              phone &&
+                                              chatHeight <
+                                                  (attachmentsVisible
+                                                      ? 330
+                                                      : 175),
                                         ),
                                       ),
                                     ),

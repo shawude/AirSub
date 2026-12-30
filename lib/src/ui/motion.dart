@@ -339,7 +339,13 @@ class _ImeBar extends StatelessWidget {
 /// Fast sends are normally acknowledged during the entry animation. Only
 /// reserve space for a cancel button if the transfer is still in progress.
 class _TransferAction extends StatefulWidget {
-  const _TransferAction({required this.entry, required this.controller});
+  const _TransferAction({
+    required this.entry,
+    required this.controller,
+    this.overlay = false,
+    this.small = false,
+  });
+  final bool overlay, small;
   final Entry entry;
   final TransferController controller;
   @override
@@ -390,15 +396,37 @@ class _TransferActionState extends State<_TransferAction> {
     final m = widget.entry;
     final retry =
         m.delivery == Delivery.failed || m.delivery == Delivery.cancelled;
-    return _Band(
-      child: retry || _showCancel
-          ? TextButton(
-              onPressed: () => retry
-                  ? widget.controller.retry(m)
-                  : widget.controller.cancel(m),
-              child: Text(retry ? '重试' : '取消发送'),
-            )
-          : null,
+    if (!retry && !_showCancel) return const SizedBox.shrink();
+    final side = widget.small
+        ? 24.0
+        : context.compact
+        ? 36.0
+        : 32.0;
+    return _Arrival(
+      phase: retry,
+      enter: true,
+      millis: 135,
+      offset: const Offset(0, 2),
+      child: IconButton(
+        key: ValueKey('transfer-action-${m.id}'),
+        tooltip: retry ? '重试' : '取消发送',
+        onPressed: () =>
+            retry ? widget.controller.retry(m) : widget.controller.cancel(m),
+        padding: EdgeInsets.zero,
+        style: IconButton.styleFrom(
+          foregroundColor: widget.overlay ? Colors.white : context.ink,
+          backgroundColor: widget.overlay
+              ? const Color(0x97000000)
+              : context.ink.withValues(alpha: .065),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          minimumSize: Size.square(side),
+          maximumSize: Size.square(side),
+        ),
+        icon: Icon(
+          retry ? Icons.refresh_rounded : Icons.close_rounded,
+          size: widget.small ? 15 : 18,
+        ),
+      ),
     );
   }
 }

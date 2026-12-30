@@ -179,7 +179,16 @@ class TransferController extends ChangeNotifier {
   }
 
   String deviceName = '', nickname = '';
-  Uint8List? avatar;
+  Uint8List? _avatar;
+  String? _encodedAvatar;
+  Uint8List? get avatar => _avatar;
+  set avatar(Uint8List? value) {
+    _avatar = value == null
+        ? null
+        : Uint8List.fromList(value).asUnmodifiableView();
+    _encodedAvatar = null;
+  }
+
   Uint8List? get peerAvatar => link.peerAvatar;
   void Function(Entry entry, int index)? onRemoving;
 
@@ -270,6 +279,7 @@ class TransferController extends ChangeNotifier {
     if (photo is String && photo.isNotEmpty && photo.length < 350000) {
       try {
         avatar = base64Decode(photo);
+        _encodedAvatar = photo;
       } on FormatException {
         avatar = null;
       }
@@ -444,7 +454,7 @@ class TransferController extends ChangeNotifier {
     'keepConnected': keepConnected,
     'nickname': nickname,
     'burnDuration': burnDuration,
-    if (avatar != null) 'avatar': base64Encode(avatar!),
+    if (avatar != null) 'avatar': _encodedAvatar ??= base64Encode(avatar!),
     'draft': burnMode || _chatKey != null ? '' : draft,
   };
 

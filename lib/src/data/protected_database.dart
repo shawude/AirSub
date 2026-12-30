@@ -112,7 +112,7 @@ Future<Library> _openProtected(
       final next = await _openCiphertext(pending, vault);
       try {
         await next.db.transaction((tx) async {
-          await next._prefs.put(tx, settings);
+          await next._putPrefs(tx, settings);
           for (final m in entries) {
             await next._entries.record(m.id).put(tx, m.toMap());
           }
@@ -129,7 +129,7 @@ Future<Library> _openProtected(
       try {
         final saved = await checked.read();
         final events = await checked.pendingReceipts();
-        if (jsonEncode(await checked.prefs()) != jsonEncode(settings) ||
+        if (!Library._samePrefs(await checked.prefs(), settings) ||
             saved.length != entries.length ||
             events.length != receipts.length) {
           throw const VaultUnavailable();

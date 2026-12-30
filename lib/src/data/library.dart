@@ -198,12 +198,13 @@ class Entry {
   }
 }
 
-/// App-private records contain metadata only. File payloads are never copied into the database.
+/// Stores messages, receipts and preferences. Attachment files stay outside the database.
 class Library {
   Library._(this.db);
   final Database db;
   final _entries = stringMapStoreFactory.store('messages');
   final _prefs = stringMapStoreFactory.store('settings').record('profile');
+  final _portrait = stringMapStoreFactory.store('settings').record('portrait');
   static Future<Library> open(
     Directory dir, {
     LocalVault? vault,
@@ -227,10 +228,46 @@ class Library {
       ..sort((a, b) => a.storedAt.compareTo(b.storedAt));
   }
 
-  Future<Map<String, Object?>> prefs() async => await _prefs.get(db) ?? {};
-  Future<void> writePrefs(Map<String, Object?> settings) async {
-    await _prefs.put(db, settings);
+  Future<Map<String, Object?>> prefs() async {
+    final profile = Map<String, Object?>.of(await _prefs.get(db) ?? {});
+    // A legacy profile may still contain an inline avatar. Split it on
+    // the next normal write so existing installations need no extra copy.
+    final value = (await _portrait.get(db))?['image'];
+    if (value is String) profile['avatar'] = value;
+    return profile;
   }
+
+  static bool _samePrefs(Map<String, Object?> a, Map<String, Object?> b) =>
+      a.length == b.length &&
+      a.entries.every(
+        (entry) =>
+            b.containsKey(entry.key) &&
+            (entry.value == b[entry.key] ||
+                jsonEncode(entry.value) == jsonEncode(b[entry.key])),
+      );
+
+  Future<void> _putPrefs(
+    DatabaseClient tx,
+    Map<String, Object?> settings,
+  ) async {
+    final small = Map<String, Object?>.of(settings);
+    final picture = small.remove('avatar');
+    final old = (await _portrait.get(tx))?['image'];
+    if (picture != old) {
+      if (picture == null) {
+        await _portrait.delete(tx);
+      } else {
+        await _portrait.put(tx, {'image': picture});
+      }
+    }
+    final current = await _prefs.get(tx);
+    if (current == null || !_samePrefs(current, small)) {
+      await _prefs.put(tx, small);
+    }
+  }
+
+  Future<void> writePrefs(Map<String, Object?> settings) =>
+      db.transaction((tx) => _putPrefs(tx, settings));
 
   Future<void> save(Entry e) async {
     await _entries.record(e.id).put(db, e.toMap());
@@ -315,7 +352,7 @@ class Library {
       db.transaction((tx) async {
         await _entries.delete(tx);
         await _receipts.delete(tx);
-        await _prefs.put(tx, settings);
+        await _putPrefs(tx, settings);
       });
 
   Future<void> compactHistory() => db.compact();

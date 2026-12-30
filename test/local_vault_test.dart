@@ -264,6 +264,34 @@ void main() {
     });
   }
 
+  test('连续改草稿不会重复写入头像，也不会在恢复默认头像后读到旧照片', () async {
+    final vault = await host.open(root);
+    var lib = await Library.open(root, vault: vault);
+    final large = base64Encode(Uint8List(80 * 1024)..last = 79);
+    final prefs = <String, Object?>{
+      'nickname': '小屋',
+      'avatar': large,
+      'draft': 'a',
+    };
+    await lib.writePrefs(prefs);
+    await lib.close();
+    final file = File(p.join(root.path, LocalVault.databaseName));
+    final original = await file.length();
+    lib = await Library.open(root, vault: vault);
+    for (int i = 0; i < 12; i++) {
+      await lib.writePrefs({...prefs, 'draft': 'note-$i'});
+    }
+    await lib.close();
+    final delta = await file.length() - original;
+    expect(delta, lessThan(12 * 1024));
+    lib = await Library.open(root, vault: vault);
+    expect((await lib.prefs())['avatar'], large);
+    expect((await lib.prefs())['draft'], 'note-11');
+    await lib.writePrefs({'nickname': '小屋'});
+    expect((await lib.prefs()).containsKey('avatar'), isFalse);
+    await lib.close();
+    vault.dispose();
+  });
   test('数据库解锁错误和意外明文不允许自动重置', () async {
     final vault = await host.open(root);
     final library = await Library.open(root, vault: vault);

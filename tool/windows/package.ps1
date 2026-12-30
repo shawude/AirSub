@@ -1,32 +1,133 @@
-# Run after flutter build windows --release. Pass a clean Release directory
-# containing the VC++ runtime DLLs when building for a machine without them.
+# After "flutter build windows --release", run on the target architecture.
+[CmdletBinding()]
 param(
     [string]$ReleaseDirectory,
-    [string]$Destination
+    [string]$Destination,
+    [ValidateSet('x64', 'arm64')][string]$Architecture,
+    [switch]$IncludeRuntime,
+    [switch]$IncludeZip
 )
+
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\architecture.ps1"
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
-if (!$ReleaseDirectory) { $ReleaseDirectory = "$repo\build\windows\x64\runner\Release" }
-if (!$Destination) { $Destination = "$repo\dist\AirSub-Windows-x64.exe" }
-$release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
+$match = [regex]::Match((Get-Content "$repo\pubspec.yaml" -Raw), '(?m)^version:\s*(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)(?:\+\d+)?\s*$')
+if (!$match.Success) { throw 'Expected a version in pubspec.yaml.' }
+$version = $match.Groups[1].Value
+if (!$Architecture) {
+    $Architecture = if ($ReleaseDirectory) {
+        Get-AirSubBinaryArchitecture -Path (Resolve-Path -LiteralPath "$ReleaseDirectory\airsub.exe").Path
+    } else {
+        [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    }
+}
+$Architecture = $Architecture.ToLowerInvariant()
+if ($Architecture -notin 'arm64', 'x64') { throw "Unsupported Windows architecture $Architecture" }
+if (!$ReleaseDirectory) { $ReleaseDirectory = "$repo\build\windows\$Architecture\runner\Release" }
+if (!$Destination) { $Destination = "$repo\dist\v$version\AirSub-v$version-windows-$Architecture.exe" }
+$release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path.TrimEnd('\')
 $out = [IO.Path]::GetFullPath($Destination)
-if ($out.StartsWith($release + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Place the output outside the input directory.'
+if ($out.StartsWith($release + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    [IO.Path]::GetExtension($out) -ne '.exe') {
+    throw 'Choose an EXE destination outside the Release directory.'
 }
-foreach ($item in 'airsub.exe','airsub_tray.exe','airsub_tray.dll','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin') {
-    if (!(Test-Path -LiteralPath "$release\$item" -PathType Leaf)) { throw "Missing $item" }
+
+function Find-AirSubVisualStudio {
+    $where = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (!(Test-Path -LiteralPath $where)) { throw 'Visual Studio Installer is required.' }
+    $toolset = if ($Architecture -eq 'arm64') { 'ARM64' } else { 'x86.x64' }
+    $vs = & $where -latest -products '*' -requires "Microsoft.VisualStudio.Component.VC.Tools.$toolset" -property installationPath
+    if (!$vs) { throw "Visual Studio C++ tools for $Architecture could not be found." }
+    return $vs
 }
+
+function Get-AirSubRuntimeFiles([string]$VisualStudio) {
+    $root = "$VisualStudio\VC\Redist\MSVC"
+    $versions = Get-ChildItem -LiteralPath $root -Directory |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' } |
+        Sort-Object { [version]$_.Name } -Descending
+    foreach ($v in $versions) {
+        $base = Join-Path $v.FullName $Architecture
+        if (!(Test-Path -LiteralPath $base)) { continue }
+        $crt = Get-ChildItem -LiteralPath $base -Directory -Filter 'Microsoft.VC*.CRT' |
+            Where-Object { $_.Name -match '^Microsoft\.VC\d+\.CRT$' } |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if ($crt -and (Test-Path -LiteralPath "$($crt.FullName)\vcruntime140.dll") -and
+            (Test-Path -LiteralPath "$($crt.FullName)\msvcp140.dll")) {
+            return Get-ChildItem -LiteralPath $crt.FullName -File -Filter '*.dll'
+        }
+    }
+    throw "Install the Visual C++ redistributable files for $Architecture under $root."
+}
+
+# Only collect runnable files, assets and dependencies from the build tree.
+$files = [ordered]@{}
+foreach ($name in 'airsub.exe','airsub_tray.exe','airsub_tray.dll','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin') {
+    if (!(Test-Path -LiteralPath "$release\$name" -PathType Leaf)) { throw "Missing $name" }
+}
+foreach ($file in (Get-ChildItem -LiteralPath $release -File -Recurse)) {
+    $name = $file.FullName.Substring($release.Length + 1).Replace('\','/')
+    if ($name -in 'airsub.exe','airsub_tray.exe','native_assets.json','data/app.so','data/icudtl.dat' -or
+        $name -like 'data/flutter_assets/*' -or $name -like '*.dll') {
+        $files[$name] = $file.FullName
+    }
+}
+if ($IncludeRuntime -or $Architecture -eq 'arm64') { $vs = Find-AirSubVisualStudio }
+if ($IncludeRuntime) {
+    foreach ($dll in (Get-AirSubRuntimeFiles $vs)) { $files[$dll.Name] = $dll.FullName }
+}
+foreach ($entry in $files.GetEnumerator()) {
+    if ($entry.Key -match '\.(?:exe|dll|so)$') {
+        Assert-AirSubBinaryArchitecture -Path $entry.Value -Architecture $Architecture
+    }
+}
+
+# The legacy .NET Framework compiler does not support /platform:arm64.
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$bundle = Join-Path ([IO.Path]::GetDirectoryName($out)) ('AirSub-' + [Guid]::NewGuid().ToString('N') + '.zip')
-[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out))
+$defines = @()
+if ($Architecture -eq 'arm64') {
+    $compiler = @('Roslyn','arm64\Roslyn','amd64\Roslyn') |
+        ForEach-Object { "$vs\MSBuild\Current\Bin\$_\csc.exe" } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$compiler) { throw 'Install the Roslyn C# compiler in Visual Studio.' }
+    $defines = @('/define:AIRSUB_ARM64')
+}
+
+$folder = [IO.Path]::GetDirectoryName($out)
+[void][IO.Directory]::CreateDirectory($folder)
+$temp = Join-Path $folder ('AirSub-' + [Guid]::NewGuid().ToString('N'))
+$bundle = $temp + '.zip'
+$launcher = $temp + '.exe'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
-    [IO.Compression.ZipFile]::CreateFromDirectory($release, $bundle)
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$out" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs"
+    $zip = [IO.Compression.ZipFile]::Open($bundle, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($entry in $files.GetEnumerator()) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, $entry.Key)
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    & $compiler /nologo /target:winexe "/platform:$Architecture" @defines /optimize+ /codepage:65001 "/out:$launcher" "/win32icon:$repo\windows\runner\resources\app_icon.ico" "/resource:$bundle,AirSub.zip" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll "$PSScriptRoot\Portable.cs"
     if ($LASTEXITCODE) { throw 'Windows package compilation failed' }
-    $check = Start-Process -FilePath $out -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
+    Assert-AirSubBinaryArchitecture -Path $launcher -Architecture $Architecture
+    $check = Start-Process -FilePath $launcher -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
     if ($check.ExitCode) { throw 'Windows package extraction check failed' }
-    Get-Item -LiteralPath $out
+
+    $artifacts = @($out)
+    Copy-Item -LiteralPath $launcher -Destination $out -Force
+    if ($IncludeZip) {
+        $zipPath = [IO.Path]::ChangeExtension($out, '.zip')
+        Copy-Item -LiteralPath $bundle -Destination $zipPath -Force
+        $artifacts += $zipPath
+    }
+    foreach ($item in $artifacts) {
+        $digest = (Get-FileHash -LiteralPath $item -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$item.sha256", "$digest  $([IO.Path]::GetFileName($item))`n", [Text.Encoding]::ASCII)
+        Get-Item -LiteralPath $item
+    }
 } finally {
-    if (Test-Path -LiteralPath $bundle -PathType Leaf) { Remove-Item -LiteralPath $bundle }
+    foreach ($item in $bundle,$launcher) {
+        if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item }
+    }
 }

@@ -8,7 +8,11 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("同频")]
+#if AIRSUB_ARM64
+[assembly: AssemblyDescription("同频 · Windows ARM64")]
+#else
 [assembly: AssemblyDescription("同频 · Windows x64")]
+#endif
 [assembly: AssemblyProduct("AirSub")]
 [assembly: AssemblyVersion("0.1.0.1")]
 

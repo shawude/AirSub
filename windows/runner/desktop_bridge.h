@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "window_chrome.h"
 
@@ -30,7 +31,9 @@ class DesktopBridge {
   void ReportForeground(bool active);
   bool SetSecureViewer(bool enabled);
   bool AddTrayIcon();
-  bool Notify(const std::wstring& title, const std::wstring& body);
+  bool Notify(const std::wstring& title, const std::wstring& body,
+              const std::string& peer, bool quiet, int count);
+  void DismissNotice();
   bool HideToTray();
   void ShowWindowAgain();
   void ShowTrayMenu();
@@ -46,10 +49,13 @@ class DesktopBridge {
   bool foreground_ = false;
   bool tray_menu_open_ = false;
   bool tray_visible_ = false;
-  bool explained_close_ = false;
+  std::optional<std::string> notification_peer_;
   bool quitting_ = false;
   std::thread copy_worker_;
   Reply copy_reply_;
+  std::thread thumbnail_worker_;
+  Reply thumbnail_reply_;
+  std::vector<uint8_t> thumbnail_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

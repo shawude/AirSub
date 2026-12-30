@@ -7,6 +7,7 @@
 
 #include <flutter/standard_method_codec.h>
 
+#include <cstring>
 #include <utility>
 
 #include "lan_interfaces.h"
@@ -19,6 +20,7 @@ using Value = flutter::EncodableValue;
 constexpr UINT kTrayCallback = WM_APP + 0x422;
 constexpr UINT kCopyFinished = WM_APP + 0x423;
 constexpr UINT kCheckForeground = WM_APP + 0x424;
+constexpr UINT kThumbnailReady = WM_APP + 0x425;
 constexpr int kMenuShow = 1;
 constexpr int kMenuQuit = 2;
 constexpr DWORD kDarkTitleBar = 20;
@@ -109,7 +111,7 @@ HRESULT PickFiles(HWND window, bool images, bool media,
                           FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR |
                           FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
   if (FAILED(hr)) return hr;
-  dialog->SetTitle(media ? L"选择阅后即焚图片或视频"
+  dialog->SetTitle(media ? L"选择图片或视频"
                          : images ? L"选择图片" : L"选择文件");
   if (media) {
     const COMDLG_FILTERSPEC filters[] = {
@@ -141,6 +143,54 @@ HRESULT PickFiles(HWND window, bool images, bool media,
     if (!path.empty()) files->emplace_back(Utf8FromUtf16(path.c_str()));
   }
   return S_OK;
+}
+
+// Use the OS thumbnail provider on a worker, without starting a player or
+// returning a file-type icon as a video frame. Flutter decodes the small BMP.
+std::vector<uint8_t> VideoThumbnail(const std::wstring& path) {
+  ComPtr<IShellItemImageFactory> factory;
+  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                        IID_PPV_ARGS(factory.GetAddressOf())))) {
+    return {};
+  }
+  HBITMAP bitmap = nullptr;
+  if (FAILED(factory->GetImage({320, 320}, SIIGBF_THUMBNAILONLY, &bitmap)) ||
+      bitmap == nullptr) {
+    return {};
+  }
+  BITMAP shape{};
+  std::vector<uint8_t> bytes;
+  if (GetObjectW(bitmap, sizeof(shape), &shape) &&
+      shape.bmWidth > 0 && shape.bmHeight > 0 &&
+      shape.bmWidth <= 1024 && shape.bmHeight <= 1024) {
+    BITMAPINFO info{};
+    auto& header = info.bmiHeader;
+    header.biSize = sizeof(header);
+    header.biWidth = shape.bmWidth;
+    header.biHeight = -shape.bmHeight;
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+    BITMAPFILEHEADER file{};
+    file.bfType = 0x4d42;
+    file.bfOffBits = sizeof(file) + sizeof(header);
+    file.bfSize = file.bfOffBits + shape.bmWidth * shape.bmHeight * 4;
+    bytes.resize(file.bfSize);
+    std::memcpy(bytes.data(), &file, sizeof(file));
+    std::memcpy(bytes.data() + sizeof(file), &header, sizeof(header));
+    const HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc || GetDIBits(dc, bitmap, 0, static_cast<UINT>(shape.bmHeight),
+                         bytes.data() + file.bfOffBits, &info, DIB_RGB_COLORS)
+                   != shape.bmHeight) {
+      bytes.clear();
+    }
+    if (dc) DeleteDC(dc);
+    for (size_t pos = file.bfOffBits + 3; pos < bytes.size(); pos += 4) {
+      bytes[pos] = 255;
+    }
+  }
+  DeleteObject(bitmap);
+  return bytes;
 }
 
 NOTIFYICONDATAW TrayData(HWND window) {
@@ -180,6 +230,7 @@ DesktopBridge::~DesktopBridge() {
     Shell_NotifyIconW(NIM_DELETE, &data);
   }
   if (copy_worker_.joinable()) copy_worker_.join();
+  if (thumbnail_worker_.joinable()) thumbnail_worker_.join();
 }
 
 bool DesktopBridge::IsForeground() const {
@@ -239,24 +290,37 @@ bool DesktopBridge::AddTrayIcon() {
   return tray_visible_;
 }
 
-bool DesktopBridge::Notify(const std::wstring& title, const std::wstring& body) {
+bool DesktopBridge::Notify(const std::wstring& title, const std::wstring& body,
+                           const std::string& peer, bool quiet, int count) {
   if (!tray_visible_ && !AddTrayIcon()) return false;
   auto data = TrayData(window_);
-  data.uFlags = NIF_INFO;
+  data.uFlags = NIF_INFO | NIF_TIP | NIF_SHOWTIP;
   data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+  if (quiet) data.dwInfoFlags |= NIIF_NOSOUND;
+  const auto tip = count > 0 ? L"同频 · " + std::to_wstring(count) + L" 条新消息"
+                             : std::wstring(L"同频");
+  wcsncpy_s(data.szTip, tip.c_str(), _TRUNCATE);
   wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
   wcsncpy_s(data.szInfo, body.c_str(), _TRUNCATE);
-  return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+  if (!Shell_NotifyIconW(NIM_MODIFY, &data)) return false;
+  notification_peer_ = peer;
+  return true;
+}
+
+void DesktopBridge::DismissNotice() {
+  if (!notification_peer_) return;
+  notification_peer_.reset();
+  if (!tray_visible_) return;
+  auto data = TrayData(window_);
+  data.uFlags = NIF_INFO | NIF_TIP | NIF_SHOWTIP;
+  wcscpy_s(data.szTip, L"同频");
+  Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 bool DesktopBridge::HideToTray() {
   // Don't leave an unreachable hidden window if the shell isn't running.
   if (!tray_visible_ && !AddTrayIcon()) return false;
   ShowWindow(window_, SW_HIDE);
-  if (!explained_close_) {
-    explained_close_ = Notify(L"同频已在后台运行",
-                              L"单击托盘图标可恢复窗口，右键菜单可退出。");
-  }
   return true;
 }
 
@@ -381,6 +445,20 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     } else {
       reply->Success(Value(Utf8FromUtf16(dir.c_str())));
     }
+  } else if (method == "videoThumbnail") {
+    // The Dart tray schedules just one thumbnail at a time.
+    if (thumbnail_reply_) {
+      reply->Success();
+      return;
+    }
+    thumbnail_reply_ = std::move(reply);
+    thumbnail_worker_ = std::thread([this, path = text("path")] {
+      if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        thumbnail_ = VideoThumbnail(path);
+        CoUninitialize();
+      }
+      PostMessageW(window_, kThumbnailReady, 0, 0);
+    });
   } else if (method == "pickFiles") {
     flutter::EncodableList files;
     if (FAILED(PickFiles(window_, Field<bool>(args, "images"),
@@ -407,7 +485,17 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
       reply->Success(Value(true));
     }
   } else if (method == "notify") {
-    reply->Success(Value(Notify(text("title"), text("body"))));
+    reply->Success(Value(Notify(text("title"), text("body"),
+                                Field<std::string>(args, "peer"),
+                                Field<bool>(args, "quiet"),
+                                Field<int32_t>(args, "count"))));
+  } else if (method == "dismissNotification" ||
+             method == "dismissAllNotifications") {
+    if (method == "dismissAllNotifications" ||
+        notification_peer_ == Field<std::string>(args, "peer")) {
+      DismissNotice();
+    }
+    reply->Success();
   } else if (method == "minimizeToTray") {
     reply->Success(Value(HideToTray()));
   } else if (method == "customFrame") {
@@ -483,9 +571,18 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
     }
     case kTrayCallback:
       switch (LOWORD(lparam)) {
+        case NIN_BALLOONUSERCLICK: {
+          const auto peer = notification_peer_;
+          DismissNotice();
+          ShowWindowAgain();
+          if (peer) {
+            channel_.InvokeMethod("openNotification",
+                                  std::make_unique<Value>(*peer));
+          }
+          break;
+        }
         case NIN_SELECT:
         case NIN_KEYSELECT:
-        case NIN_BALLOONUSERCLICK:
         case WM_LBUTTONUP:
           ShowWindowAgain();
           break;
@@ -496,6 +593,13 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
       return 0;
     case WM_DROPFILES:
       DropFiles(reinterpret_cast<HDROP>(wparam));
+      return 0;
+    case kThumbnailReady:
+      if (thumbnail_reply_) {
+        thumbnail_worker_.join();
+        auto reply = std::move(thumbnail_reply_);
+        reply->Success(Value(std::move(thumbnail_)));
+      }
       return 0;
     case kCopyFinished:
       if (copy_reply_) {

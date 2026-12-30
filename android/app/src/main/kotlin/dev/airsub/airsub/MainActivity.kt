@@ -18,6 +18,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.DragEvent
+import android.view.View
 import android.view.Surface
 import android.view.WindowManager
 import androidx.core.content.FileProvider
@@ -35,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var video: InlineVideoChannel? = null
     private var hostResumed = false
+    private var tappedPeer: String? = null
     private var viewerAddedSecure = false
     private val tilt = TiltEvents()
     private var tiltChannel: EventChannel? = null
@@ -49,11 +52,30 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) acceptShare(intent)
+        acceptNotification(intent)
+        // Android split-screen / cross-app drops use the same staging area
+        // as a system share. Hold the temporary grants until import finishes.
+        findViewById<View>(android.R.id.content).setOnDragListener { _, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.clipDescription != null
+                DragEvent.ACTION_DROP -> {
+                    val clips = event.clipData ?: return@setOnDragListener false
+                    val uris = (0 until clips.itemCount)
+                        .mapNotNull { clips.getItemAt(it).uri }.filter { it.scheme == "content" }
+                    if (uris.isEmpty()) return@setOnDragListener false
+                    val permission = runCatching { requestDragAndDropPermissions(event) }.getOrNull()
+                    importShare(uris, null) { permission?.release() }
+                    true
+                }
+                else -> true
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         acceptShare(intent)
+        acceptNotification(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -183,13 +205,48 @@ class MainActivity : FlutterActivity() {
                     result.success(false)
                 }
             }
+            "transferProgress" -> {
+                val id = call.argument<String>("id")
+                if (id == null) {
+                    TransferNotice.clear()
+                } else {
+                    val progress = call.argument<Int>("percent")?.let {
+                        TransferNotice.Progress(
+                            call.argument<String>("peer").orEmpty(),
+                            call.argument<String>("title").orEmpty(),
+                            call.argument<String>("detail").orEmpty(),
+                            it.coerceIn(0, 100)
+                        )
+                    }
+                    TransferNotice.update(this, hostResumed, id, progress)
+                }
+                result.success(null)
+            }
             "notify" -> {
-                notifyMessage(call.argument<String>("title") ?: "同频", call.argument<String>("body").orEmpty())
+                notifyMessage(call)
+                result.success(null)
+            }
+            "takeNotification" -> {
+                result.success(tappedPeer)
+                tappedPeer = null
+            }
+            "dismissNotification" -> {
+                val key = call.argument<String>("peer")
+                if (!key.isNullOrEmpty()) getSystemService(NotificationManager::class.java).cancel(key, MESSAGE_ID)
+                result.success(null)
+            }
+            "dismissAllNotifications" -> {
+                TransferNotice.clear()
+                getSystemService(NotificationManager::class.java).cancelAll()
                 result.success(null)
             }
             "multicast" -> {
                 setMulticast(call.argument<Boolean>("enable") == true)
                 result.success(null)
+            }
+            "videoThumbnail" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result) { storage.videoThumbnail(path) }
             }
             "pickFiles" -> {
                 val images = call.argument<Boolean>("images") == true
@@ -283,30 +340,54 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun acceptNotification(intent: Intent) {
+        if (intent.action != OPEN_CHAT || !intent.hasExtra("peer")) return
+        tappedPeer = intent.getStringExtra("peer")?.take(128) ?: return
+        intent.removeExtra("peer")
+        channel?.invokeMethod("notificationReady", null)
+    }
+
     @Suppress("DEPRECATION")
-    private fun notifyMessage(title: String, body: String) {
+    private fun notifyMessage(call: MethodCall) {
+        val title = call.argument<String>("title") ?: "同频"
+        val body = call.argument<String>("body").orEmpty()
+        val peer = call.argument<String>("peer").orEmpty()
+        val count = call.argument<Int>("count") ?: 1
+        val quiet = call.argument<Boolean>("quiet") == true
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(POST) != PackageManager.PERMISSION_GRANTED) return
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
-        val builder = if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 NotificationChannel(MESSAGES, "消息与文件", NotificationManager.IMPORTANCE_DEFAULT)
             )
+        }
+        fun builder() = if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(this, MESSAGES)
         } else Notification.Builder(this)
         val launch = Intent(this, MainActivity::class.java)
+            .setAction(OPEN_CHAT)
+            .putExtra("peer", peer)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val tap = PendingIntent.getActivity(
-            this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this, peer.hashCode(), launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        manager.notify(
-            MESSAGE_ID,
-            builder.setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle(title.take(120)).setContentText(body.take(512))
-                .setContentIntent(tap).setAutoCancel(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .build()
-        )
+        val locked = builder()
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("同频").setContentText(if (peer.isEmpty()) "设备配对请求" else "收到新消息")
+            .build()
+        val notice = builder()
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentTitle(title.take(120)).setContentText(body.take(512))
+            .setContentIntent(tap).setAutoCancel(true)
+            .setNumber(count).setOnlyAlertOnce(quiet)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(locked)
+        if (Build.VERSION.SDK_INT < 26 && !quiet) {
+            notice.setDefaults(Notification.DEFAULT_ALL)
+        }
+        manager.notify(peer.ifEmpty { null }, MESSAGE_ID, notice.build())
     }
 
     private fun setMulticast(enable: Boolean) {
@@ -411,9 +492,14 @@ class MainActivity : FlutterActivity() {
         val text = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
         val uris = runCatching { collectUris(intent) }.getOrDefault(emptyList())
         if (text.isNullOrBlank() && uris.isEmpty()) return
+        importShare(uris, text)
+    }
+
+    private fun importShare(uris: List<Uri>, text: String?, release: () -> Unit = {}) {
         worker.execute {
             val files = runCatching { storage.importFiles(uris) }
             runOnUiThread {
+                release()
                 if (!isDestroyed) {
                     if (!text.isNullOrBlank()) incomingText.add(text)
                     incomingFiles.addAll(files.getOrDefault(emptyList()))
@@ -446,6 +532,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        TransferNotice.clear()
         video?.close()
         video = null
         if (viewerAddedSecure) setSecureViewer(false)
@@ -466,6 +553,7 @@ class MainActivity : FlutterActivity() {
         private const val PICK = 4191
         private const val SAVE = 4192
         private const val SCAN = 4193
+        const val OPEN_CHAT = "dev.airsub.airsub.OPEN_CHAT"
         private const val MESSAGES = "airsub.messages"
         private const val MESSAGE_ID = 100
     }

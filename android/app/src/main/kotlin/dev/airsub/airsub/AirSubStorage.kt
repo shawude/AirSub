@@ -1,10 +1,14 @@
 package dev.airsub.airsub
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -41,6 +45,37 @@ internal class AirSubStorage(private val context: Context) {
         if (file.parentFile != File(data.canonicalFile, "burn")) return readable(file.path)
         require(file.isFile) { "视频已失效" }
         return file
+    }
+
+    // Decode a single sync frame on the activity's I/O worker. No surface,
+    // playback, audio session or on-disk thumbnail is created for a draft.
+    fun videoThumbnail(path: String): ByteArray? {
+        val source = readable(path)
+        val retriever = MediaMetadataRetriever()
+        try {
+            source.inputStream().use { retriever.setDataSource(it.fd) }
+            val frame = if (Build.VERSION.SDK_INT >= 27) {
+                retriever.getScaledFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
+            } else {
+                retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } ?: return null
+            try {
+                val edge = maxOf(frame.width, frame.height)
+                val small = if (edge > 384) Bitmap.createScaledBitmap(
+                    frame, maxOf(1, frame.width * 384 / edge), maxOf(1, frame.height * 384 / edge), true
+                ) else frame
+                try {
+                    val bytes = ByteArrayOutputStream()
+                    return if (small.compress(Bitmap.CompressFormat.JPEG, 86, bytes)) bytes.toByteArray() else null
+                } finally {
+                    if (small !== frame) small.recycle()
+                }
+            } finally {
+                frame.recycle()
+            }
+        } finally {
+            retriever.release()
+        }
     }
 
     fun importFiles(uris: List<Uri>, onlyMedia: Boolean = false): List<String> {

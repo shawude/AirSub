@@ -45,13 +45,9 @@ void main() {
         final logs = find.byKey(const ValueKey('settings-system-log'));
         await tester.ensureVisible(logs);
         await tester.pumpAndSettle();
-        await tester.tap(logs);
-        await tester.pumpAndSettle();
-        expect(find.text('应用启动 · 成功'), findsOneWidget);
-        expect(find.text('导出 ZIP'), findsOneWidget);
-        await tester.tap(find.byTooltip('关闭'));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('system-log-dialog')), findsNothing);
+        expect(logs.hitTestable(), findsOneWidget);
+        expect(find.text('导出系统日志'), findsOneWidget);
+        expect(find.textContaining('不会自动上传'), findsOneWidget);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
         expect(find.text('昵称'), findsNothing);

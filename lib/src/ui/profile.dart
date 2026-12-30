@@ -263,7 +263,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
               ),
             ),
           ),
-        if (_error != null) _LogHelp(log: widget.controller.systemLog),
+        if (_error != null) LogExportButton(log: widget.controller.systemLog),
         const SizedBox(height: 18),
         TextFormField(
           key: const ValueKey('profile-nickname'),

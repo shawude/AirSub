@@ -85,17 +85,7 @@ Future<void> main() async {
                           ? '无法解锁本机数据，已保留原文件。请使用原来的系统账户和应用安装，勿清除应用数据。'
                           : '无法打开同频的本机数据。请关闭其他同频窗口，检查存储空间与权限后重新打开。',
                     ),
-                    if (diagnostics != null)
-                      Builder(
-                        builder: (context) => TextButton(
-                          onPressed: () => showSystemLog(
-                            context,
-                            diagnostics,
-                            exportNow: true,
-                          ),
-                          child: const Text('导出日志（ZIP）'),
-                        ),
-                      ),
+                    if (diagnostics != null) LogExportButton(log: diagnostics),
                   ],
                 ),
               ),

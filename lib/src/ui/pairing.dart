@@ -35,8 +35,8 @@ extension _Pairing on _Home {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(c.link.error ?? '请扫描电脑端最新的二维码'),
-                _LogHelp(log: c.systemLog),
+                Text(c.link.error ?? '请扫描另一台设备上最新的二维码'),
+                LogExportButton(log: c.systemLog),
               ],
             ),
           ),
@@ -337,7 +337,7 @@ extension _Pairing on _Home {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _pairHint(error),
-                  _LogHelp(log: c.systemLog),
+                  LogExportButton(log: c.systemLog),
                 ],
               ),
             ),

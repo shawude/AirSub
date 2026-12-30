@@ -35,7 +35,15 @@ void main() {
     root.deleteSync(recursive: true);
   });
 
-  Future<void> render(WidgetTester t, Size size, {bool direct = false}) async {
+  Finder exportButton(bool settings) => find.byKey(
+    ValueKey(settings ? 'settings-system-log' : 'issue-export-log'),
+  );
+
+  Future<void> render(
+    WidgetTester t,
+    Size size, {
+    bool settings = false,
+  }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
     addTearDown(t.view.reset);
@@ -43,16 +51,15 @@ void main() {
       MaterialApp(
         theme: makeTheme(size.width > 600),
         home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => showSystemLog(context, log, exportNow: direct),
-              child: const Text('打开日志'),
-            ),
+          body: Center(
+            child: settings
+                ? LogExportButton.settings(log: log, enabled: true)
+                : LogExportButton(log: log),
           ),
         ),
       ),
     );
-    await t.tap(find.text('打开日志'));
+    await t.tap(exportButton(settings));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
   }
@@ -111,18 +118,18 @@ void main() {
     TargetPlatform.android,
     TargetPlatform.iOS,
   });
-  for (final direct in [false, true]) {
-    testWidgets('模拟系统另存为，验证导出参数、取消、失败重试和用户副本 direct=$direct', (t) async {
+  for (final settings in [false, true]) {
+    testWidgets('从${settings ? '设置' : '错误提示'}直接导出，验证取消、失败重试和用户副本', (t) async {
       final platform = defaultTargetPlatform;
       final windows = platform == TargetPlatform.windows;
       final size = switch (platform) {
         TargetPlatform.windows => const Size(1460, 900),
         TargetPlatform.android => const Size(320, 568),
         TargetPlatform.iOS =>
-          direct ? const Size(390, 844) : const Size(834, 1194),
+          settings ? const Size(390, 844) : const Size(834, 1194),
         _ => throw UnsupportedError(platform.name),
       };
-      if (direct) {
+      if (settings) {
         t.binding.platformDispatcher.textScaleFactorTestValue = 1.55;
         addTearDown(t.binding.platformDispatcher.clearTextScaleFactorTestValue);
       }
@@ -163,31 +170,27 @@ void main() {
       addTearDown(
         () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
       );
-      await render(t, size, direct: direct);
-      expect(find.text('系统日志'), findsOneWidget);
-      expect(find.text('导出 ZIP'), findsOneWidget);
-      expect(find.textContaining('最多 128 条'), findsOneWidget);
-      expect(find.textContaining('不会自动上传'), findsOneWidget);
-      expect(find.textContaining('共 34 条，预览最近 30 条'), findsOneWidget);
-      expect(find.text('网卡选择 · 成功'), findsNWidgets(28));
-      expect(find.text('扫码连接 · 超时'), findsOneWidget);
-      expect(find.textContaining('系统码 10060'), findsOneWidget);
+      await render(t, size, settings: settings);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('导出 ZIP'), findsNothing);
+      expect(find.text('正在导出日志…'), findsOneWidget);
+      expect(find.text('扫码连接 · 超时'), findsNothing);
       expect(find.textContaining('secret'), findsNothing);
-      final export = find.byKey(const ValueKey('log-export'));
+      final export = exportButton(settings);
       final clear = find.byKey(const ValueKey('log-clear'));
-      if (!direct) {
-        expect(staged, isEmpty);
-        await t.tap(export);
-      }
       await waitUntil(t, () => staged.isNotEmpty);
       try {
         expect(log.exporting, isTrue);
         expect(PlatformBridge.dialogActive, isTrue);
-        expect(t.widget<FilledButton>(export).onPressed, isNull);
-        expect(t.widget<TextButton>(clear).onPressed, isNull);
-        await t.binding.handlePopRoute();
+        if (settings) {
+          expect(t.widget<ListTile>(export).onTap, isNull);
+          expect(t.widget<TextButton>(clear).onPressed, isNull);
+        } else {
+          expect(t.widget<TextButton>(export).onPressed, isNull);
+          expect(clear, findsNothing);
+        }
+        await t.tap(export);
         await t.pumpAndSettle();
-        expect(find.text('系统日志'), findsOneWidget);
         expect(staged, hasLength(1));
         checkZip(staged.single, original);
       } finally {
@@ -200,13 +203,10 @@ void main() {
       await t.tap(export);
       await waitFor(t, '导出失败');
       expect(PlatformBridge.dialogActive || log.exporting, isFalse);
-      expect(
-        find.textContaining('系统码 -2147024891'),
-        windows ? findsOneWidget : findsNothing,
-      );
       expect(find.textContaining('secret'), findsNothing);
       expect(staged.last.parent.existsSync(), isFalse);
       final retry = await log.snapshot();
+      expect(retry.last.native, windows ? -2147024891 : isNull);
       expect(
         retry.where((e) => e.event == LogEvent.export).map((e) => e.code),
         [LogCode.begin, LogCode.cancelled, LogCode.begin, LogCode.failed],
@@ -217,47 +217,41 @@ void main() {
       expect(staged.last.parent.existsSync(), isFalse);
       expect(PlatformBridge.dialogActive || log.exporting, isFalse);
       expect((await log.snapshot()).last.code, LogCode.ok);
-      await t.tap(clear);
-      await t.pumpAndSettle();
-      await t.tap(find.text('取消'));
-      await t.pumpAndSettle();
-      expect(find.text('扫码连接 · 超时'), findsOneWidget);
-      await t.tap(clear);
-      await t.pumpAndSettle();
-      await t.tap(find.byKey(const ValueKey('confirm-log-clear')));
-      await t.pumpAndSettle();
-      expect(find.text('暂无运行记录'), findsOneWidget);
+      if (settings) {
+        await t.tap(clear);
+        await t.pumpAndSettle();
+        await t.tap(find.text('取消'));
+        await t.pumpAndSettle();
+        expect(await log.snapshot(), isNotEmpty);
+        await t.tap(clear);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('confirm-log-clear')));
+        await t.pumpAndSettle();
+        expect(find.text('已清空系统日志'), findsOneWidget);
+        expect(await log.snapshot(), isEmpty);
+      }
       checkZip(saved, retry);
       expect(t.takeException(), isNull);
     }, variant: platforms);
   }
 
-  testWidgets('本机日志在窄窗口和横屏下显示保留范围与本地时间', (t) async {
+  testWidgets('准备本机日志时离开页面，不再调起系统另存为', (t) async {
     log = SystemLog(root);
     await t.runAsync(log.start);
     final messenger = t.binding.defaultBinaryMessenger;
+    final calls = <String>[];
     messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
-      expect(call.method, 'firewallStatus');
+      calls.add(call.method);
       return 'allowRule';
     });
     addTearDown(
       () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
     );
     await render(t, const Size(320, 568));
-    await waitFor(t, '应用启动 · 成功');
-    expect(find.textContaining('最近 3 天'), findsOneWidget);
-    expect(find.textContaining('UTC'), findsOneWidget);
-    expect(find.textContaining('256 KiB'), findsOneWidget);
-    expect(find.textContaining('本地时间'), findsOneWidget);
-    t.view.physicalSize = const Size(740, 320);
-    await t.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('log-export')).hitTestable(),
-      findsOneWidget,
-    );
-    await t.tap(find.byTooltip('关闭'));
-    await t.pumpAndSettle();
-    expect(find.text('系统日志'), findsNothing);
+    expect(log.exporting, isTrue);
+    await t.pumpWidget(const SizedBox());
+    await waitUntil(t, () => !log.exporting);
+    expect(calls, [if (Platform.isWindows) 'firewallStatus']);
     await t.runAsync(log.close);
     expect(t.takeException(), isNull);
   });
@@ -273,19 +267,9 @@ void main() {
     addTearDown(
       () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
     );
-    await render(t, const Size(320, 568), direct: true);
+    await render(t, const Size(320, 568));
     await t.pumpAndSettle();
     expect(find.text('暂无运行记录'), findsOneWidget);
-    expect(
-      t
-          .widget<FilledButton>(find.byKey(const ValueKey('log-export')))
-          .onPressed,
-      isNull,
-    );
-    expect(
-      t.widget<TextButton>(find.byKey(const ValueKey('log-clear'))).onPressed,
-      isNull,
-    );
     expect(calls, 0);
     expect(log.exporting, isFalse);
     expect(t.takeException(), isNull);

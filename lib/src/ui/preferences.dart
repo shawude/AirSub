@@ -300,17 +300,7 @@ class _PreferenceForm {
         ]),
         const SizedBox(height: 16),
         group('帮助与反馈', [
-          ListTile(
-            key: const ValueKey('settings-system-log'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('系统日志', style: TextStyle(fontSize: 14.5)),
-            subtitle: const Text(
-              '查看运行记录或导出 ZIP 压缩包',
-              style: TextStyle(fontSize: 12.5),
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-            onTap: picking ? null : () => showSystemLog(context, c.systemLog),
-          ),
+          LogExportButton.settings(log: c.systemLog, enabled: !picking),
         ]),
       ],
     );

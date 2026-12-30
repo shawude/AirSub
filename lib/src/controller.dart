@@ -1,20 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'data/library.dart';
 import 'data/local_vault.dart';
 import 'data/message_alerts.dart';
-import 'data/platform_bridge.dart';
 import 'data/photo_group.dart';
 import 'data/private_payload.dart';
-import 'data/window_frame.dart';
 import 'data/transfer_rate.dart';
 import 'network/lan_link.dart';
+// The analyzer and the three UI targets use Flutter. The standalone Dart
+// runtime has dart:io but no dart:ui, so it can omit the whole renderer.
+import 'runtime/flutter_host.dart'
+    if (dart.library.ui) 'runtime/flutter_host.dart'
+    if (dart.library.io) 'runtime/tray_host.dart';
 
 part 'ephemeral.dart';
 part 'outbox.dart';
@@ -22,7 +24,7 @@ part 'retention.dart';
 part 'background.dart';
 part 'message_actions.dart';
 
-class TransferController extends ChangeNotifier {
+class TransferController extends SessionEvents {
   TransferController({
     required this.desktop,
     required this.home,

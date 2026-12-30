@@ -1,0 +1,92 @@
+// Run with dart tool/windows/standby_check.dart.
+// This fixture owns a temporary directory and only uses IPv4 loopback.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:airsub/src/controller.dart';
+import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/network/lan_link.dart';
+import 'package:airsub/src/runtime/tray_host.dart';
+import 'package:path/path.dart' as p;
+
+Future<void> _until(bool Function() ready) async {
+  final clock = Stopwatch()..start();
+  while (!ready()) {
+    if (clock.elapsed > const Duration(seconds: 12)) {
+      throw StateError('Timed out waiting for local session');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 12));
+  }
+}
+
+Future<void> main() async {
+  final home = await Directory.systemTemp.createTemp('airsub-standby-');
+  PlatformBridge.name = 'Test PC';
+  PlatformBridge.lanInterfaces = () async => null;
+  PlatformBridge.dispatch = (_, _) {};
+  Future<TransferController> start(int port) async {
+    final c = TransferController(
+      desktop: true,
+      loopback: true,
+      home: home,
+      testPort: port,
+      inbox: Directory(p.join(home.path, 'inbox')),
+      library: await Library.open(home),
+    )..foreground = false;
+    await c.init();
+    await c.start();
+    return c;
+  }
+
+  var pc = await start(0);
+  final port = pc.link.port;
+  final phone = LanLink(
+    name: 'Test phone',
+    host: false,
+    home: Directory(p.join(home.path, 'phone')),
+    inbox: Directory(p.join(home.path, 'received')),
+    port: port,
+    loopbackOnly: true,
+    broadcastDiscovery: false,
+    onChanged: () {},
+    onMessage: (_) async {},
+    onReceipt: (_, _, _) async {},
+    onProgress: (_, _, _) {},
+  );
+  try {
+    await phone.start();
+    await phone.connectQr(pc.link.pairingQr!);
+    await _until(() => pc.link.qrRequest);
+    await pc.link.confirm();
+    await _until(() => pc.link.online && phone.online);
+    pc.draft = 'draft';
+    pc.frame.restorePreference(false);
+    await pc.shutdown();
+    await _until(() => !phone.online);
+    pc = await start(port);
+    await _until(() => pc.link.online && phone.online);
+    if (pc.foreground || pc.draft != 'draft' || pc.frame.custom) {
+      throw StateError('Tray lost user settings');
+    }
+    await phone.sendText(newId(), 'standby');
+    await _until(() => pc.messages.isNotEmpty);
+    final entry = pc.messages.single;
+    if (!entry.unread || entry.text != 'standby') {
+      throw StateError('Background delivery must remain unread');
+    }
+    await pc.shutdown();
+    final check = await Library.open(home);
+    try {
+      if (!(await check.read()).single.unread) {
+        throw StateError('Unread state was not saved');
+      }
+    } finally {
+      await check.close();
+    }
+    stdout.writeln('Standby loopback passed');
+  } finally {
+    await phone.stop();
+    await pc.shutdown();
+    await home.delete(recursive: true);
+  }
+}

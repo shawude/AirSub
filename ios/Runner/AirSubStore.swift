@@ -1,10 +1,8 @@
-import CryptoKit
 import Foundation
-import Security
 
 /// Files never appear in the public Documents directory. Only explicit
 /// exports leave this container. Backups cannot restore a device-only key.
-struct AirSubStore {
+struct AirSubStore: Sendable {
   enum Failure: Error { case unavailable, invalidPath }
 
   let home: URL
@@ -14,10 +12,14 @@ struct AirSubStore {
   init(manager: FileManager = .default) throws {
     let support = try manager.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    try self.init(support: support, temporary: manager.temporaryDirectory)
+  }
+
+  init(support: URL, temporary: URL) throws {
     home = try Self.privateDirectory(support.appendingPathComponent("AirSub", isDirectory: true))
     inbox = try Self.privateDirectory(home.appendingPathComponent("inbox", isDirectory: true))
     picks = try Self.privateDirectory(
-      manager.temporaryDirectory.appendingPathComponent("airsub-picks", isDirectory: true))
+      temporary.appendingPathComponent("airsub-picks", isDirectory: true))
   }
 
   static func privateDirectory(_ url: URL) throws -> URL {
@@ -45,56 +47,46 @@ struct AirSubStore {
     else { throw Failure.invalidPath }
     return file
   }
-}
-
-/// A random wrapping key stays in the current signing identity's Keychain
-/// access group. A missing key on read never becomes a new, unrelated key.
-struct DeviceKey {
-  private let service: String
-  private static let context = Data("dev.airsub.storage.wrap.v1".utf8)
-
-  init(service: String = (Bundle.main.bundleIdentifier ?? "dev.airsub.airsub") + ".storage") {
-    self.service = service
-  }
-
-  private func wrappingKey(create: Bool) throws -> SymmetricKey {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: "vault.v1",
-      kSecAttrSynchronizable as String: false,
-    ]
-    var lookup = query
-    lookup[kSecReturnData as String] = true
-    lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(lookup as CFDictionary, &item)
-    if status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 {
-      return SymmetricKey(data: bytes)
+  func stage(_ source: URL, suggested: String?) throws -> URL {
+    let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true else {
+      throw AirSubStore.Failure.invalidPath
     }
-    guard status == errSecItemNotFound && create else { throw AirSubStore.Failure.unavailable }
-    let key = SymmetricKey(size: .bits256)
-    var insert = query
-    insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    insert[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-    let result = SecItemAdd(insert as CFDictionary, nil)
-    if result == errSecDuplicateItem { return try wrappingKey(create: false) }
-    guard result == errSecSuccess else { throw AirSubStore.Failure.unavailable }
-    return key
+    let dir = try AirSubStore.privateDirectory(
+      picks.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true))
+    do {
+      let name = Self.fileName(source, suggested: suggested)
+      let target = dir.appendingPathComponent(name, isDirectory: false)
+      try FileManager.default.copyItem(at: source, to: target)
+      try FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+        ofItemAtPath: target.path)
+      return target
+    } catch {
+      try? FileManager.default.removeItem(at: dir)
+      throw error
+    }
   }
 
-  func protect(_ input: Data) throws -> Data {
-    guard input.count == 32 else { throw AirSubStore.Failure.unavailable }
-    let box = try AES.GCM.seal(input, using: wrappingKey(create: true), authenticating: Self.context)
-    guard let combined = box.combined else { throw AirSubStore.Failure.unavailable }
-    return combined
+  static func fileName(_ source: URL, suggested: String?) -> String {
+    let original = source.lastPathComponent
+    guard let suggested, !suggested.isEmpty else { return original }
+    let name = (suggested as NSString).lastPathComponent
+    let ext = source.pathExtension
+    var stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+    stem = stem.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
+      .joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !stem.isEmpty, stem != ".", stem != "..", stem.utf8.count <= 200 else { return original }
+    return ext.isEmpty ? stem : stem + "." + ext
   }
 
-  func unprotect(_ input: Data) throws -> Data {
-    guard input.count == 12 + 32 + 16 else { throw AirSubStore.Failure.unavailable }
-    let box = try AES.GCM.SealedBox(combined: input)
-    let plain = try AES.GCM.open(box, using: wrappingKey(create: false), authenticating: Self.context)
-    guard plain.count == 32 else { throw AirSubStore.Failure.unavailable }
-    return plain
+  func cleanup(_ urls: [URL]) {
+    for url in urls {
+      let folder = url.deletingLastPathComponent()
+      if folder.deletingLastPathComponent().path == picks.path,
+         UUID(uuidString: folder.lastPathComponent) != nil {
+        try? FileManager.default.removeItem(at: folder)
+      }
+    }
   }
 }

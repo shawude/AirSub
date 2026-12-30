@@ -112,14 +112,15 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     controller.presentationController?.delegate = nil
     if exporting { finish(!urls.isEmpty); return }
+    let storage = store
     DispatchQueue.global(qos: .userInitiated).async { [self] in
       var staged: [URL] = []
       do {
-        for url in urls { staged.append(try copyDocument(url)) }
+        for url in urls { staged.append(try storage.copyDocument(url)) }
         let paths = staged.map(\.path)
         DispatchQueue.main.async { self.finish(paths) }
       } catch {
-        cleanup(staged)
+        storage.cleanup(staged)
         DispatchQueue.main.async { self.finish(self.importError()) }
       }
     }
@@ -138,69 +139,10 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     FlutterError(code: "import", message: "无法读取所选内容，请检查可用空间或先下载原件", details: nil)
   }
 
-  private func copyDocument(_ url: URL) throws -> URL {
-    let scoped = url.startAccessingSecurityScopedResource()
-    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    let coordinator = NSFileCoordinator()
-    var error: NSError?
-    var target: URL?
-    coordinator.coordinate(readingItemAt: url, options: [], error: &error) { source in
-      target = try? stage(source, suggested: nil)
-    }
-    if let error {
-      if let target { cleanup([target]) }
-      throw error
-    }
-    guard let target else { throw AirSubStore.Failure.invalidPath }
-    return target
-  }
-
-  private func stage(_ source: URL, suggested: String?) throws -> URL {
-    let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-    guard values.isRegularFile == true, values.isSymbolicLink != true else {
-      throw AirSubStore.Failure.invalidPath
-    }
-    let dir = try AirSubStore.privateDirectory(
-      store.picks.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true))
-    do {
-      let name = Self.fileName(source, suggested: suggested)
-      let target = dir.appendingPathComponent(name, isDirectory: false)
-      try FileManager.default.copyItem(at: source, to: target)
-      try FileManager.default.setAttributes(
-        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-        ofItemAtPath: target.path)
-      return target
-    } catch {
-      try? FileManager.default.removeItem(at: dir)
-      throw error
-    }
-  }
-
-  static func fileName(_ source: URL, suggested: String?) -> String {
-    let original = source.lastPathComponent
-    guard let suggested, !suggested.isEmpty else { return original }
-    let name = (suggested as NSString).lastPathComponent
-    let ext = source.pathExtension
-    var stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-    stem = stem.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
-      .joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !stem.isEmpty, stem != ".", stem != "..", stem.utf8.count <= 200 else { return original }
-    return ext.isEmpty ? stem : stem + "." + ext
-  }
-
-  private func cleanup(_ urls: [URL]) {
-    for url in urls {
-      let folder = url.deletingLastPathComponent()
-      if folder.deletingLastPathComponent().path == store.picks.path,
-         UUID(uuidString: folder.lastPathComponent) != nil {
-        try? FileManager.default.removeItem(at: folder)
-      }
-    }
-  }
-
   // The temporary provider URL is valid only for the duration of its callback.
   // Copy one item at a time to preserve order and bound memory on large videos.
   private func importProviders(_ providers: [NSItemProvider], completion: @escaping ([String]?) -> Void) {
+    let storage = store
     var staged: [URL] = []
     func next(_ index: Int) {
       guard index < providers.count else { completion(staged.map(\.path)); return }
@@ -208,16 +150,16 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       let formats = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
       guard let type = formats.first(where: { $0.conforms(to: .movie) || $0.conforms(to: .image) })
           ?? formats.first(where: { $0.conforms(to: .data) }) else {
-        cleanup(staged)
+        storage.cleanup(staged)
         completion(nil)
         return
       }
       let name = provider.suggestedName
-      provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { [self] url, _ in
-        let copy = url.flatMap { try? stage($0, suggested: name) }
+      provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+        let copy = url.flatMap { try? storage.stage($0, suggested: name) }
         DispatchQueue.main.async {
           guard let copy else {
-            self.cleanup(staged)
+            storage.cleanup(staged)
             completion(nil)
             return
           }
@@ -243,5 +185,25 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       guard let self else { return }
       if let paths { didDrop?(paths) } else { dropFailed?() }
     }
+  }
+}
+
+// Coordinate external document access away from the UIKit thread.
+private extension AirSubStore {
+  func copyDocument(_ url: URL) throws -> URL {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let coordinator = NSFileCoordinator()
+    var error: NSError?
+    var target: URL?
+    coordinator.coordinate(readingItemAt: url, options: [], error: &error) { source in
+      target = try? stage(source, suggested: nil)
+    }
+    if let error {
+      if let target { cleanup([target]) }
+      throw error
+    }
+    guard let target else { throw AirSubStore.Failure.invalidPath }
+    return target
   }
 }

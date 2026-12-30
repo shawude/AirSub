@@ -7,7 +7,7 @@
 ## 直接在 GitHub 编译
 
 1. 打开 [Actions → iOS · 未签名 IPA](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml)，点击 **Run workflow**。需要有仓库写入权限。
-2. 选择 `main` 分支。应用标识 `bundle_id` 可留空，默认使用 `dev.airsub.airsub`。如果你的描述文件要求匹配另一个标识，只填对应的字符串，例如 `com.example.airsub`。
+2. 选择 `main` 分支。默认使用 Apple Silicon Mac。若排队超时，可勾选 `use_intel` 改用标准 Intel Mac，生成的真机包仍需通过 ARM64 校验。应用标识 `bundle_id` 可留空，默认使用 `dev.airsub.airsub`。如果你的描述文件要求匹配另一个标识，只填对应的字符串，例如 `com.example.airsub`。
 3. 点击 **Run workflow** 确认。打开这次运行，查看构建进度和结果。
 4. 成功后，在运行摘要的 **Artifacts** 中下载 `AirSub-iOS-unsigned`，解压得到 `AirSub-iOS-unsigned.ipa` 和 `AirSub-iOS-unsigned.ipa.sha256`。下载需登录 GitHub。
 
@@ -54,6 +54,7 @@ Write-Output 'IPA 校验通过'
 | --- | --- |
 | GitHub 上没有 **Run workflow** | 打开对应工作流页面，确认 Actions 已启用、默认分支含工作流文件且账号有写入权限 |
 | 修复已推送，任务仍报同一个错误 | [重新运行旧任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)会使用原提交。要使用修复后的代码，请在工作流首页选择 `main` 并点 **Run workflow**，核对新记录的提交号 |
+| 任务排队后取消，提示 `The job was not acquired` | 构建机没有接到任务。确认旧任务已经结束，再从 **Run workflow** 切换 `use_intel` 重试，无需改签名信息 |
 | GitHub 下载项已过期 | 再次手动构建，并在 1 天内下载 |
 | Codemagic 看不到 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
 | 找不到可用的模拟器 | 检查 macOS 构建机的 Xcode 和 iOS Simulator 运行时 |

@@ -3,6 +3,11 @@ name: iOS · 未签名 IPA
 on:
   workflow_dispatch:
     inputs:
+      use_intel:
+        description: 使用 Intel 版 Mac 构建机（Apple Silicon 长时间排队时可选，仍生成 ARM64 真机包）
+        type: boolean
+        required: false
+        default: false
       bundle_id:
         description: 应用标识（留空使用 dev.airsub.airsub，请勿填写证书或密钥）
         required: false
@@ -15,7 +20,7 @@ permissions:
 jobs:
   ios:
     name: iPhone 模拟器验证与真机包构建
-    runs-on: macos-26
+    runs-on: ${{ inputs.use_intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 60
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'

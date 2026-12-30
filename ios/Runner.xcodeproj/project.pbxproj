@@ -12,6 +12,7 @@
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
+		3D3BB1B01FECA9FC53F0D0A1 /* InlineVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A7C16D0FB4800043365AE11 /* InlineVideo.swift */; };
 		DC96D06E63094B56B1512131 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */; };
 		E1EAC4CEF52923F65B629D88 /* PairScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */; };
 		67DF43251FB302E1F8754631 /* AirSubHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CC94EFFA82A96EF1D7F041C /* AirSubHost.swift */; };
@@ -54,6 +55,7 @@
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
+		7A7C16D0FB4800043365AE11 /* InlineVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineVideo.swift; sourceTree = "<group>"; };
 		B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPicker.swift; sourceTree = "<group>"; };
 		EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairScanner.swift; sourceTree = "<group>"; };
 		3CC94EFFA82A96EF1D7F041C /* AirSubHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirSubHost.swift; sourceTree = "<group>"; };
@@ -131,6 +133,7 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
+				7A7C16D0FB4800043365AE11 /* InlineVideo.swift */,
 				B361D4DB21CA9640C00F9BBC /* AttachmentPicker.swift */,
 				EA2B14C1A6007BDDD4A5E173 /* PairScanner.swift */,
 				3CC94EFFA82A96EF1D7F041C /* AirSubHost.swift */,
@@ -296,6 +299,7 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
+				3D3BB1B01FECA9FC53F0D0A1 /* InlineVideo.swift in Sources */,
 				DC96D06E63094B56B1512131 /* AttachmentPicker.swift in Sources */,
 				E1EAC4CEF52923F65B629D88 /* PairScanner.swift in Sources */,
 				67DF43251FB302E1F8754631 /* AirSubHost.swift in Sources */,

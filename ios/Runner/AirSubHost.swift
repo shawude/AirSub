@@ -5,8 +5,9 @@ import UIKit
 /// arrive on the main thread. Storage errors never expose a key or local path.
 final class AirSubHost: NSObject {
   let channel: FlutterMethodChannel
-  let store = try? AirSubStore()
+  let store: AirSubStore?
   private let key = DeviceKey()
+  private let video: InlineVideo
   private lazy var files: AttachmentPicker? = {
     guard let store else { return nil }
     let picker = AttachmentPicker(store: store)
@@ -20,6 +21,9 @@ final class AirSubHost: NSObject {
   }()
 
   init(registrar: FlutterApplicationRegistrar) {
+    let storage = try? AirSubStore()
+    store = storage
+    video = InlineVideo(registrar: registrar, store: storage)
     channel = FlutterMethodChannel(name: "airsub/platform", binaryMessenger: registrar.messenger())
     super.init()
     channel.setMethodCallHandler { [weak self] call, result in
@@ -82,6 +86,8 @@ final class AirSubHost: NSObject {
       } else {
         files.open(path, from: presenter, result: result)
       }
+    case "videoThumbnail":
+      video.thumbnail(args["path"] as? String ?? "", result: result)
     case "scanPairingCode":
       PairScanner.open(from: presenter, result: result)
     case "appPermissions":

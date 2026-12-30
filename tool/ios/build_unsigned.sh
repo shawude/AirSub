@@ -6,13 +6,9 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "需要安装 Xcode 和 iOS Simulator 的 macOS 构建环境。" >&2
   exit 2
 fi
-# The default builds everything on Codemagic or a local Mac. GitHub runs
-# these phases in order in a single checkout to expose progress per step.
+# With no argument, check the client on a simulator as well as packaging it.
+# GitHub invokes individual phases in the same checkout to show progress.
 phase="${1:-all}"
-case "$phase" in
-  all|checks|simulator|release|package) ;;
-  *) echo "Unknown iOS build phase" >&2; exit 2 ;;
-esac
 export PYTHONDONTWRITEBYTECODE=1
 out="$PWD/build/airsub-ios"
 mkdir -p "$out"
@@ -39,17 +35,20 @@ if [[ -n "${IOS_BUNDLE_ID:-}" ]]; then
   created_overlay=true
 fi
 
-if [[ "$phase" == all || "$phase" == checks ]]; then
+prepare_build() {
   flutter --version
   xcodebuild -version
   python3 -m unittest discover -s tool/ios -p 'test_*.py'
+  plutil -lint ios/Runner/Info.plist ios/Runner/PrivacyInfo.xcprivacy
   flutter pub get
+}
+
+check_flutter() {
   flutter analyze --no-pub
   flutter test --no-pub --concurrency=1 --reporter=expanded
-  plutil -lint ios/Runner/Info.plist ios/Runner/PrivacyInfo.xcprivacy
-fi
+}
 
-if [[ "$phase" == all || "$phase" == simulator ]]; then
+check_simulator() {
   # Select a runtime installed on this host. Create and remove only our test device.
   pair="$(xcrun simctl list -j | python3 tool/ios/apple_build.py phone)"
   read -r model runtime <<< "$pair"
@@ -93,14 +92,48 @@ if [[ "$phase" == all || "$phase" == simulator ]]; then
   fi
   xcrun simctl terminate "$device" "$bundle"
   printf '%s\n' "$bundle" > "$out/simulator-bundle-id.txt"
-fi
+}
 
-if [[ "$phase" == all || "$phase" == release ]]; then
+build_release() {
   flutter build ios --release --no-codesign --no-pub
-fi
+}
 
-if [[ "$phase" == all || "$phase" == package ]]; then
-  bundle="$(cat "$out/simulator-bundle-id.txt")"
+package_release() {
+  local expected
+  if [[ "$1" == quick ]]; then
+    # Never rely on a simulator file left behind by an older build.
+    expected="${IOS_BUNDLE_ID:-}"
+    if [[ -z "$expected" ]]; then
+      expected="$(awk '$1 == "AIRSUB_BUNDLE_ID" && $2 == "=" {print $3; exit}' ios/Flutter/App.xcconfig)"
+    fi
+  else
+    expected="$(cat "$out/simulator-bundle-id.txt")"
+  fi
+  [[ -n "$expected" ]] || { echo "缺少应用标识" >&2; exit 1; }
   python3 tool/ios/apple_build.py package "$PWD/build/ios/iphoneos/Runner.app" \
-    "$out/AirSub-iOS-unsigned.ipa" --id "$bundle"
-fi
+    "$out/AirSub-iOS-unsigned.ipa" --id "$expected"
+  (cd "$out" && shasum -a 256 -c AirSub-iOS-unsigned.ipa.sha256)
+}
+
+case "$phase" in
+  all)
+    prepare_build
+    check_flutter
+    check_simulator
+    build_release
+    package_release full
+    ;;
+  quick)
+    prepare_build
+    build_release
+    package_release quick
+    ;;
+  prepare) prepare_build ;;
+  tests) check_flutter ;;
+  checks) prepare_build; check_flutter ;;
+  simulator) check_simulator ;;
+  release) build_release ;;
+  package) package_release full ;;
+  package-quick) package_release quick ;;
+  *) echo "Unknown iOS build phase" >&2; exit 2 ;;
+esac

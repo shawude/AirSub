@@ -81,17 +81,22 @@ Future<void> _paired(
     expect(pc.link.online && phone.link.online, isTrue);
     await pc.enqueueText('周末出发');
     await phone.enqueueText('我来带相机');
-    for (
-      var i = 0;
-      i < 250 && (pc.messages.length != 2 || phone.messages.length != 2);
-      i++
-    ) {
-      await Future<void>.delayed(const Duration(milliseconds: 12));
-    }
   });
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   try {
+    // The receiver can render a message before the sender has processed its
+    // delivery receipt. Only delivered messages are eligible for conversion.
+    await _until(
+      t,
+      () => [pc, phone].every(
+        (client) =>
+            client.messages.length == 2 &&
+            client.messages.any((e) => e.mine && e.delivery == Delivery.sent) &&
+            client.messages.any((e) => !e.mine),
+      ),
+      '双方均收到初始消息，且各自的发送记录已确认送达',
+    );
     await perform(pc, phone);
     expect(t.takeException(), isNull);
   } finally {

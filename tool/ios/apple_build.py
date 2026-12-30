@@ -67,6 +67,12 @@ def inspect_app(app, expected_id=None):
     return bundle, binaries
 
 
+def verify_arm64(binary):
+    # Apple's lipo treats every value following -verify_arch as another
+    # architecture, including a file path if it is placed at the end.
+    subprocess.run(["xcrun", "lipo", str(binary), "-verify_arch", "arm64"], check=True)
+
+
 def archive(app, output, expected_id=None):
     check(app.name == "Runner.app", "Expected the iPhoneOS Runner.app")
     package_id, binaries = inspect_app(app, expected_id)
@@ -74,7 +80,7 @@ def archive(app, output, expected_id=None):
     platforms = plistlib.loads((app / "Info.plist").read_bytes()).get("CFBundleSupportedPlatforms", [])
     check("iPhoneOS" in platforms, "The simulator app cannot be packaged for an iPhone")
     for binary in binaries:
-        subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", str(binary)], check=True)
+        verify_arm64(binary)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="unsigned-") as folder:
         stage = Path(folder)

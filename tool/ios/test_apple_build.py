@@ -1,10 +1,13 @@
 import plistlib
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
-from apple_build import inspect_app, pick_phone, verify_archive
+from apple_build import archive, inspect_app, pick_phone, verify_archive, verify_arm64
 
 
 class BuildChecks(unittest.TestCase):
@@ -41,6 +44,46 @@ class BuildChecks(unittest.TestCase):
             "NSCameraUsageDescription": "camera",
             "NSLocalNetworkUsageDescription": "local network",
         }
+
+    def test_lipo_takes_input_before_the_architecture_list(self):
+        binary = Path("/path with spaces/Runner.app/Runner")
+        with patch("apple_build.subprocess.run") as execute:
+            verify_arm64(binary)
+            execute.assert_called_once_with(
+                ["xcrun", "lipo", str(binary), "-verify_arch", "arm64"], check=True,
+            )
+            execute.side_effect = subprocess.CalledProcessError(1, "lipo")
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify_arm64(binary)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Needs Xcode and ditto")
+    def test_apple_tools_on_an_arm64_fixture(self):
+        # Exercise the actual Xcode command, archive layout and permissions
+        # before spending time booting the simulator. Nothing here is published.
+        with tempfile.TemporaryDirectory(prefix="AirSub packaging ") as folder:
+            root = Path(folder)
+            app = root / "Runner.app"
+            app.mkdir()
+            (app / "Info.plist").write_bytes(plistlib.dumps(self._info()))
+            (app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps({}))
+            manifest = app / "Frameworks/App.framework/flutter_assets/AssetManifest.bin"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes(b"test")
+            obj = root / "arm64.o"
+            subprocess.run(
+                ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios15.0",
+                 "-x", "c", "-c", "-", "-o", str(obj)],
+                input=b"int airsub_fixture(void) { return 0; }", check=True,
+            )
+            for name in ("Runner", "Frameworks/App.framework/App", "Frameworks/Flutter.framework/Flutter"):
+                binary = app / name
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_bytes(obj.read_bytes())
+                binary.chmod(0o755)
+            output = root / "layout-test.ipa"
+            archive(app, output, "test.airsub")
+            self.assertTrue(output.is_file())
+            self.assertTrue(output.with_suffix(".ipa.sha256").is_file())
 
     def test_unsigned_device_app_structure(self):
         with tempfile.TemporaryDirectory() as folder:

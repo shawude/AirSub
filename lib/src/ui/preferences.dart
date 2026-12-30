@@ -304,10 +304,27 @@ class _PreferenceForm {
     return AlertDialog(
       constraints: BoxConstraints(maxWidth: wide ? 720 : 444),
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-      titlePadding: EdgeInsets.fromLTRB(inset, 10, inset - 4, 0),
-      title: const Text(
-        '设置',
-        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+      titlePadding: EdgeInsets.fromLTRB(inset, 14, inset, 0),
+      title: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 4,
+        children: [
+          const Text(
+            '设置',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+          ),
+          Text(
+            '当前版本  v$appVersion',
+            key: const ValueKey('settings-version'),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w400,
+              color: context.muted,
+            ),
+          ),
+        ],
       ),
       contentPadding: EdgeInsets.fromLTRB(inset, 12, inset, 4),
       content: SingleChildScrollView(

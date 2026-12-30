@@ -18,6 +18,7 @@ import 'package:path/path.dart' as p;
 import 'package:qr/qr.dart' as qr;
 
 import '../controller.dart';
+import '../data/app_version.dart';
 import '../data/library.dart';
 import '../data/photo_group.dart';
 import '../data/platform_bridge.dart';

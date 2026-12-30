@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:airsub/src/controller.dart';
+import 'package:airsub/src/data/app_version.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/ui/app.dart';
@@ -28,6 +29,12 @@ class _ProfileStore extends Fake implements Library {
 }
 
 void main() {
+  test('设置显示的版本号与构建版本一致', () {
+    final manifest = File('pubspec.yaml').readAsLinesSync();
+    expect(manifest, contains('version: $appBuildVersion'));
+    expect(appBuildVersion.split('+').first, appVersion);
+  });
+
   for (final desktop in [true, false]) {
     final platform = desktop ? TargetPlatform.windows : TargetPlatform.android;
     testWidgets('${platform.name} 定期清空选项、日期预览和取消保存', (tester) async {
@@ -60,6 +67,11 @@ void main() {
         Future<void> choose() async {
           await tap(find.byTooltip('更多'));
           await tap(find.text('设置'));
+          expect(find.text('当前版本  v$appVersion'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('settings-version')).hitTestable(),
+            findsOneWidget,
+          );
           await tap(find.byKey(const ValueKey('periodic-cleanup')));
         }
 

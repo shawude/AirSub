@@ -10,8 +10,12 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  auto command_line_arguments = GetCommandLineArguments();
+  const bool tray_only = command_line_arguments.size() == 1 &&
+                         command_line_arguments.front() == "--tray";
   // Return to the tray instance without opening a second store or listener.
   if (HWND current = FindWindowW(L"AirSubDesktopWindow", nullptr)) {
+    if (tray_only) return EXIT_SUCCESS;
     ShowWindow(current, IsIconic(current) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(current);
     return EXIT_SUCCESS;
@@ -30,12 +34,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
-
+  if (tray_only) command_line_arguments.clear();
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
-  FlutterWindow window(project);
+  FlutterWindow window(project, tray_only);
   Win32Window::Point origin(10, 10);
   constexpr LONG kInitialWidth = 1460, kInitialHeight = 900;
   Win32Window::Size size(kInitialWidth, kInitialHeight);

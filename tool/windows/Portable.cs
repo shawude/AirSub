@@ -85,6 +85,7 @@ internal static class Portable
                         if (!check)
                         {
                             Process.Start(new ProcessStartInfo(Path.Combine(folder, "airsub.exe")) {
+                                Arguments = args.Length == 1 && args[0] == "--tray" ? "--tray" : "",
                                 WorkingDirectory = folder, UseShellExecute = false
                             }).Dispose();
                         }

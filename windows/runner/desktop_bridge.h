@@ -21,6 +21,7 @@ class DesktopBridge {
  public:
   DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* messenger);
   ~DesktopBridge();
+  bool StartInTray();
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
 
  private:

@@ -322,6 +322,15 @@ void DesktopBridge::DismissNotice() {
   Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
+bool DesktopBridge::StartInTray() {
+  if (!tray_visible_ && !AddTrayIcon()) return false;
+  hidden_ = true;
+  foreground_ = false;
+  channel_.InvokeMethod("foregroundChanged", std::make_unique<Value>(false));
+  channel_.InvokeMethod("windowHidden", std::make_unique<Value>(true));
+  return true;
+}
+
 bool DesktopBridge::HideToTray() {
   // Don't leave an unreachable hidden window if the shell isn't running.
   if (!tray_visible_ && !AddTrayIcon()) return false;

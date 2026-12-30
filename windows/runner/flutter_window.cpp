@@ -6,8 +6,8 @@
 #include "video_bridge.h"
 #include "flutter/generated_plugin_registrant.h"
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool tray_only)
+    : project_(project), tray_only_(tray_only) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -35,7 +35,7 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!tray_only_ || !desktop_bridge_->StartInTray()) this->Show();
   });
 
   // Flutter can complete the first frame before the "show window" callback is

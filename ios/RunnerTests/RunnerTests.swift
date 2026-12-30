@@ -9,8 +9,9 @@ import UserNotifications
 
 struct RunnerTests {
   @MainActor @Test func nearbyServiceRoutesOnlyUseValidIPv4Addresses() {
-    let types = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
-    #expect(types == [String(NearbyServices.type.dropLast())])
+    // Flutter adds its Dart VM service to the simulator's Debug Info.plist.
+    let types = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String] ?? []
+    #expect(types.contains(String(NearbyServices.type.dropLast())))
     var v4 = sockaddr_in()
     v4.sin_family = sa_family_t(AF_INET)
     v4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

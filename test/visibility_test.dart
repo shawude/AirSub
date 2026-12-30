@@ -69,8 +69,13 @@ class _ReceiptStore extends Fake implements Library {
 }
 
 void main() {
-  for (final desktop in [true, false]) {
-    final platform = desktop ? TargetPlatform.windows : TargetPlatform.android;
+  for (final platform in [
+    TargetPlatform.windows,
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  ]) {
+    final desktop = platform == TargetPlatform.windows;
+    final ios = platform == TargetPlatform.iOS;
     testWidgets(
       '${platform.name} issues one receipt only for sustained foreground visibility',
       (tester) async {
@@ -79,6 +84,7 @@ void main() {
         final c =
             TransferController(
                 desktop: desktop,
+                ios: ios,
                 home: Directory.systemTemp,
                 inbox: Directory.systemTemp,
                 library: store,
@@ -124,8 +130,12 @@ void main() {
 
         final messenger = tester.binding.defaultBinaryMessenger;
         const bridge = PlatformBridge.channel;
-        var active = false, checks = 0;
+        var active = false, checks = 0, secureChecks = 0;
         messenger.setMockMethodCallHandler(bridge, (call) async {
+          if (call.method == 'secureViewer') {
+            if (call.arguments['enabled'] == true) secureChecks++;
+            return false;
+          }
           if (call.method == 'isForeground') {
             checks++;
             return active;
@@ -195,6 +205,14 @@ void main() {
           expect(link.sent, isEmpty);
           expect(latest.readAt, isNull);
 
+          if (ios) {
+            await tap(cover);
+            expect(secureChecks, 1);
+            expect(find.text('停止录屏或镜像后再查看'), findsOneWidget);
+            expect(sealed.expiresAt, isNull);
+            expect(sealed.readAt, isNull);
+            expect(link.sent, isEmpty);
+          }
           await tap(find.byTooltip('更多'));
           await tap(find.text('设置'));
           expect(

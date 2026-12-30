@@ -139,17 +139,20 @@ extension _BurnUI on _Home {
     );
   }
 
-  Future<void> _setPrivacy(bool enabled) async {
-    if (_secure == enabled || (enabled && (!mounted || !widget.autoStart))) {
-      return;
-    }
+  Future<bool> _setPrivacy(bool enabled) async {
+    if (enabled && (!mounted || !widget.autoStart)) return true;
+    final requireApproval = enabled && c.ios;
+    if (!requireApproval && _secure == enabled) return true;
     _secure = enabled;
     try {
-      await PlatformBridge.accepted('secureViewer', {'enabled': enabled});
+      final allowed = await PlatformBridge.accepted('secureViewer', {
+        'enabled': enabled,
+      });
+      return !requireApproval || allowed;
     } on PlatformException {
-      /* Platform support varies. */
+      return !requireApproval;
     } on MissingPluginException {
-      /* Host test. */
+      return !requireApproval;
     }
   }
 
@@ -202,7 +205,10 @@ extension _BurnUI on _Home {
     final client = c;
     inputFocus.unfocus();
     try {
-      await _setPrivacy(true);
+      if (!await _setPrivacy(true)) {
+        if (mounted) notice('停止录屏或镜像后再查看');
+        return;
+      }
       if (!mounted || !_loadingPrivate.contains(e) || !c.foreground) return;
       final video = e.videoOnly ? await c.openVideo(e) : null;
       final bytes = e.videoOnly

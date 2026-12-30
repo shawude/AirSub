@@ -189,6 +189,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           await c.shutdown();
           return true;
         }
+        if (call.method == 'privateCapture' && c.ios) {
+          dismissDisclosures();
+          return null;
+        }
         if (call.method == 'residentStopped') {
           await c.chooseBackground(false);
           return null;

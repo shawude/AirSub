@@ -9,6 +9,7 @@ final class AirSubHost: NSObject {
   private let key = DeviceKey()
   private let video: InlineVideo
   private let notices: LocalNotices
+  private let privacy = ScreenPrivacy()
   private lazy var files: AttachmentPicker? = {
     guard let store else { return nil }
     let picker = AttachmentPicker(store: store)
@@ -28,6 +29,13 @@ final class AirSubHost: NSObject {
     video = InlineVideo(registrar: registrar, store: storage)
     channel = FlutterMethodChannel(name: "airsub/platform", binaryMessenger: registrar.messenger())
     super.init()
+    privacy.onCapture = { [weak self] in
+      self?.channel.invokeMethod("privateCapture", arguments: nil)
+    }
+    privacy.onActive = { [weak self] in
+      guard let self else { return }
+      self.files?.attach(to: self.window?.rootViewController)
+    }
     notices.onTap = { [weak self] in
       self?.channel.invokeMethod("notificationReady", arguments: nil)
     }
@@ -74,6 +82,8 @@ final class AirSubHost: NSObject {
     case "lanInterfaces":
       // The shared IPv4 interface enumerator is sufficient for direct connections.
       result(nil)
+    case "secureViewer":
+      result(privacy.setPrivate(args["enabled"] as? Bool == true))
     case "isForeground":
       result(window?.windowScene?.activationState == .foregroundActive &&
         presenter is FlutterViewController)

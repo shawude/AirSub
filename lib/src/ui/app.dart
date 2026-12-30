@@ -248,6 +248,10 @@ class _AirSubAppState extends State<AirSubApp>
   @override
   Widget build(BuildContext context) {
     final night = dark;
+    final home = AirSubHome(
+      controller: widget.controller,
+      autoStart: widget.autoStart,
+    );
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: '同频',
@@ -315,10 +319,15 @@ class _AirSubAppState extends State<AirSubApp>
             ),
         ],
       ),
-      home: AirSubHome(
-        controller: widget.controller,
-        autoStart: widget.autoStart,
-      ),
+      home: widget.controller.ios
+          ? AnnotatedRegion<SystemUiOverlayStyle>(
+              key: const ValueKey('ios-status-bar'),
+              value: night
+                  ? SystemUiOverlayStyle.light
+                  : SystemUiOverlayStyle.dark,
+              child: home,
+            )
+          : home,
     );
   }
 }

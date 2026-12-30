@@ -5,7 +5,8 @@ import 'package:airsub/src/controller.dart';
 import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/ui/app.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart'
+    show PlatformException, SystemUiOverlayStyle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -86,6 +87,16 @@ void main() {
       expect(find.text('手动输入地址'), findsOneWidget);
       expect(find.text('附近的电脑'), findsNothing);
       expect(find.textContaining('自动发现暂不可用'), findsNothing);
+    }
+    final system = t.binding.platformDispatcher;
+    addTearDown(system.clearPlatformBrightnessTestValue);
+    for (final brightness in [Brightness.dark, Brightness.light]) {
+      system.platformBrightnessTestValue = brightness;
+      await t.pumpAndSettle();
+      final bar = t.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+        find.byKey(const ValueKey('ios-status-bar')),
+      );
+      expect(bar.value.statusBarBrightness, brightness);
     }
     final messenger = t.binding.defaultBinaryMessenger;
     var opened = false;

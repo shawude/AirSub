@@ -11,6 +11,7 @@ final class AirSubHost: NSObject {
   private let tilt: DeviceTilt
   private let notices: LocalNotices
   private let privacy = ScreenPrivacy()
+  private let nearby = NearbyServices()
   private lazy var files: AttachmentPicker? = {
     guard let store else { return nil }
     let picker = AttachmentPicker(store: store)
@@ -81,9 +82,11 @@ final class AirSubHost: NSObject {
       }
     case "deviceName":
       result(UIDevice.current.name)
+    case "nearbyServices":
+      guard let port = args["port"] as? Int else { result(nil); return }
+      result(nearby.snapshot(port: port))
     case "lanInterfaces":
-      // The shared IPv4 interface enumerator is sufficient for direct connections.
-      result(nil)
+      result(NearbyServices.interfaces())
     case "secureViewer":
       result(privacy.setPrivate(args["enabled"] as? Bool == true))
     case "isForeground":

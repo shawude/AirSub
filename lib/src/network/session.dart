@@ -67,15 +67,21 @@ Stream<({bool binary, Uint8List data})> _decode(
 enum _Stage { welcome, hello, reveal, waiting, saving, issued, profile, live }
 
 class _Session {
-  _Session(this.owner, this.socket, this.pin, this.ticket)
-    : ip = socket.remoteAddress.address,
-      _stage = owner.host ? _Stage.hello : _Stage.welcome;
+  _Session(
+    this.owner,
+    this.socket,
+    this.pin,
+    this.ticket, {
+    required this.incoming,
+  }) : ip = socket.remoteAddress.address,
+       _stage = incoming ? _Stage.hello : _Stage.welcome;
   final LanLink owner;
   final SecureSocket socket;
   final String ip, pin;
   final String? ticket;
+  final bool incoming;
   bool get scanPending =>
-      owner.host && _stage == _Stage.waiting && !_localOk && code == null;
+      incoming && _stage == _Stage.waiting && !_localOk && code == null;
   _Stage _stage;
   bool _closed = false;
   bool _localOk = false, _remoteOk = false;
@@ -170,7 +176,7 @@ class _Session {
         ),
       );
       _timeout(12);
-      if (owner.host) {
+      if (incoming) {
         await send({
           'op': 'welcome',
           'version': 1,
@@ -297,10 +303,10 @@ class _Session {
         if (_commitment != _hash('airsub/1/commit|$pin|$nonce')) throw _invalid;
         _showCode(nonce, _hostRandom);
       case _Stage.waiting:
-        if (owner.host && op == 'confirm') {
+        if (incoming && op == 'confirm') {
           _remoteOk = true;
           await _issueIfReady();
-        } else if (!owner.host && _localOk && op == 'paired') {
+        } else if (!incoming && _localOk && op == 'paired') {
           _stage = _Stage.saving;
           final secret = _field(item, 'key');
           if (base64Url.decode(secret).length != 32) throw _invalid;
@@ -323,7 +329,7 @@ class _Session {
   }
 
   // The short authentication string binds a fresh nonce from each side
-  // to the actual TLS certificate. The desktop commits before the phone
+  // to the actual TLS certificate. The listener commits before the dialer
   // contributes its nonce, and the user must compare both screens.
   void _showCode(String server, String client) {
     if (_closed) return;
@@ -341,7 +347,7 @@ class _Session {
     _localOk = true;
     code = null;
     owner.onChanged();
-    if (owner.host) {
+    if (incoming) {
       await _issueIfReady();
     } else {
       await send({'op': 'confirm'});
@@ -405,6 +411,7 @@ class _Session {
     if (_closed) return;
     _deadline?.cancel();
     _stage = _Stage.live;
+    owner._stopServices();
     owner.systemLog?.record(LogEvent.session);
     _sizeSendBuffer();
     owner._nearby.clear();

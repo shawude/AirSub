@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val storage by lazy { AirSubStorage(applicationContext) }
+    private val nearby by lazy { NearbyPublisher(applicationContext) }
     private var channel: MethodChannel? = null
     private var video: InlineVideoChannel? = null
     private var hostResumed = false
@@ -263,9 +264,13 @@ class MainActivity : FlutterActivity() {
                 getSystemService(NotificationManager::class.java).cancelAll()
                 result.success(null)
             }
-            "multicast" -> {
-                setMulticast(call.argument<Boolean>("enable") == true)
-                result.success(null)
+            "nearbyServices" -> {
+                val port = call.argument<Int>("port") ?: 0
+                val enabled = port in 1..65535 && networkAllowed()
+                nearby.update(if (enabled) port else 0)
+                // Only hold the Wi-Fi receive lock while discovering peers.
+                runCatching { setMulticast(enabled) }
+                result.success(emptyList<String>())
             }
             "videoThumbnail" -> {
                 val path = requireNotNull(call.argument<String>("path"))
@@ -583,6 +588,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        nearby.update(0)
         ConnectionNotice.clear()
         TransferNotice.clear()
         video?.close()

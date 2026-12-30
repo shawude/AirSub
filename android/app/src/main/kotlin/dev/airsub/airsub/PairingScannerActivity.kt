@@ -283,7 +283,7 @@ class PairingScannerActivity : Activity(), TextureView.SurfaceTextureListener {
         private val box = RectF()
 
         init {
-            contentDescription = "将电脑上的配对码放入框内"
+            contentDescription = "将另一台设备的配对码放入框内"
         }
 
         override fun onDraw(canvas: Canvas) {

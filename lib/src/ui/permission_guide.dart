@@ -13,9 +13,11 @@ class MobilePermissionGuide extends StatefulWidget {
     required this.onFinish,
     this.review = false,
     this.ios = false,
+    this.onLocalNetworkRequested,
   });
 
   final bool notifications, keepConnected, review, ios;
+  final VoidCallback? onLocalNetworkRequested;
   final Future<void> Function(bool notify, bool keep) onFinish;
 
   @override
@@ -104,6 +106,7 @@ class _MobilePermissionGuideState extends State<MobilePermissionGuide>
     var attempted = false;
     try {
       attempted = await PlatformBridge.accepted('requestNetworkPermission');
+      if (mounted && attempted) widget.onLocalNetworkRequested?.call();
     } on PlatformException {
       // A failed attempt cannot be interpreted as a permission decision.
     } on MissingPluginException {
@@ -315,7 +318,7 @@ class _MobilePermissionGuideState extends State<MobilePermissionGuide>
           !_has('networkRuntime')
               ? '当前系统允许直接连接，无需额外授权。'
               : _has('network')
-              ? '发现附近的电脑，收发消息和文件。'
+              ? '发现附近的设备，收发消息和文件。'
               : '配对和互传需要「附近的设备」权限。',
           _permission('network'),
         ),
@@ -324,9 +327,9 @@ class _MobilePermissionGuideState extends State<MobilePermissionGuide>
         Icons.qr_code_scanner_rounded,
         '相机',
         !_has('cameraAvailable')
-            ? '未检测到相机，可手动输入电脑地址。'
+            ? '未检测到相机，可从附近设备中选择或手动输入地址。'
             : widget.ios
-            ? '仅扫码配对时需要，也可手动输入电脑地址。'
+            ? '仅扫码配对时需要，也可手动输入设备地址。'
             : '扫码时使用，也可手动输入地址。',
         _has('cameraAvailable') ? _permission('camera') : _statusText('不可用'),
       ),
@@ -485,7 +488,7 @@ class _MobilePermissionGuideState extends State<MobilePermissionGuide>
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        first ? '连接电脑' : '接收消息',
+                                        first ? '连接设备' : '接收消息',
                                         style: const TextStyle(
                                           fontSize: 28,
                                           height: 1.25,
@@ -496,10 +499,10 @@ class _MobilePermissionGuideState extends State<MobilePermissionGuide>
                                       Text(
                                         widget.ios
                                             ? first
-                                                  ? '将本机和电脑连接到同一局域网。'
+                                                  ? '将两台设备连接到同一局域网。'
                                                   : '选择是否接收新消息提醒。'
                                             : first
-                                            ? '将手机和电脑连到同一个局域网。'
+                                            ? '将两台设备连接到同一局域网。'
                                             : '设置提醒和后台连接。',
                                         style: TextStyle(
                                           color: context.muted,

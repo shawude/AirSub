@@ -55,7 +55,15 @@ class LanInterface {
 }
 
 class _Candidate {
-  _Candidate(this.name, this.pin, this.port, this.query, {this.invitation});
+  _Candidate(
+    this.name,
+    this.pin,
+    this.port,
+    this.query, {
+    required this.desktop,
+    this.invitation,
+  });
+  final bool desktop;
   final String name, query;
   final String? pin;
   final int port;
@@ -67,6 +75,7 @@ class _Candidate {
 }
 
 const _ticketDuration = Duration(minutes: 2);
+final _pinPattern = RegExp(r'^[0-9a-f]{64}$');
 typedef _Scan = ({String address, String pin, String ticket});
 final _qrFormat = RegExp(
   r'^airsub://pair/1/([0-9.]{7,15})/([a-f0-9]{64})/([A-Za-z0-9_-]{32})$',
@@ -78,8 +87,11 @@ String _selectionTag(_Peer peer, String query) => Hmac(
 ).convert(utf8.encode('airsub/1/discovery|$query')).toString();
 
 extension _Discovery on LanLink {
+  bool get _useDatagrams =>
+      broadcastDiscovery || (nearbyEnabled && nearbyServices != null);
+
   void _renewTicket() {
-    if (!host || !running || _switching || paired) return;
+    if (_server == null || !running || _switching || paired) return;
     _qrTicket = _random(24);
     _qrLifetime
       ..reset()
@@ -88,7 +100,7 @@ extension _Discovery on LanLink {
 
   bool _consumeTicket(String candidate) {
     final active = _qrTicket;
-    if (!host ||
+    if (_server == null ||
         !running ||
         paired ||
         active == null ||
@@ -162,6 +174,7 @@ extension _Discovery on LanLink {
       _ips = List.unmodifiable(next.map((r) => r.ip));
       _nearby.clear();
       if (running) {
+        _stopServices();
         _renewTicket();
         onChanged();
         discover();
@@ -184,7 +197,7 @@ extension _Discovery on LanLink {
     // A TCP port allocated by the OS is not necessarily available for UDP.
     // Reserve UDP first when the caller requested a dynamic local test port.
     // The normal fixed LAN endpoint never silently changes its port.
-    if (broadcastDiscovery && loopbackOnly && _port == 0) {
+    if (_useDatagrams && loopbackOnly && _port == 0) {
       for (int attempt = 0; attempt < 4 && epoch == _epoch; attempt++) {
         RawDatagramSocket? socket;
         try {
@@ -214,7 +227,7 @@ extension _Discovery on LanLink {
   }
 
   void _listenDiscovery(RawDatagramSocket socket, int epoch) {
-    if (!host && !loopbackOnly) socket.broadcastEnabled = true;
+    if (broadcastDiscovery && !loopbackOnly) socket.broadcastEnabled = true;
     _discovery = socket;
     systemLog?.record(LogEvent.discovery, throttle: true);
     void unavailable() {
@@ -257,7 +270,7 @@ extension _Discovery on LanLink {
     try {
       socket = await RawDatagramSocket.bind(
         loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4,
-        host ? port : 0,
+        port,
         reuseAddress: false,
       );
       if (epoch != _epoch) {
@@ -283,13 +296,86 @@ extension _Discovery on LanLink {
     }
   }
 
+  // Bonjour only supplies routes. A matching AirSub reply provides the
+  // device name. Neither is authoritative for authentication or pairing.
+  void _syncServices() {
+    final services = nearbyServices;
+    if (services == null) return;
+    if (!running || !nearbyEnabled || online || _switching) {
+      _stopServices();
+      return;
+    }
+    if (_polling != null || connecting) return;
+    _published = true;
+    final request = _polling = Object();
+    unawaited(() async {
+      List<String>? result;
+      try {
+        result = await services(port).timeout(const Duration(seconds: 3));
+      } catch (error) {
+        systemLog?.failure(
+          LogEvent.discovery,
+          error,
+          warning: true,
+          throttle: true,
+        );
+      }
+      if (!identical(_polling, request)) return;
+      _polling = null;
+      final ready = discoveryReady;
+      _servicesReady = result != null;
+      final next = <String>{
+        for (final value in (result ?? const <String>[]).take(32))
+          if (_validServiceAddress(value)) value,
+      };
+      for (final ip in next.difference(_resolved.toSet())) {
+        _queryPeer(ip, reverse: true);
+      }
+      _resolved = next.toList();
+      if (ready != discoveryReady) onChanged();
+    }());
+  }
+
+  bool _validServiceAddress(String value) {
+    final address = parseAddress(value);
+    if (address == null) return false;
+    if (loopbackOnly) return address.isLoopback;
+    if (!LanInterface._usable(value) ||
+        _routes.any((r) => r.broadcast == value)) {
+      return false;
+    }
+    final a = address.rawAddress;
+    return a[0] == 10 ||
+        (a[0] == 172 && a[1] >= 16 && a[1] <= 31) ||
+        (a[0] == 192 && a[1] == 168) ||
+        _routes.any((r) => r.contains(address));
+  }
+
+  void _stopServices() {
+    if (!_published) return;
+    _published = false;
+    _polling = null;
+    _servicesReady = false;
+    _resolved = const [];
+    unawaited(
+      Future.sync(() => nearbyServices!(0))
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
+  }
+
   void _record(String ip, _Candidate device) {
     final old = _nearby[ip];
     if (old == null && _nearby.length >= 32) return;
+    if (device.pin != null) {
+      _nearby.removeWhere(
+        (other, entry) => other != ip && entry.pin == device.pin,
+      );
+    }
     _nearby[ip] = device;
     if (old == null) systemLog?.record(LogEvent.discoverPeer, throttle: true);
     if (old?.name != device.name ||
         old?.pin != device.pin ||
+        old?.desktop != device.desktop ||
         old?.invitation != device.invitation) {
       onChanged();
     }
@@ -298,12 +384,16 @@ extension _Discovery on LanLink {
   void _onDiscovery(RawDatagramSocket udp, Datagram packet) {
     if (packet.data.length > 512 ||
         !running ||
+        !nearbyEnabled ||
         _switching ||
         online ||
         connecting) {
       return;
     }
     final ip = packet.address.address;
+    if (loopbackOnly && (!packet.address.isLoopback || packet.port == port)) {
+      return;
+    }
     if (!loopbackOnly && (!LanInterface._usable(ip) || _ips.contains(ip))) {
       return;
     }
@@ -312,30 +402,56 @@ extension _Discovery on LanLink {
       if (data is! Map || data['airsub'] != 1) return;
       final nonce = data['query'];
       if (nonce is! String || nonce.length != 16) return;
-      if (host && data['name'] == null) {
+      final validPort = loopbackOnly ? packet.port > 0 : packet.port == port;
+      if (data['name'] == null) {
         final label = data['handset'];
+        final advertised = data['pin'];
+        final duplex = data['duplex'] == true && validPort;
+        if (advertised == _identity?.pin) return;
         if (!paired && label is String && label.trim().isNotEmpty) {
-          _record(
-            ip,
-            _Candidate(_displayName(label), null, packet.port, nonce),
-          );
+          if (!duplex ||
+              (advertised is String &&
+                  _pinPattern.hasMatch(advertised) &&
+                  !_store.hasHost(advertised))) {
+            final old = _nearby[ip];
+            _record(
+              ip,
+              _Candidate(
+                _displayName(label),
+                duplex ? advertised as String : null,
+                packet.port,
+                nonce,
+                desktop: data['desktop'] == true,
+                invitation: old != null && old.pin == advertised && old.invited
+                    ? old.invitation
+                    : null,
+              ),
+            );
+          }
         }
         final reply = {
           'airsub': 1,
           'query': nonce,
           'name': discoveryName,
+          'desktop': desktop,
           'pin': _identity!.pin,
           'paired': paired,
           // Per-query hint only. Selection still requires proof inside TLS.
           if (_peer case final peer?) 'selection': _selectionTag(peer, nonce),
         };
         udp.send(utf8.encode(jsonEncode(reply)), packet.address, packet.port);
-      } else if (!host &&
-          nonce == _query &&
-          packet.port == port &&
-          data['name'] is String) {
+        // An iOS listener doesn't broadcast. Query it directly when it
+        // resolves us via Bonjour and asks our paired dialer to reconnect.
+        if (duplex && _shouldReconnect && data['reverse'] == true) {
+          _queryPeer(ip, targetPort: packet.port);
+        }
+      } else if (nonce == _query && validPort && data['name'] is String) {
         final pin = data['pin'];
-        if (pin is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) return;
+        if (pin is! String ||
+            !_pinPattern.hasMatch(pin) ||
+            pin == _identity?.pin) {
+          return;
+        }
         if (paired && _peer?.pin != pin || !paired && data['paired'] == true) {
           return;
         }
@@ -344,8 +460,7 @@ extension _Discovery on LanLink {
           if (data['paired'] == false ||
               (selection is String &&
                   !_match(_selectionTag(peer, nonce), selection))) {
-            // Another phone is selected or the desktop is pairing. A TCP
-            // retry to its saved IP would collide with the intended phone.
+            // A TCP retry must not interrupt a different selected device.
             _query = null;
             if (_error != _credentialError.message) {
               _error = _credentialError.message;
@@ -360,15 +475,14 @@ extension _Discovery on LanLink {
         final old = _nearby[ip];
         final invite = !paired && data['invite'] == true && old?.pin == pin;
         final same = old != null && old.pin == pin && old.invited;
-        // A peer visible via more than one adapter needs only one row.
-        _nearby.removeWhere((other, value) => other != ip && value.pin == pin);
         _record(
           ip,
           _Candidate(
             name,
             pin,
             packet.port,
-            nonce,
+            old?.query ?? nonce,
+            desktop: data['desktop'] != false,
             invitation: invite
                 ? (Stopwatch()..start())
                 : same
@@ -376,10 +490,39 @@ extension _Discovery on LanLink {
                 : null,
           ),
         );
-        if (paired) unawaited(connect(ip));
+        if (_shouldReconnect) unawaited(connect(ip));
       }
     } on Object {
       // Discovery messages provide names and routes only, never trust.
+    }
+  }
+
+  void _queryPeer(String ip, {bool reverse = false, int? targetPort}) {
+    final udp = _discovery;
+    final destination = targetPort ?? _destination(ip);
+    if (udp == null || destination == 0 || connecting || online) return;
+    try {
+      udp.send(
+        utf8.encode(
+          jsonEncode({
+            'airsub': 1,
+            'query': _query ??= _random(12),
+            'duplex': true,
+            'desktop': desktop,
+            if (reverse) 'reverse': true,
+            if (!paired) ...{'handset': _name, 'pin': _identity!.pin},
+          }),
+        ),
+        InternetAddress(ip),
+        destination,
+      );
+    } on SocketException catch (error) {
+      systemLog?.failure(
+        LogEvent.discovery,
+        error,
+        warning: true,
+        throttle: true,
+      );
     }
   }
 
@@ -388,35 +531,24 @@ extension _Discovery on LanLink {
     final count = _nearby.length;
     _nearby.removeWhere((_, d) => !d.fresh);
     if (count != _nearby.length) onChanged();
-    if (host) return;
-    final udp = _discovery;
-    if (udp != null) {
+    if (_discovery != null && nearbyEnabled) {
       _query = _random(12);
-      final request = utf8.encode(
-        jsonEncode({
-          'airsub': 1,
-          'query': _query,
-          if (!paired) 'handset': _name,
-        }),
-      );
-      final targets = loopbackOnly
-          ? {'127.0.0.1'}
-          : {for (final route in _routes) ?route.broadcast, '255.255.255.255'};
-      for (final ip in targets) {
-        try {
-          udp.send(request, InternetAddress(ip), port);
-        } on SocketException catch (error) {
-          systemLog?.failure(
-            LogEvent.discovery,
-            error,
-            warning: true,
-            throttle: true,
-          );
-          // Another interface or direct pairing may still work.
+      if (broadcastDiscovery && (!paired || _shouldReconnect)) {
+        final targets = loopbackOnly
+            ? {'127.0.0.1'}
+            : {
+                for (final route in _routes) ?route.broadcast,
+                '255.255.255.255',
+              };
+        for (final ip in targets) {
+          _queryPeer(ip);
         }
       }
+      for (final ip in _resolved) {
+        _queryPeer(ip, reverse: true);
+      }
     }
-    if (paired) {
+    if (_shouldReconnect) {
       final epoch = _epoch;
       final query = _query;
       final expected = _peer!;

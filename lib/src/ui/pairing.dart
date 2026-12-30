@@ -62,7 +62,7 @@ extension _Pairing on _Home {
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
             title: const Text('相机访问已关闭'),
-            content: const Text('允许同频使用相机后即可扫码。也可以手动输入电脑地址。'),
+            content: const Text('允许同频使用相机后即可扫码。也可以从附近设备中选择，或手动输入地址。'),
             actions: [
               CupertinoDialogAction(
                 onPressed: () => Navigator.pop(ctx, false),
@@ -77,14 +77,27 @@ extension _Pairing on _Home {
         );
         if (settings == true && mounted) await _openPairingSettings();
       } else if (mounted) {
-        notice(e.message ?? '无法使用相机，可手动输入电脑地址');
+        notice(e.message ?? '无法使用相机，可手动输入设备地址');
       }
     } on MissingPluginException {
-      notice('此设备无法扫码，请手动输入电脑地址');
+      notice('此设备无法扫码，请从附近设备中选择或手动输入地址');
     } finally {
       _scanning = false;
     }
   }
+
+  String? get _localIp => c.link.running ? c.link.localIps.firstOrNull : null;
+
+  Widget _localIpButton(String ip) => Tooltip(
+    message: '复制本机地址',
+    child: TextButton.icon(
+      key: const ValueKey('pair-local-ip'),
+      onPressed: () => copy(ip),
+      iconAlignment: IconAlignment.end,
+      icon: Icon(Icons.copy_rounded, size: 15, color: context.muted),
+      label: Text('本机 IP  $ip', style: const TextStyle(fontSize: 14)),
+    ),
+  );
 
   Future<void> _manualAddress() async {
     final field = GlobalKey<FormFieldState<String>>();
@@ -98,25 +111,37 @@ extension _Pairing on _Home {
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('输入电脑地址', style: TextStyle(fontSize: 19)),
+        title: const Text('输入设备地址', style: TextStyle(fontSize: 19)),
+        scrollable: true,
         content: SizedBox(
           width: 310,
-          child: TextFormField(
-            key: field,
-            autofocus: true,
-            controller: address,
-            validator: (value) => c.link.parseAddress(value ?? '') == null
-                ? '请输入电脑的 IPv4 地址'
-                : null,
-            decoration: const InputDecoration(hintText: '电脑的 IPv4 地址'),
-            textInputAction: TextInputAction.go,
-            // iOS decimal pads localize the separator and may allow only one dot.
-            keyboardType: c.ios
-                ? TextInputType.url
-                : const TextInputType.numberWithOptions(decimal: true),
-            autocorrect: false,
-            enableSuggestions: false,
-            onFieldSubmitted: (_) => submit(ctx),
+          child: ListenableBuilder(
+            listenable: c,
+            builder: (ctx, _) {
+              final ip = _localIp;
+              return TextFormField(
+                key: field,
+                autofocus: true,
+                controller: address,
+                validator: (value) => c.link.parseAddress(value ?? '') == null
+                    ? '请输入另一台设备的 IPv4 地址'
+                    : null,
+                decoration: InputDecoration(
+                  hintText: '另一台设备的 IPv4 地址',
+                  helperText: ip == null ? null : '本机 IP  $ip',
+                  helperMaxLines: 2,
+                  errorMaxLines: 2,
+                ),
+                textInputAction: TextInputAction.go,
+                // iOS decimal pads localize the separator and may allow only one dot.
+                keyboardType: c.ios
+                    ? TextInputType.url
+                    : const TextInputType.numberWithOptions(decimal: true),
+                autocorrect: false,
+                enableSuggestions: false,
+                onFieldSubmitted: (_) => submit(ctx),
+              );
+            },
           ),
         ),
         actions: [
@@ -159,7 +184,7 @@ extension _Pairing on _Home {
       children: [
         _pairSymbol(),
         const SizedBox(height: 24),
-        _pairHeading(scanned ? '允许手机配对？' : '核对配对码'),
+        _pairHeading(scanned ? '允许设备配对？' : '核对配对码'),
         const SizedBox(height: 9),
         Text(
           c.peer,
@@ -170,7 +195,7 @@ extension _Pairing on _Home {
         ),
         if (scanned) ...[
           const SizedBox(height: 10),
-          _pairHint('这台手机刚刚扫描了二维码。请确认是你的设备。'),
+          _pairHint('对方刚刚扫描了本机二维码。请确认是你的设备。'),
         ] else ...[
           const SizedBox(height: 15),
           PairingComparison(code: c.link.code!),
@@ -197,7 +222,7 @@ extension _Pairing on _Home {
     final waiting = link.connecting && !link.pendingApproval;
     final error = c.issue.isNotEmpty ? c.issue : link.error;
     final idle = !link.running || waiting || c.starting;
-    final title = c.desktop ? '连接手机' : '连接电脑';
+    const title = '连接设备';
     return LayoutBuilder(
       builder: (ctx, bounds) {
         final wide = c.desktop && bounds.maxWidth >= 620;
@@ -215,12 +240,13 @@ extension _Pairing on _Home {
                 child: listener(),
               ),
             ),
-          if (link.pendingApproval)
-            _approval()
-          else if (c.networkDenied) ...[
+          if (link.pendingApproval) ...[
+            _approval(),
+            if (_localIp case final ip?) _localIpButton(ip),
+          ] else if (c.networkDenied) ...[
             _pairHeading('允许访问局域网'),
             const SizedBox(height: 10),
-            _pairHint('在「附近的设备」中允许同频访问局域网，才能发现和连接电脑。无需开启蓝牙。'),
+            _pairHint('在「附近的设备」中允许同频访问局域网，才能发现和连接其他设备。无需开启蓝牙。'),
             const SizedBox(height: 20),
             FilledButton(
               onPressed: () => c.start(requestNetwork: true),
@@ -249,15 +275,16 @@ extension _Pairing on _Home {
             const SizedBox(height: 10),
             _pairHint(
               c.paused
-                  ? (link.broadcastDiscovery ? '重新启用后可发现附近设备' : '重新启用后可连接电脑')
+                  ? '重新启用后可连接附近设备'
                   : c.starting
                   ? '正在准备局域网连接'
-                  : waiting && !c.desktop && link.peerName == null
-                  ? '正在联系电脑，请保持电脑端同频开启'
+                  : waiting && link.peerName == null
+                  ? '正在连接，请保持另一台设备上的同频开启'
                   : waiting
                   ? '请在另一台设备上确认配对'
-                  : '让手机和电脑连接同一局域网',
+                  : '请将两台设备连接到同一局域网',
             ),
+            if (_localIp case final ip?) _localIpButton(ip),
             if (!c.starting) ...[
               const SizedBox(height: 18),
               if (waiting)
@@ -277,13 +304,19 @@ extension _Pairing on _Home {
               _pairHeading(title),
               const SizedBox(height: 10),
               _pairHint('正在等待可用的网络连接'),
+              if (_localIp case final ip?) _localIpButton(ip),
+              _manualButton(),
               _nearby(),
             ],
           ] else ...[
             _pairHeading(title),
             const SizedBox(height: 7),
-            _pairHint('连接同一局域网，在电脑上打开同频'),
-            const SizedBox(height: 22),
+            _pairHint('将两台设备连到同一局域网，并在两端打开同频'),
+            if (_localIp case final ip?) ...[
+              _localIpButton(ip),
+              const SizedBox(height: 8),
+            ] else
+              const SizedBox(height: 22),
             SizedBox(
               width: double.infinity,
               height: 49,
@@ -313,22 +346,29 @@ extension _Pairing on _Home {
               ),
             ),
             const SizedBox(height: 12),
-            if (link.broadcastDiscovery)
-              _nearby()
-            else ...[
-              if (c.canScanPairingCode)
-                TextButton.icon(
-                  onPressed: _manualAddress,
-                  icon: const Icon(Icons.keyboard_rounded, size: 20),
-                  label: const Text('手动输入地址'),
-                  style: TextButton.styleFrom(foregroundColor: context.muted),
-                ),
-              if (c.ios && error != null && error.isNotEmpty)
-                TextButton(
-                  onPressed: _openPairingSettings,
-                  child: const Text('检查本地网络权限'),
-                ),
-            ],
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                if (qrText != null)
+                  TextButton.icon(
+                    key: const ValueKey('show-my-code'),
+                    onPressed: _myCode,
+                    icon: const Icon(Icons.qr_code_rounded, size: 19),
+                    label: const Text('我的二维码'),
+                  ),
+                if (c.canScanPairingCode) _manualButton(),
+              ],
+            ),
+            if (_localIp == null) _pairHint('连上局域网后即可显示本机二维码和地址'),
+            _nearby(),
+            if (c.ios &&
+                ((error != null && error.isNotEmpty) ||
+                    (link.nearbyEnabled && !link.discoveryReady)))
+              TextButton(
+                onPressed: _openPairingSettings,
+                child: const Text('检查本地网络权限'),
+              ),
           ],
           if (error != null && error.isNotEmpty && !c.paused && !waiting)
             Padding(
@@ -368,30 +408,88 @@ extension _Pairing on _Home {
     );
   }
 
+  Widget _manualButton() => TextButton.icon(
+    onPressed: _manualAddress,
+    icon: const Icon(Icons.keyboard_rounded, size: 19),
+    label: const Text('手动输入地址'),
+  );
+
+  Future<void> _myCode() => showDialog<void>(
+    context: context,
+    builder: (ctx) => ListenableBuilder(
+      listenable: c,
+      builder: (ctx, _) {
+        final data = c.link.pairingQr;
+        if (data == null) {
+          final route = ModalRoute.of(ctx);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted && route?.isCurrent == true) Navigator.pop(ctx);
+          });
+          return const SizedBox.shrink();
+        }
+        return AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 16,
+          ),
+          title: const Text('我的二维码', textAlign: TextAlign.center),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _codeWithRefresh(data),
+                Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(child: SelectableText(c.localIp)),
+                    IconButton(
+                      tooltip: '复制地址',
+                      onPressed: () => copy(c.localIp),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _codeWithRefresh(String value) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _PairingCode(data: value),
+      const SizedBox(height: 5),
+      TextButton.icon(
+        onPressed: c.link.refreshPairingQr,
+        icon: const Icon(Icons.refresh_rounded, size: 16),
+        label: const Text('刷新二维码', style: TextStyle(fontSize: 13)),
+        style: TextButton.styleFrom(foregroundColor: context.muted),
+      ),
+    ],
+  );
   Widget _desktopPair(String value, bool wide) {
-    final code = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _PairingCode(data: value),
-        const SizedBox(height: 5),
-        TextButton.icon(
-          onPressed: c.link.refreshPairingQr,
-          icon: const Icon(Icons.refresh_rounded, size: 16),
-          label: const Text('刷新二维码', style: TextStyle(fontSize: 13)),
-          style: TextButton.styleFrom(foregroundColor: context.muted),
-        ),
-      ],
-    );
+    final code = _codeWithRefresh(value);
     final info = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: wide
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (wide) _pairHeading('连接手机'),
+        if (wide) _pairHeading('连接设备'),
         if (wide) const SizedBox(height: 12),
         Text(
-          '用手机打开同频，点击「扫码配对」',
+          '让另一台设备扫码，或直接选择附近的设备',
           textAlign: wide ? TextAlign.left : TextAlign.center,
           style: TextStyle(fontSize: 14, height: 1.65, color: context.muted),
         ),
@@ -417,7 +515,7 @@ extension _Pairing on _Home {
                     ),
                   ),
                   SelectableText(
-                    c.localIp,
+                    '本机 IP  ${c.localIp}',
                     style: TextStyle(color: context.muted, fontSize: 13),
                   ),
                 ],
@@ -430,7 +528,8 @@ extension _Pairing on _Home {
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        _manualButton(),
+        const SizedBox(height: 8),
         const Divider(height: 1),
         _nearby(),
       ],
@@ -439,7 +538,7 @@ extension _Pairing on _Home {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _pairHeading('连接手机'),
+          _pairHeading('连接设备'),
           const SizedBox(height: 16),
           code,
           info,
@@ -458,32 +557,29 @@ extension _Pairing on _Home {
 
   Widget _nearby() {
     final devices = c.link.devices;
-    final desktop = c.desktop;
+    final enabled = c.link.nearbyEnabled;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(
           children: [
-            Expanded(
+            const Expanded(
               child: Text(
-                desktop ? '附近的手机' : '附近的电脑',
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+                '附近设备',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
             ),
-            if (!desktop)
+            if (enabled)
               IconButton(
                 tooltip: '重新查找',
                 onPressed: () {
-                  c.link.discover();
-                  notice('正在查找附近的电脑');
+                  c.findNearby();
+                  notice('正在查找附近设备');
                 },
                 icon: const Icon(Icons.refresh_rounded, size: 20),
               )
             else
-              const SizedBox(height: 40),
+              TextButton(onPressed: c.findNearby, child: const Text('查找')),
           ],
         ),
         AnimatedSize(
@@ -507,8 +603,10 @@ extension _Pairing on _Home {
                         const SizedBox(width: 9),
                         Expanded(
                           child: Text(
-                            c.link.running && !c.link.discoveryReady
-                                ? '自动发现暂不可用，正在重试，也可以扫码配对。'
+                            !enabled
+                                ? '点「查找」搜索同一局域网内的设备。'
+                                : c.link.running && !c.link.discoveryReady
+                                ? '自动发现暂不可用，可扫码或手动输入地址。'
                                 : '正在搜索同一局域网内的设备…',
                             style: TextStyle(
                               fontSize: 13,
@@ -533,9 +631,9 @@ extension _Pairing on _Home {
                           horizontal: 14,
                         ),
                         leading: Icon(
-                          desktop
-                              ? Icons.phone_android_rounded
-                              : Icons.laptop_windows_rounded,
+                          d.desktop
+                              ? Icons.laptop_windows_rounded
+                              : Icons.phone_android_rounded,
                         ),
                         title: Text(
                           d.name,
@@ -543,16 +641,16 @@ extension _Pairing on _Home {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                        subtitle: d.invited ? const Text('邀请你配对') : null,
-                        trailing: desktop
+                        subtitle: Text(d.invited ? '邀请你配对' : d.ip),
+                        trailing: d.inviteOnly
                             ? const Text('邀请配对')
                             : const Icon(Icons.chevron_right_rounded),
                         onTap: () {
-                          if (desktop) {
+                          if (d.inviteOnly) {
                             notice(
                               c.link.invite(d.ip)
-                                  ? '已发送邀请，请在手机上选择这台电脑'
-                                  : '手机暂时不可用，请重新搜索',
+                                  ? '已发送邀请，请在另一台设备上选择本机'
+                                  : '对方暂时不可用，请重新搜索',
                             );
                           } else {
                             FocusManager.instance.primaryFocus?.unfocus();
@@ -565,14 +663,6 @@ extension _Pairing on _Home {
             ],
           ),
         ),
-        if (!desktop && c.canScanPairingCode) ...[
-          const SizedBox(height: 10),
-          TextButton(
-            onPressed: _manualAddress,
-            style: TextButton.styleFrom(foregroundColor: context.muted),
-            child: const Text('手动输入地址'),
-          ),
-        ],
       ],
     );
   }
@@ -602,7 +692,7 @@ class _PairingCodeState extends State<_PairingCode> {
   @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: '配对二维码，用手机端同频扫码',
+      label: '配对二维码，用另一台设备上的同频扫码',
       image: true,
       child: RepaintBoundary(
         key: const ValueKey('pair-qr'),

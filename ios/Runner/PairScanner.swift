@@ -51,7 +51,7 @@ final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegat
     cancel.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(cancel)
 
-    label.text = "扫描电脑上同频的配对二维码"
+    label.text = "扫描另一台设备上同频的配对二维码"
     label.font = .preferredFont(forTextStyle: .callout)
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
@@ -74,7 +74,7 @@ final class PairScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegat
       label.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
     ])
     camera.start(delegate: self) { [weak self] in
-      self?.finish(FlutterError(code: "camera", message: "相机不可用，可手动输入电脑地址", details: nil))
+      self?.finish(FlutterError(code: "camera", message: "相机不可用，可手动输入设备地址", details: nil))
     }
   }
 

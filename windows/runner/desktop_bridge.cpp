@@ -11,6 +11,7 @@
 #include "desktop_environment.h"
 #include "key_protection.h"
 #include "lan_interfaces.h"
+#include "nearby_service.h"
 #include "resource.h"
 #include "standby_launcher.h"
 #include "utils.h"
@@ -92,6 +93,7 @@ DesktopBridge::DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* m
 }
 
 DesktopBridge::~DesktopBridge() {
+  PublishNearbyService(0);
   SetSecureViewer(false);
   channel_.SetMethodCallHandler(nullptr);
   if (tray_visible_) {
@@ -356,6 +358,9 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     }
     reply->Success(result);
     if (!wrap) SecureZeroMemory(data.data(), data.size());
+  } else if (method == "nearbyServices") {
+    PublishNearbyService(Field<int32_t>(args, "port"));
+    reply->Success(Value(flutter::EncodableList{}));
   } else if (method == "lanInterfaces") {
     flutter::EncodableList rows;
     for (const auto& route : LanInterfaces()) {

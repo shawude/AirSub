@@ -47,7 +47,7 @@ void main() {
     );
     final received = host ? receivedDesktop : receivedPhone;
     return LanLink(
-      host: host,
+      desktop: host,
       systemLog: systemLog,
       avatar: avatar,
       onReceipt: withReceipts
@@ -58,7 +58,8 @@ void main() {
           : null,
       loopbackOnly: true,
       broadcastDiscovery: broadcast,
-      port: port ?? (host ? 0 : desktop.port),
+      port: host ? port ?? 0 : 0,
+      loopbackPeerPort: host ? null : (port ?? desktop.port),
       name: host ? '我的电脑' : '我的手机',
       home: home,
       inbox: Directory(p.join(home.path, 'inbox')),

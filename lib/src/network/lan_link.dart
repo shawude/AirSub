@@ -53,8 +53,14 @@ class LanMessage {
 }
 
 class LanDevice {
-  const LanDevice(this.name, this.ip, {this.invited = false});
-  final bool invited;
+  const LanDevice(
+    this.name,
+    this.ip, {
+    this.invited = false,
+    this.desktop = false,
+    this.inviteOnly = false,
+  });
+  final bool invited, desktop, inviteOnly;
   final String name;
   final String ip;
 }
@@ -70,11 +76,15 @@ class TransferDeclined extends LanException {
   const TransferDeclined() : super('对方取消了传输');
 }
 
-/// Multiple saved pairings, one active session. Desktops listen, phones dial.
+/// Publish the local service and return the latest resolved IPv4 addresses.
+/// Port zero stops publication and browsing. Null means discovery unavailable.
+typedef NearbyServices = Future<List<String>?> Function(int port);
+
+/// Multiple saved pairings, one active session. Each endpoint can listen and dial.
 /// Discovery is optional and is never used as a source of trust.
 class LanLink {
   LanLink({
-    required this.host,
+    required this.desktop,
     required String name,
     required Directory home,
     required this.inbox,
@@ -87,19 +97,27 @@ class LanLink {
     Uint8List? avatar,
     this.loopbackOnly = false,
     this.broadcastDiscovery = true,
+    this.nearbyServices,
+    this.loopbackPeerPort,
+    bool enableNearby = true,
     this.interfaces,
     this.systemLog,
     this._port = 47871,
-  }) : _name = _displayName(name),
+  }) : assert(loopbackOnly || loopbackPeerPort == null),
+       _nearbyEnabled = enableNearby,
+       _name = _displayName(name),
        _avatar = _thumbnail(avatar),
        _burn = Directory(p.join(home.path, 'burn')),
        _store = _Store(Directory(p.join(home.path, 'link')), vault);
 
-  final bool host;
+  final bool desktop;
   final SystemLog? systemLog;
   final bool loopbackOnly;
   // Direct pairing and pinned reconnection do not require UDP broadcast.
   final bool broadcastDiscovery;
+  final NearbyServices? nearbyServices;
+  // Loopback fixtures share an address and therefore use distinct ports.
+  final int? loopbackPeerPort;
   final Future<List<LanInterface>?> Function()? interfaces;
   final Directory inbox;
   final void Function() onChanged;
@@ -122,12 +140,25 @@ class LanLink {
   SecureServerSocket? _server;
   RawDatagramSocket? _discovery;
   int? _openingDiscovery;
-  bool get discoveryReady => _discovery != null;
+  bool _nearbyEnabled;
+  bool _servicesReady = false, _published = false;
+  Object? _polling;
+  List<String> _resolved = const [];
+  bool get nearbyEnabled => _nearbyEnabled || paired;
+  bool get discoveryReady =>
+      _discovery != null && (broadcastDiscovery || _servicesReady);
+  // Both v1 peers store the listener's certificate pin. This captures the
+  // direction independently for each saved pairing, including older clients.
+  bool get _acceptsPair => _peer == null || _peer!.pin == _identity?.pin;
+  bool get _shouldReconnect => paired && !_acceptsPair;
+  int _destination(String ip) =>
+      loopbackOnly ? (loopbackPeerPort ?? _nearby[ip]?.port ?? _port) : _port;
   Timer? _timer;
   String? _query;
   int _epoch = 0;
   int _attempt = 0;
   bool _dialing = false;
+  SecureSocket? _crossed;
   bool _ready = false;
   String? _address;
   String? _error;
@@ -139,7 +170,7 @@ class LanLink {
   bool get qrRequest => _session?.scanPending ?? false;
   bool get pendingApproval => code != null || qrRequest;
   String? get pairingQr {
-    if (!host ||
+    if (_server == null ||
         paired ||
         connecting ||
         !running ||
@@ -156,7 +187,7 @@ class LanLink {
   bool get paired => _peer != null;
   // During setup the chosen name helps identify the device. A paired
   // device publishes its full profile only inside an authenticated session.
-  String get discoveryName => paired ? (host ? '已配对电脑' : '已配对手机') : _name;
+  String get discoveryName => paired ? (desktop ? '已配对电脑' : '已配对手机') : _name;
   List<PairedDevice> get pairedDevices => _store.devices;
   bool get supportsReceipts => online && _session!._receipts;
   bool get supportsBurn => online && _session!._privateMessages;
@@ -185,7 +216,13 @@ class LanLink {
   List<String> get localIps => _ips;
   List<LanDevice> get devices => [
     for (final entry in _nearby.entries)
-      LanDevice(entry.value.name, entry.key, invited: entry.value.invited),
+      LanDevice(
+        entry.value.name,
+        entry.key,
+        invited: entry.value.invited,
+        desktop: entry.value.desktop,
+        inviteOnly: entry.value.pin == null,
+      ),
   ];
 
   _Session get _active {
@@ -249,6 +286,7 @@ class LanLink {
   Future<void> reject() async {
     if (_dialing && _session == null) {
       _attempt++;
+      _discardCrossed();
       _dialing = false;
       _address = null;
       onChanged();
@@ -274,38 +312,36 @@ class LanLink {
       await _cleanPartials();
       await _refreshIps(epoch);
       if (epoch != _epoch) return;
-      if (host) {
-        _identity = await _store.identity();
-        if (epoch != _epoch) return;
-        final server = await _listenForPeer(epoch);
-        if (epoch != _epoch) {
-          await server.close();
-          return;
-        }
-        _server = server;
-        systemLog?.record(LogEvent.listen);
-        server.listen(
-          (socket) {
-            if (epoch != _epoch || _switching || _session != null) {
-              socket.destroy();
-              return;
-            }
-            _attach(socket, _identity!.pin);
-          },
-          onError: (Object error) {
-            // An individual failed handshake must not stop other connections.
-            if (epoch == _epoch) {
-              systemLog?.failure(
-                LogEvent.incoming,
-                error,
-                warning: true,
-                throttle: true,
-              );
-            }
-          },
-        );
+      _identity = await _store.identity();
+      if (epoch != _epoch) return;
+      final server = await _listenForPeer(epoch);
+      if (epoch != _epoch) {
+        await server.close();
+        return;
       }
-      if (broadcastDiscovery) await _initDiscovery(epoch);
+      _server = server;
+      systemLog?.record(LogEvent.listen);
+      server.listen(
+        (socket) {
+          if (epoch != _epoch || _switching || !_acceptsPair) {
+            socket.destroy();
+            return;
+          }
+          _accept(socket);
+        },
+        onError: (Object error) {
+          // An individual failed handshake must not stop other connections.
+          if (epoch == _epoch) {
+            systemLog?.failure(
+              LogEvent.incoming,
+              error,
+              warning: true,
+              throttle: true,
+            );
+          }
+        },
+      );
+      if (_useDatagrams) await _initDiscovery(epoch);
       if (epoch != _epoch) return;
       _ready = true;
       _renewTicket();
@@ -314,10 +350,7 @@ class LanLink {
       _timer = Timer.periodic(const Duration(seconds: 2), (t) {
         if (epoch != _epoch) return;
         if (t.tick % 3 == 0) unawaited(_refreshIps(epoch));
-        if (host &&
-            !paired &&
-            !connecting &&
-            _qrLifetime.elapsed >= _ticketDuration) {
+        if (!paired && !connecting && _qrLifetime.elapsed >= _ticketDuration) {
           refreshPairingQr();
         }
         discover();
@@ -337,21 +370,28 @@ class LanLink {
   }
 
   void discover() {
-    if (broadcastDiscovery &&
+    if (_useDatagrams &&
         running &&
         !online &&
         !connecting &&
-        !discoveryReady) {
+        _discovery == null) {
       unawaited(_initDiscovery(_epoch));
     }
+    _syncServices();
     _probe();
+  }
+
+  void enableNearby() {
+    _nearbyEnabled = true;
+    if (!running) return;
+    discover();
+    onChanged();
   }
 
   bool invite(String ip) {
     final target = _nearby[ip];
     final udp = _discovery;
-    if (!host ||
-        !running ||
+    if (!running ||
         connecting ||
         paired ||
         udp == null ||
@@ -365,6 +405,7 @@ class LanLink {
           'airsub': 1,
           'query': target.query,
           'name': discoveryName,
+          'desktop': desktop,
           'pin': _identity!.pin,
           'invite': true,
         }),
@@ -376,14 +417,14 @@ class LanLink {
   }
 
   void refreshPairingQr() {
-    if (!host || !running || paired || connecting) return;
+    if (!running || paired || connecting) return;
     _renewTicket();
     _error = null;
     onChanged();
   }
 
   Future<void> connectQr(String value) async {
-    if (host || !running || paired || connecting) return;
+    if (!running || paired || connecting) return;
     final qr = _parseQr(value);
     if (qr == null) {
       systemLog?.record(
@@ -391,7 +432,7 @@ class LanLink {
         code: LogCode.invalid,
         level: LogLevel.warning,
       );
-      _error = '请扫描电脑端同频显示的配对二维码';
+      _error = '请扫描另一台设备上同频显示的配对二维码';
       onChanged();
       return;
     }
@@ -413,7 +454,9 @@ class LanLink {
         ip.isMulticast ||
         ip.address == '0.0.0.0' ||
         ip.address == '255.255.255.255' ||
-        (loopbackOnly && !ip.isLoopback)) {
+        (loopbackOnly
+            ? !ip.isLoopback
+            : ip.isLoopback || _ips.contains(value))) {
       return null;
     }
     return ip;
@@ -422,11 +465,17 @@ class LanLink {
   Future<void> connect(String address) => _connect(address);
 
   Future<void> _connect(String address, {_Scan? scan}) async {
-    if (host || !running || _switching || connecting || online) return;
+    if (!running || _switching || connecting || online) return;
     final ip = parseAddress(address);
     if (ip == null) {
-      _error = '请输入电脑的 IPv4 地址';
+      _error = '请输入另一台设备的 IPv4 地址';
       onChanged();
+      return;
+    }
+    if (paired && _acceptsPair) {
+      // The original dialer validates our certificate, even when we are the
+      // one asking to reconnect after a network change.
+      _queryPeer(ip.address, reverse: true);
       return;
     }
     final epoch = _epoch;
@@ -449,7 +498,7 @@ class LanLink {
     try {
       final socket = await SecureSocket.connect(
         ip,
-        port,
+        _destination(ip.address),
         context: SecurityContext()
           ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_2,
         // No QR ticket is sent unless this socket presents the scanned certificate.
@@ -470,14 +519,22 @@ class LanLink {
         throw const HandshakeException('证书不匹配');
       }
       final pin = _pin(cert);
-      if (expected == null && _store.hasHost(pin)) {
+      if (pin == _identity?.pin || (expected == null && _store.hasHost(pin))) {
         socket.destroy();
         systemLog?.record(event, code: LogCode.busy, level: LogLevel.warning);
-        _error = '这台电脑已配对，请从已配对设备中选择';
+        _error = pin == _identity?.pin ? '不能连接本机' : '这台设备已配对，请从已配对设备中选择';
         return;
       }
       systemLog?.record(event, elapsedMs: watch.elapsedMilliseconds);
-      _attach(socket, pin, ticket: scan?.ticket);
+      final crossed = _crossed;
+      if (crossed != null && _preferIncoming(pin)) {
+        _crossed = null;
+        socket.destroy();
+        _attach(crossed, _identity!.pin, incoming: true);
+      } else {
+        _discardCrossed();
+        _attach(socket, pin, ticket: scan?.ticket, incoming: false);
+      }
     } catch (e) {
       if (epoch == _epoch && attempt == _attempt) {
         final cause = mismatch ? LogCode.identity : LogCode.classify(e);
@@ -491,20 +548,21 @@ class LanLink {
         );
         _error = switch (cause) {
           LogCode.identity =>
-            scan == null ? '设备身份已变化，请核对电脑并重新配对' : '与二维码中的电脑不符，请重新扫码',
-          LogCode.timeout => '连接电脑超时。请检查防火墙是否允许同频在当前局域网通信。',
-          LogCode.refused => '电脑拒绝了连接。请在电脑端打开同频，确认正在等待配对。',
+            scan == null ? '设备身份已变化，请核对设备并重新配对' : '与二维码中的设备不符，请重新扫码',
+          LogCode.timeout => '连接超时。请确认双方在同一局域网，且允许同频访问网络。',
+          LogCode.refused => '对方拒绝了连接。请在另一台设备上打开同频，确认正在等待配对。',
           LogCode.denied => '系统阻止了连接，请检查同频的局域网权限。',
-          LogCode.unreachable => '无法到达电脑，请检查两端是否在同一局域网，或是否开启了设备隔离。',
+          LogCode.unreachable => '无法到达对方设备，请检查两端是否在同一局域网，或是否开启了设备隔离。',
           LogCode.handshake => '安全连接未建立，请确认两端的同频版本并重试。',
           _ =>
             scan != null
-                ? '已识别二维码，但电脑没有响应。请检查两端的局域网权限，确认电脑端同频已打开。'
-                : '未连接到同频，请确认电脑和手机在同一局域网',
+                ? '已识别二维码，但对方没有响应。请检查两端的局域网权限，并保持同频打开。'
+                : '未连接到同频，请确认两台设备在同一局域网',
         };
       }
     } finally {
       if (epoch == _epoch && attempt == _attempt) {
+        _discardCrossed();
         _dialing = false;
         _address = null;
         onChanged();
@@ -512,10 +570,49 @@ class LanLink {
     }
   }
 
-  void _attach(SecureSocket socket, String pin, {String? ticket}) {
+  void _discardCrossed() {
+    _crossed?.destroy();
+    _crossed = null;
+  }
+
+  // If both users tap at once, keep one socket by the same ordering at both
+  // ends. This only selects a transport; both users must still confirm.
+  bool _preferIncoming(String remotePin) =>
+      _identity!.pin.compareTo(remotePin) < 0;
+
+  void _accept(SecureSocket socket) {
+    final remote = socket.remoteAddress.address;
+    if (_dialing) {
+      if (remote == _address && _crossed == null) {
+        _crossed = socket;
+      } else {
+        socket.destroy();
+      }
+      return;
+    }
+    final active = _session;
+    if (active != null) {
+      if (active.incoming ||
+          active._stage != _Stage.welcome ||
+          active.ip != remote ||
+          !_preferIncoming(active.pin)) {
+        socket.destroy();
+        return;
+      }
+      active.close();
+    }
+    _attach(socket, _identity!.pin, incoming: true);
+  }
+
+  void _attach(
+    SecureSocket socket,
+    String pin, {
+    String? ticket,
+    required bool incoming,
+  }) {
     _error = null;
-    if (host) systemLog?.record(LogEvent.incoming, throttle: true);
-    final session = _Session(this, socket, pin, ticket);
+    if (incoming) systemLog?.record(LogEvent.incoming, throttle: true);
+    final session = _Session(this, socket, pin, ticket, incoming: incoming);
     _session = session;
     onChanged();
     final work = session.run();
@@ -547,6 +644,7 @@ class LanLink {
       if (key == peerKey && (key != null || !connecting)) return;
       _switching = true;
       _attempt++;
+      _discardCrossed();
       _dialing = false;
       _address = null;
       _query = null;
@@ -583,6 +681,8 @@ class LanLink {
     _qrTicket = null;
     _qrLifetime.stop();
     _query = null;
+    _discardCrossed();
+    _stopServices();
     _timer?.cancel();
     _timer = null;
     _discovery?.close();

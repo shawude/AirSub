@@ -45,6 +45,11 @@ class PlatformBridge {
   // Android permission and foreground-service methods are never requested.
   static Future<Map<String, bool>> permissionStatus() async => const {};
 
+  static Future<List<String>?> nearbyServices(int port) async {
+    dispatch('nearbyServices', {'port': port});
+    return const [];
+  }
+
   static Future<bool> accepted(
     String method, [
     Map<String, Object>? data,

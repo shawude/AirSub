@@ -17,6 +17,7 @@ add_executable(${BINARY_NAME} WIN32
   "system_notices.cpp"
   "video_bridge.cpp"
   "lan_interfaces.cpp"
+  "nearby_service.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -48,7 +49,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 set_source_files_properties("system_notices.cpp" "shell_task.cpp" PROPERTIES
   COMPILE_OPTIONS "/std:c++20;/U_HAS_EXCEPTIONS")
 target_link_libraries(${BINARY_NAME} PRIVATE windowsapp runtimeobject advapi32 shlwapi)
-target_link_libraries(${BINARY_NAME} PRIVATE crypt32 dwmapi gdi32 shell32 ole32 uuid comctl32 iphlpapi ws2_32)
+target_link_libraries(${BINARY_NAME} PRIVATE crypt32 dwmapi gdi32 shell32 ole32 uuid comctl32 iphlpapi ws2_32 dnsapi)
 target_link_libraries(${BINARY_NAME} PRIVATE d3d11 dxgi mfplat mfuuid oleaut32 delayimp)
 # Windows N without the Media Feature Pack must still be able to run chat.
 target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:mfplat.dll")
@@ -64,6 +65,7 @@ add_library(airsub_tray SHARED
   "desktop_environment.cpp"
   "key_protection.cpp"
   "lan_interfaces.cpp"
+  "nearby_service.cpp"
   "system_notices.cpp"
 )
 set_target_properties(airsub_tray PROPERTIES
@@ -72,7 +74,7 @@ apply_standard_settings(airsub_tray)
 target_compile_definitions(airsub_tray PRIVATE NOMINMAX)
 target_compile_options(airsub_tray PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 target_link_libraries(airsub_tray PRIVATE windowsapp runtimeobject advapi32 shlwapi
-  crypt32 shell32 ole32 uuid iphlpapi ws2_32)
+  crypt32 shell32 ole32 uuid iphlpapi ws2_32 dnsapi)
 include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake")
 # The standalone Dart runtime must match the runner and its FFI library.
 # Reject a mismatched generator instead of shipping an emulated tray process.

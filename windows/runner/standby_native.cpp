@@ -14,6 +14,7 @@
 #include "desktop_environment.h"
 #include "key_protection.h"
 #include "lan_interfaces.h"
+#include "nearby_service.h"
 #include "system_notices.h"
 
 namespace {
@@ -224,6 +225,7 @@ TRAY_API int32_t TrayStart(Signal callback) {
 }
 
 TRAY_API void TrayStop() {
+  PublishNearbyService(0);
   if (!tray.thread) return;
   if (HWND hwnd = tray.window.load()) {
     PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
@@ -232,6 +234,10 @@ TRAY_API void TrayStop() {
   WaitForSingleObject(tray.thread, INFINITE);
   CloseHandle(tray.thread);
   tray.thread = nullptr;
+}
+
+TRAY_API void TrayPublishService(int32_t port) {
+  PublishNearbyService(port);
 }
 
 TRAY_API void TrayNotice(int32_t action, const wchar_t* title, const wchar_t* body,

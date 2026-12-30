@@ -264,6 +264,7 @@ class _AirSubAppState extends State<AirSubApp>
     final home = _showGuide
         ? MobilePermissionGuide(
             ios: c.ios,
+            onLocalNetworkRequested: c.findNearby,
             notifications: c.notifications,
             keepConnected: c.keepConnected,
             onFinish: (notify, keep) async {

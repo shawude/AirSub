@@ -24,7 +24,8 @@ void main() {
       inbox: Directory(p.join(dir.path, 'received')),
       library: await Library.open(dir),
       loopback: true,
-      testPort: port,
+      testPort: host ? port : 0,
+      testPeerPort: host ? null : port,
     );
     await c.init();
     await c.start();

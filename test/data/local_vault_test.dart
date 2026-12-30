@@ -401,9 +401,10 @@ void main() {
       LocalVault? protection,
     }) async {
       final link = LanLink(
-        host: server,
+        desktop: server,
         home: dir,
-        port: port,
+        port: server ? port : 0,
+        loopbackPeerPort: server ? null : port,
         loopbackOnly: true,
         vault: protection,
         inbox: Directory(p.join(dir.path, 'inbox')),
@@ -437,6 +438,9 @@ void main() {
       final original = first.peerKey!;
       await mobile.stop();
       await first.stop();
+      // Older phones only stored the paired record. Creating their new
+      // listener identity must leave the existing dialing credential intact.
+      await File(p.join(phone.path, 'link', 'local.json')).delete();
       final pcKey = await host.open(desktop);
       final phoneKey = await _KeyHost().open(phone);
       for (int n = 0; n < 2; n++) {
@@ -460,7 +464,10 @@ void main() {
       for (final dir in [desktop, phone]) {
         final info = Directory(p.join(dir.path, 'link'));
         final files = info.listSync().whereType<File>();
-        expect(files, hasLength(dir == desktop ? 2 : 1));
+        expect(
+          files.map((f) => p.basename(f.path)),
+          unorderedEquals(['local.vault', 'paired.vault']),
+        );
         for (final file in files) {
           expect(file.path, endsWith('.vault'));
           final sealed = utf8.decode(
@@ -563,7 +570,7 @@ void main() {
       final c = TransferController(
         desktop: port == 0,
         loopback: true,
-        testPort: port,
+        testPeerPort: port == 0 ? null : port,
         home: home,
         inbox: Directory(p.join(home.path, 'inbox')),
         vault: vault,

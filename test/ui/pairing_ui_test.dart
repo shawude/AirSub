@@ -6,7 +6,7 @@ import 'package:airsub/src/data/library.dart';
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:flutter/services.dart'
-    show PlatformException, SystemUiOverlayStyle;
+    show PlatformException, SystemChannels, SystemUiOverlayStyle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -45,7 +45,7 @@ void main() {
     }
   });
 
-  testWidgets('iPhone 和 iPad 以扫码和手动地址配对，不显示 Android 常驻或广播状态', (t) async {
+  testWidgets('iPhone 和 iPad 提供双向扫码、手动地址和按需查找，不显示 Android 常驻', (t) async {
     final dir = Directory.systemTemp.createTempSync('airsub-direct-');
     late TransferController c;
     await t.runAsync(() async {
@@ -85,10 +85,20 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.text('扫码配对'), findsOneWidget);
       expect(find.text('手动输入地址'), findsOneWidget);
-      expect(find.text('附近的电脑'), findsNothing);
+      expect(find.text('连接设备'), findsOneWidget);
+      expect(find.text('本机 IP  127.0.0.1'), findsOneWidget);
+      expect(find.text('附近设备'), findsOneWidget);
+      expect(find.text('查找'), findsOneWidget);
+      expect(find.text('我的二维码'), findsOneWidget);
       expect(find.textContaining('自动发现暂不可用'), findsNothing);
     }
     final system = t.binding.platformDispatcher;
+    addTearDown(system.clearTextScaleFactorTestValue);
+    system.textScaleFactorTestValue = 1.8;
+    await t.pumpAndSettle();
+    expect(find.text('本机 IP  127.0.0.1').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+    system.clearTextScaleFactorTestValue();
     addTearDown(system.clearPlatformBrightnessTestValue);
     for (final brightness in [Brightness.dark, Brightness.light]) {
       system.platformBrightnessTestValue = brightness;
@@ -99,6 +109,33 @@ void main() {
       expect(bar.value.statusBarBrightness, brightness);
     }
     final messenger = t.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await t.tap(find.byKey(const ValueKey('pair-local-ip')));
+    await t.pumpAndSettle();
+    expect(copied, '127.0.0.1');
+    await t.tap(find.byKey(const ValueKey('show-my-code')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pair-qr')), findsOneWidget);
+    expect(find.text('127.0.0.1'), findsOneWidget);
+    final old = c.link.pairingQr;
+    await t.tap(find.text('刷新二维码'));
+    await t.pumpAndSettle();
+    expect(c.link.pairingQr, isNot(old));
+    await t.tap(find.text('关闭'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('查找'));
+    await t.pumpAndSettle();
+    expect(c.link.nearbyEnabled, isTrue);
+    expect(find.byTooltip('重新查找'), findsOneWidget);
     var opened = false;
     messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
       if (call.method == 'scanPairingCode') {
@@ -151,7 +188,7 @@ void main() {
     expect(t.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('电脑二维码、手机发现、扫码取消和一次确认', (t) async {
+  testWidgets('电脑点选附近手机、手动拒绝、扫码取消和一次确认', (t) async {
     final temp = Directory.systemTemp.createTempSync('airsub-pairing-');
     late TransferController pc, phone;
     Future<void> until(bool Function() ready) async {
@@ -177,7 +214,7 @@ void main() {
           home: d,
           inbox: d,
           loopback: true,
-          testPort: port,
+          testPeerPort: port == 0 ? null : port,
           library: await Library.open(d),
         );
         await c.init();
@@ -222,32 +259,69 @@ void main() {
     );
     await render(pc, const Size(1460, 900));
     expect(find.byKey(const ValueKey('pair-qr')), findsOneWidget);
-    expect(find.text('邀请配对'), findsOneWidget);
+    expect(find.text('附近设备'), findsOneWidget);
+    expect(find.text('手动输入地址'), findsOneWidget);
+    expect(find.byTooltip('重新查找'), findsOneWidget);
     final initial = pc.link.pairingQr;
     expect(find.byTooltip('复制地址'), findsOneWidget);
+    expect(find.text('本机 IP  127.0.0.1'), findsOneWidget);
     await t.tap(find.text('刷新二维码'));
     await t.pumpAndSettle();
     expect(pc.link.pairingQr, isNot(initial));
+    final nearbyPhone = find.widgetWithText(ListTile, phone.name);
+    await t.ensureVisible(nearbyPhone);
+    await t.tap(nearbyPhone);
+    await until(() => pc.link.pendingApproval && phone.link.pendingApproval);
+    await t.pumpAndSettle();
+    expect(pc.link.code, phone.link.code);
+    expect(find.byType(PairingComparison), findsOneWidget);
+    await t.tap(find.text('拒绝'));
+    await until(() => !phone.link.connecting && !pc.link.connecting);
+    await t.pumpAndSettle();
+    expect(pc.link.paired || phone.link.paired, isFalse);
     await render(pc, const Size(820, 620));
     expect(find.byKey(const ValueKey('pair-qr')), findsOneWidget);
     phone.canScanPairingCode = false;
     await render(phone, const Size(360, 754));
     expect(find.text('扫码配对'), findsNothing);
+    expect(find.text('本机 IP  127.0.0.1').hitTestable(), findsOneWidget);
     expect(find.text('手动输入地址'), findsOneWidget);
-    expect(find.text('附近的电脑'), findsOneWidget);
+    expect(find.text('附近设备'), findsOneWidget);
+    // A manual request can arrive while this phone is showing its QR.
+    // It must reveal the comparison, never grant a scan-style approval.
+    await t.tap(find.byKey(const ValueKey('show-my-code')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pair-qr')), findsOneWidget);
+    await t.runAsync(() => pc.link.connect('127.0.0.1'));
+    await until(() => pc.link.code != null && phone.link.code != null);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pair-qr')), findsNothing);
+    expect(find.text('允许配对'), findsNothing);
+    expect(find.byType(PairingComparison), findsOneWidget);
+    await t.tap(find.text('拒绝'));
+    await until(() => !phone.link.connecting && !pc.link.connecting);
+    await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('manual-pair')));
     await t.pumpAndSettle();
-    expect(find.text('输入电脑地址'), findsOneWidget);
+    expect(find.text('输入设备地址'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('本机 IP  127.0.0.1'),
+      ),
+      findsOneWidget,
+    );
     await t.enterText(find.byType(TextField), '300.1.1.1');
     await t.tap(find.text('连接'));
     await t.pumpAndSettle();
-    expect(find.text('请输入电脑的 IPv4 地址'), findsOneWidget);
+    expect(find.text('请输入另一台设备的 IPv4 地址'), findsOneWidget);
     expect(phone.link.connecting, isFalse);
     await t.enterText(find.byType(TextField), ' 127.0.0.1 ');
     await t.tap(find.text('连接'));
     await until(() => pc.link.code != null && phone.link.code != null);
     await t.pumpAndSettle();
     final comparison = find.byType(PairingComparison);
+    expect(find.text('本机 IP  127.0.0.1'), findsOneWidget);
     final code = t.widget<PairingComparison>(comparison).code;
     expect(find.text(code), findsNothing);
     final order = t
@@ -276,7 +350,7 @@ void main() {
     await render(phone, const Size(360, 754));
     expect(find.text('扫码配对'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('附近的电脑'), findsOneWidget);
+    expect(find.text('附近设备'), findsOneWidget);
     await t.tap(find.text('手动输入地址'));
     await t.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);

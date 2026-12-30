@@ -88,6 +88,9 @@ class PlatformBridge {
   static Future<String?> scanPairingCode() =>
       channel.invokeMethod<String>('scanPairingCode');
 
+  static Future<List<String>?> nearbyServices(int port) =>
+      channel.invokeListMethod<String>('nearbyServices', {'port': port});
+
   static Future<String> deviceName({
     required bool desktop,
     required bool localOnly,

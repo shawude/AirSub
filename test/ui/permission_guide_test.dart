@@ -117,7 +117,7 @@ void main() {
     await tap(t, 'resident');
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    expect(find.text('连接电脑'), findsOneWidget);
+    expect(find.text('连接设备'), findsOneWidget);
     await tap(t, 'next');
     await tap(t, 'next');
     expect(choice, (true, true));
@@ -322,7 +322,7 @@ void main() {
     await tap(t, 'notifications');
     await t.tap(find.byTooltip('上一步'));
     await t.pumpAndSettle();
-    expect(find.text('连接电脑'), findsOneWidget);
+    expect(find.text('连接设备'), findsOneWidget);
     await tap(t, 'next');
     await tap(t, 'next');
     expect(choice, (true, false));

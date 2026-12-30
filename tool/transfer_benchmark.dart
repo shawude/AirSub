@@ -31,11 +31,12 @@ Future<void> main(List<String> args) async {
   Future<LanLink> create(bool host, int port) async {
     final home = Directory(p.join(root.path, host ? 'host' : 'client'));
     final link = LanLink(
-      host: host,
+      desktop: host,
       name: host ? 'host' : 'client',
       home: home,
       inbox: Directory(p.join(home.path, 'inbox')),
-      port: port,
+      port: 0,
+      loopbackPeerPort: host ? null : port,
       loopbackOnly: true,
       onChanged: () {},
       onProgress: (_, _, _) {},

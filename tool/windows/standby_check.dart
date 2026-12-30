@@ -52,10 +52,11 @@ Future<void> main(List<String> args) async {
   final port = pc.link.port;
   final phone = LanLink(
     name: 'Test phone',
-    host: false,
+    desktop: false,
     home: Directory(p.join(home.path, 'phone')),
     inbox: Directory(p.join(home.path, 'received')),
-    port: port,
+    port: 0,
+    loopbackPeerPort: port,
     loopbackOnly: true,
     broadcastDiscovery: false,
     onChanged: () {},

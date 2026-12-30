@@ -36,7 +36,8 @@ void main() {
       inbox: Directory(p.join(folder.path, 'inbox')),
       library: await Library.open(folder),
       loopback: true,
-      testPort: port ?? (desktop ? 0 : pc.link.port),
+      testPort: desktop ? port : null,
+      testPeerPort: desktop ? null : (port ?? pc.link.port),
     );
     await c.init();
     clients.add(c);

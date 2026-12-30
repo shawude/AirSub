@@ -64,11 +64,11 @@ Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `buil
 .\tool\windows\build_packages.ps1
 ```
 
-如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.2 为例，`-Architecture` 用于校验产物，不会跨架构编译。
+如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.3 为例，`-Architecture` 用于校验产物，不会跨架构编译。
 
 ```powershell
 .\tool\windows\package.ps1 -Architecture x64 -IncludeRuntime
-.\dist\v0.1.2\Windows\AirSub-v0.1.2-windows-x64.exe --verify
+.\dist\v0.1.3\Windows\AirSub-v0.1.3-windows-x64.exe --verify
 ```
 
 脚本从 Visual Studio 选择目标架构的 VC++ 运行库，逐个校验程序、DLL 和 Dart 快照，每种架构只输出单文件 EXE 和同名 `.sha256`，运行文件内嵌在 EXE 中。单文件启动器依赖 .NET Framework，ARM64 使用支持原生 Arm64 的 [4.8.1](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/)。`--verify` 只测试解包，不启动聊天会话，也不访问本机运行缓存。
@@ -83,7 +83,7 @@ Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `buil
 
 ### 窗口和托盘如何交接
 
-关闭到托盘后，界面先暂停动画并收缩图片缓存。空闲约 26 秒后，Dart 和原生窗口共同判断能否交接。手机离线、已配对、无活动传输和未保存的界面状态时，界面进程才会关闭数据库和监听端口，再由轻量进程接手。恢复时先等待在途操作完成。托盘仍使用相同的配对、历史库、系统通知和网卡选择规则。
+关闭到托盘后，界面先暂停动画并收缩图片缓存。空闲约 26 秒后，Dart 和原生窗口共同判断能否交接。对方离线、已配对、无活动传输和未保存的界面状态时，界面进程才会关闭数据库和监听端口，再由轻量进程接手。恢复时先等待在途操作完成。托盘仍使用相同的配对、历史库、系统通知和网卡选择规则。
 
 测试时区分前台、在线托盘和离线托盘。记录进程名、工作集、专用内存与采样时刻，确认同一设备只有一个监听端。恢复后还需检查未读数、草稿和接收文件。相关代码见 [窗口资源管理](../lib/src/ui/memory.dart)、[进程交接](../windows/runner/standby_launcher.cpp) 和 [托盘入口](../lib/standby.dart)。
 
@@ -114,27 +114,27 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 版本来自 [pubspec.yaml](../pubspec.yaml)。本机临时文件放在 `build/`，归档和本机工具分别放在 `artifacts/` 和 `work/`。这三个目录和 `dist/` 都由 Git 忽略。`flutter clean` 会清理构建目录，先把需要的包整理到 `dist/`。
 
-[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 6 个包。以版本 0.1.2 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将直接包含 ARM64 EXE 和同名 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
+[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 6 个包。以版本 0.1.3 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将直接包含 ARM64 EXE 和同名 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
 
 ```powershell
-python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.2/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
+python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.3/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
 python -B tool/packages.py --check
 ```
 
-| `dist/v0.1.2/` 内的相对路径 | 用途 |
+| `dist/v0.1.3/` 内的相对路径 | 用途 |
 | --- | --- |
-| `Windows/AirSub-v0.1.2-windows-x64.exe` | x64 Windows 单文件程序 |
-| `Windows/AirSub-v0.1.2-windows-arm64.exe` | ARM64 Windows 单文件程序 |
-| `Android/AirSub-v0.1.2-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
-| `Android/AirSub-v0.1.2-android-arm64-v8a-test.apk` | Android ARM64 分包 |
-| `Android/AirSub-v0.1.2-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
-| `iOS/AirSub-v0.1.2-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
+| `Windows/AirSub-v0.1.3-windows-x64.exe` | x64 Windows 单文件程序 |
+| `Windows/AirSub-v0.1.3-windows-arm64.exe` | ARM64 Windows 单文件程序 |
+| `Android/AirSub-v0.1.3-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
+| `Android/AirSub-v0.1.3-android-arm64-v8a-test.apk` | Android ARM64 分包 |
+| `Android/AirSub-v0.1.3-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
+| `iOS/AirSub-v0.1.3-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
 
 每个包旁有一份同名 `.sha256`，版本目录中的 `SHA256SUMS.txt` 汇总 6 个包的相对路径和摘要。整理工具还会创建预留的 `Linux/` 目录，其中的文件不计入清单。更新单个平台时只传该平台的参数，其余包从当前版本目录读取。只在本机打包 Windows 时，无需运行跨平台整理工具。
 
 导入 Android 包时，如果 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指向的 SDK 包含可用的 Build Tools，工具会调用 Android Build Tools 和 Java 核对包名、版本及调试签名，并检查三个 APK 的签名证书是否一致。缺少这些工具时需另行核对。`--check` 仅读取已整理目录，检查包结构、平台目录和校验值，不执行导入或上传。
 
-在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.2-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
+在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.3-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
 
 ## 系统日志约定
 
@@ -157,10 +157,12 @@ python -B tool/packages.py --check
 只复查配对和权限时，在仓库根目录运行以下命令。网络测试使用本机回环，系统授权使用模拟通道。最后在两台设备上验证相机识别、系统弹窗和跨设备通信。
 
 ```sh
-flutter test --no-pub --concurrency=1 test/network/lan_link_test.dart test/ui/pairing_ui_test.dart test/ui/pairing_comparison_test.dart test/ui/permission_guide_test.dart test/ui/ios_first_run_test.dart
+flutter test --no-pub --concurrency=1 test/network test/ui/pairing_ui_test.dart test/ui/pairing_comparison_test.dart test/ui/permission_guide_test.dart test/ui/ios_first_run_test.dart
 ```
 
-配对协议仍使用六位核对值。界面按位映射为固定表情并标注中文名称，发布后不要更换顺序。扫码保持电脑单端确认，手动地址与附近设备需要双方确认。
+连接方向由本次会话决定。各端都监听 TCP 47871，支持主动连接和接入。已有配对通过已存证书指纹沿用初次连接方向，避免双方重复拨号。配对协议仍使用六位核对值。界面按位映射为固定表情，读屏按顺序朗读名称。扫码由出示方单端确认，手动地址与附近设备需要双方确认。
+
+Windows 与 Android 保留 UDP 47871 广播，同时通过系统 DNS-SD 发布服务供 iOS 查找。iOS 浏览并发布 `_airsub._tcp`，只向解析到的局域网地址发起发现单播。发现结果只作为连接线索。[双向回环测试](../test/network/peer_link_test.dart)模拟 Bonjour 地址，覆盖三端共九种方向，不能替代同一 Wi-Fi 下的真机发现测试。
 
 | 改动 | 推荐命令 |
 | --- | --- |

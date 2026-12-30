@@ -127,7 +127,7 @@ extension _DeviceList on _Home {
       },
       itemBuilder: (_) => [
         if (!online && running) action('retry', Icons.refresh_rounded, '重新连接'),
-        if (!online && !c.desktop && running)
+        if (!online && running)
           action('manual', Icons.keyboard_rounded, '手动输入地址'),
         if (!online && c.ios && running)
           action('permissions', Icons.settings_outlined, '检查本地网络权限'),

@@ -60,6 +60,8 @@ void main() {
         switch (call.method) {
           case 'permissionStatus':
             return {'cameraAvailable': true, 'notifications': granted};
+          case 'requestNetworkPermission':
+            return true;
           case 'requestPermission':
             return granted = true;
           case 'deviceName':
@@ -104,6 +106,7 @@ void main() {
         findsOneWidget,
       );
       if (!skip) {
+        await tap('network');
         await tap('next');
         await tap('notifications');
       }
@@ -117,6 +120,7 @@ void main() {
       await tap(action);
       expect(phone.starts, 1);
       expect(phone.notifications, !skip);
+      expect(phone.link.nearbyEnabled, !skip);
       expect(phone.permissionGuideCompleted, isTrue);
       expect(phone.askedForBackground || phone.keepConnected, isFalse);
       await close(phone);
@@ -124,7 +128,13 @@ void main() {
       expect(find.byType(MobilePermissionGuide), findsNothing);
       expect(reopened.starts, 1);
       expect(reopened.notifications, !skip);
-      expect(requests, skip ? isEmpty : equals(['requestPermission']));
+      expect(reopened.link.nearbyEnabled, !skip);
+      expect(
+        requests,
+        skip
+            ? isEmpty
+            : equals(['requestNetworkPermission', 'requestPermission']),
+      );
       await close(reopened);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }

@@ -55,7 +55,8 @@ void main() {
       inbox: Directory(p.join(folder.path, 'received')),
       library: await Library.open(folder),
       loopback: true,
-      testPort: port,
+      testPort: host ? port : 0,
+      testPeerPort: host ? null : port,
     );
     await client.init();
     live.add(client);

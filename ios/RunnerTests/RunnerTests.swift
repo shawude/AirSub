@@ -8,6 +8,25 @@ import UserNotifications
 @testable import Runner
 
 struct RunnerTests {
+  @MainActor @Test func nearbyServiceRoutesOnlyUseValidIPv4Addresses() {
+    let types = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
+    #expect(types == [String(NearbyServices.type.dropLast())])
+    var v4 = sockaddr_in()
+    v4.sin_family = sa_family_t(AF_INET)
+    v4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    _ = inet_pton(AF_INET, "192.0.2.41", &v4.sin_addr)
+    let route = withUnsafeBytes(of: v4) { Data($0) }
+    #expect(NearbyServices.ipv4(route) == "192.0.2.41")
+    #expect(NearbyServices.ipv4(Data([1, 2])) == nil)
+    var v6 = sockaddr_in6()
+    v6.sin6_family = sa_family_t(AF_INET6)
+    let ipv6 = withUnsafeBytes(of: v6) { Data($0) }
+    #expect(NearbyServices.ipv4(ipv6) == nil)
+    let directory = NearbyServices()
+    #expect(directory.snapshot(port: 0) == [])
+    #expect(directory.snapshot(port: -1) == nil)
+  }
+
   @Test func permissionSnapshotIsReadOnlyAndRepliesOnMain() async {
     let camera = AVCaptureDevice.authorizationStatus(for: .video)
     let notices = await UNUserNotificationCenter.current().notificationSettings()

@@ -49,14 +49,21 @@ def pick_phone(catalog):
     raise ValueError("No supported iPhone simulator runtime installed")
 
 
+def check_permissions(info):
+    for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
+        check(info.get(key), f"Missing {key}")
+    services = info.get("NSBonjourServices")
+    check(isinstance(services, list) and "_airsub._tcp" in services,
+          "Missing AirSub type in NSBonjourServices")
+
+
 def inspect_app(app, expected_id=None):
     info = plistlib.loads((app / "Info.plist").read_bytes())
     bundle = info["CFBundleIdentifier"]
     check(re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle), "Invalid bundle identifier")
     if expected_id:
         check(bundle == expected_id, "Unexpected bundle identifier")
-    for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
-        check(info.get(key), f"Missing {key}")
+    check_permissions(info)
     check(info.get("CFBundleDisplayName") == "同频", "Wrong client name")
     check(info.get("CFBundleExecutable") == "Runner", "Unexpected executable")
     check(not (app / "embedded.mobileprovision").exists(), "Unexpected provisioning profile")
@@ -124,6 +131,7 @@ def verify_archive(path, bundle):
                   f"Unexpected path {name}")
             check(not name.endswith((".mobileprovision", ".p12", ".p8")), "Unexpected signing material")
         info = plistlib.loads(package.read(root + "Info.plist"))
+        check_permissions(info)
         check(info.get("CFBundleIdentifier") == bundle, "IPA identifier mismatch")
         check("iPhoneOS" in info.get("CFBundleSupportedPlatforms", []), "Simulator binary in IPA")
         for binary in APP_BINARIES:

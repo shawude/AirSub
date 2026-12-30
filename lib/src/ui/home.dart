@@ -1314,11 +1314,13 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     final compact = context.compact;
     final chat = page == 0;
     return Container(
-      height: c.frame.custom
-          ? 65
-          : compact
-          ? 68
-          : 84,
+      constraints: BoxConstraints(
+        minHeight: c.frame.custom
+            ? 65
+            : compact
+            ? 68
+            : 84,
+      ),
       padding: EdgeInsets.only(
         left: 6 + 24 * railAmount,
         right: compact ? 4 : 21,

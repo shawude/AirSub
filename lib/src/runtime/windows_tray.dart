@@ -41,6 +41,10 @@ class NativeTray {
   late final _stop = _dll.lookupFunction<Void Function(), void Function()>(
     'TrayStop',
   );
+  late final _publish = _dll
+      .lookupFunction<Void Function(Int32), void Function(int)>(
+        'TrayPublishService',
+      );
   late final _info = _dll
       .lookupFunction<_Info, int Function(int, Pointer<Utf16>, int)>(
         'TrayInfo',
@@ -134,6 +138,10 @@ class NativeTray {
   );
 
   void dispatch(String method, Map<String, Object> data) {
+    if (method == 'nearbyServices') {
+      _publish(data['port'] as int);
+      return;
+    }
     final action = switch (method) {
       'notify' => 0,
       'dismissNotification' => 1,

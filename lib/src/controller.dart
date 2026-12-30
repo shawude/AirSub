@@ -33,6 +33,7 @@ class TransferController extends SessionEvents {
     required this.library,
     this.vault,
     this.testPort,
+    this.testPeerPort,
     this.loopback = false,
     SystemLog? systemLog,
     bool? ios,
@@ -41,7 +42,7 @@ class TransferController extends SessionEvents {
   final SystemLog systemLog;
   final bool desktop, loopback, ios;
   bool get supportsResident => !desktop && !ios;
-  final int? testPort;
+  final int? testPort, testPeerPort;
   final Directory home, inbox;
   final Library library;
   final LocalVault? vault;
@@ -256,6 +257,7 @@ class TransferController extends SessionEvents {
   bool notificationPreview = false;
   bool canScanPairingCode = true;
   bool _iosGuideCompleted = false;
+  bool _iosNearbyEnabled = false;
   bool get permissionGuideCompleted =>
       ios ? _iosGuideCompleted : askedForBackground;
   bool askedForBackground = false,
@@ -275,7 +277,7 @@ class TransferController extends SessionEvents {
     dismiss: (key) =>
         unawaited(_notificationCall('dismissNotification', {'peer': key})),
   );
-  String get peer => link.peerName ?? (desktop ? '我的手机' : '我的电脑');
+  String get peer => link.peerName ?? '其他设备';
   String get localIp => link.localIps.firstOrNull ?? '未连接网络';
   String get stateLabel {
     if (networkDenied) return '需要局域网权限';
@@ -286,7 +288,7 @@ class TransferController extends SessionEvents {
     if (link.connecting) return '正在连接';
     if (!link.running) return starting ? '正在启动' : '服务未启动';
     if (link.paired) return '设备离线 · 等待重连';
-    return desktop ? '等待手机配对' : '尚未配对';
+    return '等待设备配对';
   }
 
   Future<void> init() async {
@@ -330,6 +332,7 @@ class TransferController extends SessionEvents {
     notificationPreview = profile['notificationPreview'] == true;
     askedForBackground = profile['askedForBackground'] == true;
     _iosGuideCompleted = profile['iosGuideCompleted'] == true;
+    _iosNearbyEnabled = profile['iosNearbyEnabled'] == true;
     keepConnected =
         supportsResident &&
         askedForBackground &&
@@ -353,7 +356,7 @@ class TransferController extends SessionEvents {
       _chatKey = _threads.keys.first;
     }
     link = LanLink(
-      host: desktop,
+      desktop: desktop,
       systemLog: systemLog,
       vault: vault,
       avatar: avatar,
@@ -364,7 +367,10 @@ class TransferController extends SessionEvents {
       loopbackOnly: loopback,
       interfaces: PlatformBridge.lanInterfaces,
       broadcastDiscovery: !ios,
-      port: testPort ?? 47871,
+      nearbyServices: loopback ? null : PlatformBridge.nearbyServices,
+      enableNearby: !ios || _iosNearbyEnabled,
+      port: loopback ? (testPort ?? 0) : 47871,
+      loopbackPeerPort: testPeerPort,
       onChanged: _changed,
       onMessage: _receive,
       onProgress: _progress,
@@ -511,6 +517,7 @@ class TransferController extends SessionEvents {
     'notificationPreview': notificationPreview,
     'askedForBackground': askedForBackground,
     if (ios) 'iosGuideCompleted': _iosGuideCompleted,
+    if (ios) 'iosNearbyEnabled': _iosNearbyEnabled,
     'keepConnected': keepConnected,
     'nickname': nickname,
     'burnDuration': burnDuration,
@@ -571,6 +578,16 @@ class TransferController extends SessionEvents {
     await savePrefs();
   }
 
+  /// A manual search is also an explicit request to use the local network.
+  /// Persist this preference, never infer an OS grant from it.
+  void findNearby() {
+    if (ios && !_iosNearbyEnabled) {
+      _iosNearbyEnabled = true;
+      if (_iosGuideCompleted) unawaited(savePrefs());
+    }
+    link.enableNearby();
+  }
+
   /// Completion is an app preference, never evidence of an OS grant.
   Future<void> completePermissionGuide(bool notify, bool keep) async {
     if (desktop || clearing || _closed) throw StateError('Setup unavailable');
@@ -611,7 +628,7 @@ class TransferController extends SessionEvents {
       unawaited(
         _notify(
           '设备配对',
-          link.qrRequest ? '手机已扫码，请在同频内确认配对。' : '请打开同频，核对两台设备上的配对码。',
+          link.qrRequest ? '对方已扫码，请在同频内确认配对。' : '请打开同频，核对两台设备上的配对码。',
         ),
       );
     }

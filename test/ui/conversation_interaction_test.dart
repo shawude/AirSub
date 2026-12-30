@@ -60,7 +60,7 @@ Future<void> _paired(
         inbox: dir,
         library: await Library.open(dir),
         loopback: true,
-        testPort: port,
+        testPeerPort: port == 0 ? null : port,
       );
       await client.init();
       client.name = label;

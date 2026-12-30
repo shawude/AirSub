@@ -33,7 +33,7 @@ void main() {
           AirSubApp(controller: controller, autoStart: false),
         );
         await tester.pumpAndSettle();
-        expect(find.text(desktop ? '连接手机' : '连接电脑'), findsOneWidget);
+        expect(find.text('连接设备'), findsOneWidget);
         await tester.tap(find.byTooltip('其他'));
         await tester.pumpAndSettle();
         for (final action in ['发送图片', '发送文件', '切换主题', '切换设备', '设置']) {
@@ -68,7 +68,7 @@ void main() {
           expect(find.text('还没有收藏消息'), findsOneWidget);
           await tester.tap(find.text('同频'));
           await tester.pumpAndSettle();
-          expect(find.text('连接电脑'), findsOneWidget);
+          expect(find.text('连接设备'), findsOneWidget);
 
           controller.floating = false;
           await tester.pumpWidget(
@@ -88,7 +88,7 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(firstTab);
           await tester.pumpAndSettle();
-          expect(find.text('连接电脑'), findsOneWidget);
+          expect(find.text('连接设备'), findsOneWidget);
           await tester.tap(find.text('文件'));
           await tester.pumpAndSettle();
         }
@@ -120,7 +120,7 @@ void main() {
           inbox: dir,
           library: await Library.open(dir),
           loopback: true,
-          testPort: port,
+          testPeerPort: port == 0 ? null : port,
         );
         await c.init();
         await c.start();

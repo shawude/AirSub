@@ -46,6 +46,7 @@ class BuildChecks(unittest.TestCase):
             "CFBundleSupportedPlatforms": ["iPhoneOS"],
             "NSCameraUsageDescription": "camera",
             "NSLocalNetworkUsageDescription": "local network",
+            "NSBonjourServices": ["_airsub._tcp"],
         }
 
     def test_lipo_takes_input_before_the_architecture_list(self):
@@ -134,8 +135,10 @@ class BuildChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "layout-test.zip"
 
-            def write(allowed=True, profile=False, simulator=False):
+            def write(allowed=True, profile=False, simulator=False, nearby=True):
                 info = self._info()
+                if not nearby:
+                    del info["NSBonjourServices"]
                 if simulator:
                     info["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]
                 root = "Payload/Runner.app/"
@@ -150,7 +153,8 @@ class BuildChecks(unittest.TestCase):
 
             write()
             verify_archive(path, "test.airsub")
-            for change in ({"allowed": False}, {"profile": True}, {"simulator": True}):
+            for change in ({"allowed": False}, {"profile": True}, {"simulator": True},
+                           {"nearby": False}):
                 write(**change)
                 with self.assertRaises(ValueError):
                     verify_archive(path, "test.airsub")

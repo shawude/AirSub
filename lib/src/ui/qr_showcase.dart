@@ -85,7 +85,7 @@ class _PairingQrShowcaseState extends State<PairingQrShowcase>
               ),
               const SizedBox(height: 6),
               const Text(
-                '这四个示例只用于比较扫码效果，不会连接设备。实际配对请扫描电脑端「连接手机」页面的二维码。',
+                '这四个示例只用于比较扫码效果，不会连接设备。实际配对请扫描另一台设备在「连接设备」页展示的二维码。',
                 style: TextStyle(fontSize: 13.5, color: Color(0xff9a9ca6)),
               ),
               const SizedBox(height: 20),

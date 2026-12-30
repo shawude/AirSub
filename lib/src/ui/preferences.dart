@@ -214,6 +214,7 @@ class _PreferenceForm {
                               fullscreenDialog: true,
                               builder: (page) => MobilePermissionGuide(
                                 ios: c.ios,
+                                onLocalNetworkRequested: c.findNearby,
                                 review: true,
                                 notifications: notifications,
                                 keepConnected: keepConnected,

@@ -63,8 +63,10 @@ class Entry {
     this.delivery = Delivery.sent,
     this.note,
     this.peerKey,
+    this.replyTo,
     this.burnSeconds = 0,
     this.imageOnly = false,
+    this.videoOnly = false,
     this.readAt,
     this.canReceipt = false,
     DateTime? storedAt,
@@ -73,10 +75,20 @@ class Entry {
   final bool mine;
   final DateTime date;
   final DateTime storedAt;
-  final String? text, fileName, peerKey;
+  String? peerKey;
+  final String? replyTo;
+  final String? text, fileName;
   String? path;
   final int burnSeconds;
-  final bool imageOnly, canReceipt;
+  final bool imageOnly, videoOnly;
+  bool canReceipt;
+  bool get video => const {
+    '.mp4',
+    '.mov',
+    '.m4v',
+    '.webm',
+    '.mkv',
+  }.contains(p.extension(fileName ?? '').toLowerCase());
   DateTime? readAt;
   bool get ephemeral => burnSeconds > 0;
   bool get unread => !mine && !ephemeral && readAt == null && canReceipt;
@@ -114,8 +126,10 @@ class Entry {
     'text': ephemeral ? null : text,
     'storedAt': storedAt.microsecondsSinceEpoch,
     'peer': peerKey,
+    if (replyTo != null) 'replyTo': replyTo,
     'burn': burnSeconds,
     'imageOnly': imageOnly,
+    'videoOnly': videoOnly,
     'readAt': readAt?.millisecondsSinceEpoch,
     'canReceipt': canReceipt,
     'path': path,
@@ -133,8 +147,10 @@ class Entry {
       date: DateTime.fromMillisecondsSinceEpoch(v['date'] as int),
       text: v['text'] as String?,
       peerKey: v['peer'] as String?,
+      replyTo: v['replyTo'] as String?,
       burnSeconds: (v['burn'] as int?) ?? 0,
       imageOnly: v['imageOnly'] == true,
+      videoOnly: v['videoOnly'] == true,
       canReceipt: v['canReceipt'] == true,
       readAt: v['readAt'] == null
           ? null

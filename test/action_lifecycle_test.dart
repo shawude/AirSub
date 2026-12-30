@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:airsub/src/controller.dart';
+import 'package:airsub/src/data/library.dart';
+import 'package:airsub/src/network/lan_link.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+Future<void> eventually(
+  FutureOr<bool> Function() condition,
+  String label,
+) async {
+  final clock = Stopwatch()..start();
+  while (!await condition()) {
+    if (clock.elapsed > const Duration(seconds: 12)) fail(label);
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+  }
+}
+
+void main() {
+  late Directory root;
+  late TransferController pc, a;
+  final clients = <TransferController>{};
+  Future<TransferController> open(
+    String name, {
+    bool desktop = false,
+    int? port,
+  }) async {
+    final folder = Directory(p.join(root.path, name));
+    final c = TransferController(
+      home: folder,
+      desktop: desktop,
+      inbox: Directory(p.join(folder.path, 'inbox')),
+      library: await Library.open(folder),
+      loopback: true,
+      testPort: port ?? (desktop ? 0 : pc.link.port),
+    );
+    await c.init();
+    clients.add(c);
+    await c.start();
+    c.link.rename(name);
+    return c;
+  }
+
+  Future<void> close(TransferController c) async {
+    if (clients.remove(c)) {
+      await c.shutdown().timeout(const Duration(seconds: 12));
+    }
+  }
+
+  Future<void> connect(TransferController mobile) async {
+    await eventually(
+      () =>
+          pc.link.online &&
+          mobile.link.online &&
+          pc.chatKey == mobile.chatKey &&
+          pc.chatKey != null,
+      '未连接 ${pc.link.error} / ${mobile.link.error}',
+    );
+    expect(pc.link.supportsActions, isTrue);
+    expect(pc.link.supportsBurnVideo, isTrue);
+  }
+
+  Future<void> pair(TransferController mobile) async {
+    await mobile.link.connect('127.0.0.1');
+    await eventually(
+      () => pc.link.code != null && mobile.link.code != null,
+      '等待配对',
+    );
+    expect(pc.link.code, mobile.link.code);
+    await pc.link.confirm();
+    await mobile.link.confirm();
+    await connect(mobile);
+  }
+
+  Future<void> sent(TransferController from, TransferController to) async {
+    final e = from.messages.last;
+    await eventually(
+      () => e.delivery == Delivery.sent && to.messages.any((m) => m.id == e.id),
+      '消息未投递',
+    );
+  }
+
+  Future<void> sync(TransferController c) async {
+    await eventually(
+      () async => (await c.library.pendingReceipts()).isEmpty,
+      '等待操作回执',
+    );
+  }
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('airsub-actions-');
+    pc = await open('电脑', desktop: true);
+    a = await open('手机甲');
+    await pair(a);
+  });
+  tearDown(() async {
+    for (final c in clients.toList().reversed) {
+      await close(c);
+    }
+    await root.delete(recursive: true);
+  });
+
+  test('回复只传原消息 ID，普通消息转为阅后时旧回复、旧已读和收藏失效', () async {
+    await pc.enqueueText('不应出现在引用副本');
+    await sent(pc, a);
+    final old = pc.messages.single;
+    final received = a.messages.single;
+    await a.markVisible(received);
+    await sync(a);
+    expect(old.readAt, isNotNull);
+    await a.favorite(received);
+    await pc.favorite(old);
+    a.chooseReply(received);
+    await a.enqueueText('引用回复');
+    await sent(a, pc);
+    expect(a.replyTo, isNull);
+    expect(pc.messages.last.replyTo, old.id);
+    expect(pc.messages.last.toMap().toString(), isNot(contains('不应出现在引用副本')));
+    expect(a.canSeal(received), isFalse);
+    expect(() => a.seal(received, 10), throwsA(isA<LanException>()));
+    await pc.seal(old, 8);
+    await sync(pc);
+    for (final client in [pc, a]) {
+      final message = client.messages.first;
+      expect(message.ephemeral, isTrue);
+      expect(message.star, isFalse);
+      expect(message.readAt, isNull);
+      expect(message.burnSeconds, 8);
+      expect(client.referenced(client.messages.last.replyTo)?.preview, '阅后即焚');
+      expect((await client.library.read()).first.text, isNull);
+    }
+    expect(utf8.decode((await pc.previewOwn(pc.messages.first))!), '不应出现在引用副本');
+    expect(pc.messages.first.readAt, isNull);
+    expect(utf8.decode((await a.openOnce(a.messages.first))!), '不应出现在引用副本');
+    await sync(a);
+    expect(pc.messages.first.readAt, isNotNull);
+    await a.destroy(a.messages.first);
+    await sync(a);
+    for (final client in [pc, a]) {
+      expect(client.messages.single.text, '引用回复');
+      expect(client.referenced(old.id), isNull);
+      expect((await client.library.read()).single.replyTo, old.id);
+    }
+  });
+
+  test('区分本机删除和双端删除，离线双删重启后补发', () async {
+    await a.enqueueText('本机删除');
+    await sent(a, pc);
+    await pc.delete(pc.messages.first);
+    expect(pc.messages, isEmpty);
+    expect(a.messages.single.text, '本机删除');
+    await pc.enqueueText('离线双端删除');
+    await sent(pc, a);
+    await a.pause();
+    await eventually(() => !pc.link.online, '等待手机离线');
+    await a.delete(a.messages.last, forBoth: true);
+    expect((await a.library.pendingReceipts()).single.type, 'deleted');
+    await close(a);
+    a = await open('手机甲');
+    await connect(a);
+    await sync(a);
+    expect(pc.messages, isEmpty);
+    expect(a.messages.single.text, '本机删除');
+    await a.enqueueText('在线双端删除');
+    await sent(a, pc);
+    await a.delete(a.messages.last, forBoth: true);
+    await sync(a);
+    expect(pc.messages, isEmpty);
+    expect((await pc.library.read()), isEmpty);
+  });
+
+  test('连续发送阅后文字图片视频，自己预览不计时，禁止普通文件降级', () async {
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    final img = await File(p.join(root.path, 'source.png'))
+        .writeAsBytes(base64Decode(png));
+    final video = await File(p.join(root.path, 'source.mp4')).writeAsBytes(
+      Uint8List.fromList([
+        0,
+        0,
+        0,
+        24,
+        ...ascii.encode('ftypisom'),
+        0,
+        0,
+        0,
+        0,
+        ...ascii.encode('isommp42'),
+      ]),
+    );
+    final other = await File(p.join(root.path, 'not-a-media.txt'))
+        .writeAsString('no');
+    await pc.setDuration(6);
+    pc.setBurnMode(true, '');
+    await pc.enqueueText('第一条');
+    await pc.enqueueText('第二条');
+    await pc.enqueueFile(img.path);
+    await pc.enqueueFile(video.path);
+    await expectLater(
+      pc.enqueueFile(other.path),
+      throwsA(isA<FormatException>()),
+    );
+    await sent(pc, a);
+    expect(a.messages, hasLength(4));
+    for (final client in [pc, a]) {
+      expect(
+        client.messages.every(
+          (e) => e.burnSeconds == 6 && e.text == null && e.fileName == null,
+        ),
+        isTrue,
+      );
+      expect(client.messages.last.videoOnly, isTrue);
+      expect(client.messages[2].imageOnly, isTrue);
+    }
+    expect(utf8.decode((await pc.previewOwn(pc.messages.first))!), '第一条');
+    expect(
+      await pc.previewOwn(pc.messages[2]),
+      orderedEquals(base64Decode(png)),
+    );
+    final senderCopy = File((await pc.openVideo(pc.messages.last))!);
+    expect(await senderCopy.exists(), isTrue);
+    expect(pc.messages.every((e) => e.readAt == null), isTrue);
+    final incoming = a.messages.last;
+    final receiverCopy = File((await a.openVideo(incoming))!);
+    expect(
+      await receiverCopy.readAsBytes(),
+      orderedEquals(await video.readAsBytes()),
+    );
+    await sync(a);
+    expect(pc.messages.last.readAt, isNotNull);
+    await a.destroy(incoming);
+    await sync(a);
+    await eventually(
+      () async => !await senderCopy.exists() && !await receiverCopy.exists(),
+      '未销毁视频',
+    );
+    expect(pc.messages, hasLength(3));
+    await pc.delete(pc.messages[2], forBoth: true);
+    await sync(pc);
+    expect(a.messages, hasLength(2));
+    expect(await video.exists() && await img.exists(), isTrue);
+    pc.setBurnMode(false, '');
+    await pc.enqueueText('普通消息');
+    await sent(pc, a);
+    expect(a.messages.last.text, '普通消息');
+  });
+
+  test('两部手机轮流连接，切换中保留各自队列与草稿，重启后仍可切回', () async {
+    final aKey = pc.chatKey!;
+    final port = pc.link.port;
+    await pc.enqueueText('发给甲');
+    await sent(pc, a);
+    pc.draft = '给甲的草稿';
+    await pc.selectDevice(null);
+    expect(pc.link.paired, isFalse);
+    expect(pc.link.pairedDevices.single.key, aKey);
+    expect(pc.messages, isEmpty);
+    expect(pc.draft, isEmpty);
+    await eventually(() => !a.link.online, '切换后旧手机断开');
+    final b = await open('手机乙');
+    await pair(b);
+    final bKey = pc.chatKey!;
+    expect(aKey, isNot(bKey));
+    expect(pc.link.pairedDevices, hasLength(2));
+    expect(pc.messages, isEmpty);
+    pc.draft = '给乙的草稿';
+    await b.enqueueText('乙发给电脑');
+    await sent(b, pc);
+    expect(pc.unreadCount(bKey), 1);
+    await b.pause();
+    await eventually(() => !pc.link.online, '等待乙离线');
+    await pc.markVisible(pc.messages.first);
+    await pc.enqueueText('乙的待发消息');
+    expect(pc.messages.last.delivery, Delivery.queued);
+    await pc.selectDevice(aKey);
+    await connect(a);
+    expect(pc.messages.single.text, '发给甲');
+    expect(a.messages.single.text, '发给甲');
+    expect(pc.draft, '给甲的草稿');
+    expect((await pc.library.pendingReceipts()).single.peer, bKey);
+    await pc.enqueueText('还是给甲');
+    await sent(pc, a);
+    await close(pc);
+    await eventually(() => !a.link.online, '重启桌面端');
+    pc = await open('电脑', desktop: true, port: port);
+    await connect(a);
+    expect(pc.link.pairedDevices, hasLength(2));
+    expect(pc.messages.map((e) => e.text), ['发给甲', '还是给甲']);
+    expect(pc.draft, '给甲的草稿');
+    await pc.selectDevice(bKey);
+    expect(pc.draft, '给乙的草稿');
+    expect(pc.messages.map((e) => e.text), ['乙发给电脑', '乙的待发消息']);
+    await b.start();
+    await connect(b);
+    await sent(pc, b);
+    await sync(pc);
+    expect(b.messages.first.readAt, isNotNull);
+    expect(b.messages.last.text, '乙的待发消息');
+    expect(a.messages.map((e) => e.text), ['发给甲', '还是给甲']);
+    await pc.forget();
+    expect(pc.link.pairedDevices.single.key, aKey);
+    await pc.selectDevice(aKey);
+    await connect(a);
+    expect(pc.messages.map((e) => e.text), ['发给甲', '还是给甲']);
+  }, timeout: const Timeout(Duration(seconds: 50)));
+
+  test('手机也可以切换两台电脑，同地址不同身份各自恢复', () async {
+    final old = pc;
+    final firstKey = a.chatKey!;
+    final port = pc.link.port;
+    await a.enqueueText('给第一台电脑');
+    await sent(a, old);
+    a.draft = '第一台电脑的草稿';
+    await old.pause();
+    await eventually(() => !a.link.online, '第一台电脑断开');
+    await a.selectDevice(null);
+    expect(a.link.pairedDevices, hasLength(1));
+    pc = await open('笔记本', desktop: true, port: port);
+    await pair(a);
+    final secondKey = a.chatKey!;
+    expect(secondKey, isNot(firstKey));
+    expect(a.link.pairedDevices, hasLength(2));
+    expect(a.messages, isEmpty);
+    await a.enqueueText('给笔记本');
+    await sent(a, pc);
+    expect(pc.messages.single.text, '给笔记本');
+    await a.selectDevice(firstKey);
+    expect(a.draft, '第一台电脑的草稿');
+    expect(a.messages.single.text, '给第一台电脑');
+    expect(a.link.online, isFalse);
+    await a.enqueueText('等待原电脑回来');
+    await pc.pause();
+    await eventually(() => !a.link.connecting, '完成断开');
+    expect(pc.messages.single.text, '给笔记本');
+    final second = pc;
+    await close(old);
+    pc = await open('电脑', desktop: true, port: port);
+    await connect(a);
+    await sent(a, pc);
+    expect(pc.messages.map((m) => m.text), ['给第一台电脑', '等待原电脑回来']);
+    await pc.pause();
+    await second.start();
+    await a.selectDevice(secondKey);
+    await eventually(() => second.link.online && a.link.online, '手机切回第二台电脑');
+    expect(a.messages.single.text, '给笔记本');
+  }, timeout: const Timeout(Duration(seconds: 50)));
+
+  test('转为阅后时保留原图文件，预览和取消预览不会影响对方', () async {
+    final picture = await File(p.join(root.path, '来自相册.png'))
+        .writeAsBytes(await File('assets/avatar.png').readAsBytes());
+    await a.enqueueFile(picture.path);
+    await sent(a, pc);
+    final normalSource = File(a.messages.single.path!);
+    final original = File(pc.messages.single.path!);
+    await a.seal(a.messages.single, 6);
+    await sync(a);
+    expect(await normalSource.exists(), isFalse);
+    expect(await original.exists(), isTrue);
+    expect(await picture.exists(), isTrue);
+    final privateCopy = File(a.messages.single.path!);
+    expect(
+      (await a.previewOwn(a.messages.single))!,
+      orderedEquals(await original.readAsBytes()),
+    );
+    expect(a.messages.single.readAt, isNull);
+    await a.delete(a.messages.single);
+    expect(await privateCopy.exists(), isFalse);
+    expect(pc.messages.single.ephemeral, isTrue);
+    expect(await pc.openOnce(pc.messages.single), isNotNull);
+    await pc.destroy(pc.messages.single);
+    await sync(pc);
+    expect(pc.messages, isEmpty);
+    expect(await original.exists() && await picture.exists(), isTrue);
+  });
+
+  test('阅后模式的未发文字不落库，默认时长在重启后还原', () async {
+    const secret = '不写到普通草稿';
+    await a.setDuration(41);
+    a.setBurnMode(true, secret);
+    await a.savePrefs();
+    expect((await a.library.prefs()).toString(), isNot(contains(secret)));
+    await close(a);
+    await eventually(() => !pc.link.online, '断开');
+    a = await open('手机甲');
+    await connect(a);
+    expect(a.burnMode, isFalse);
+    expect(a.burnDuration, 41);
+    expect(a.draft, isEmpty);
+  });
+}

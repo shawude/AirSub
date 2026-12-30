@@ -12,6 +12,7 @@ import 'data/window_frame.dart';
 import 'network/lan_link.dart';
 
 part 'ephemeral.dart';
+part 'message_actions.dart';
 
 class TransferController extends ChangeNotifier {
   TransferController({
@@ -28,14 +29,87 @@ class TransferController extends ChangeNotifier {
   final Library library;
   late final LanLink link;
   late final frame = WindowFrame(desktop: desktop);
-  final messages = <Entry>[];
+  final _threads = <String?, List<Entry>>{};
+  final _drafts = <String, String>{};
+  String? _chatKey;
+  String? get chatKey => _chatKey;
+  int unreadCount(String key) => (_threads[key] ?? const <Entry>[])
+      .where(
+        (e) => !e.mine && e.readAt == null && (e.canReceipt || e.ephemeral),
+      )
+      .length;
+  List<Entry> get messages => _thread(_chatKey);
+  List<Entry> _thread(String? key) =>
+      _threads.putIfAbsent(key, () => <Entry>[]);
+  Iterable<Entry> get _allMessages => _threads.values.expand((items) => items);
+  List<Entry> _records(Entry e) => _threads[e.peerKey] ?? messages;
+  bool switching = false;
+  VoidCallback? onChatReset;
+  Future<void> Function(Entry)? releaseVideo;
+
+  void _saveDraft() {
+    final key = _chatKey;
+    if (key == null) return;
+    if (draft.isEmpty || burnMode) {
+      _drafts.remove(key);
+    } else {
+      _drafts[key] = draft;
+    }
+  }
+
+  void _activatePeer() {
+    final key = link.peerKey;
+    if (_chatKey == key) return;
+    _saveDraft();
+    final legacy = _chatKey == null && _drafts.isEmpty && !burnMode
+        ? draft
+        : '';
+    _chatKey = key;
+    draft = key == null ? '' : _drafts[key] ?? legacy;
+    replyTo = null;
+    burnMode = false;
+    incoming.clear();
+    if (key != null && _threads[null]?.isNotEmpty == true) {
+      final previous = _threads.remove(null)!;
+      for (final entry in previous) {
+        entry.peerKey = key;
+        unawaited(library.save(entry));
+      }
+      messages.insertAll(0, previous);
+    }
+    onChatReset?.call();
+    unawaited(savePrefs());
+  }
+
+  Future<void> selectDevice(String? key) async {
+    if (switching || key == link.peerKey) return;
+    switching = true;
+    _refresh();
+    try {
+      await savePrefs();
+      await Future.wait(_sealing.values.toList());
+      await link.selectPeer(key);
+      _activatePeer();
+    } finally {
+      switching = false;
+      _refresh();
+      if (link.online) {
+        unawaited(_drain());
+        unawaited(_flushReceipts());
+      }
+    }
+  }
+
   final _seen = <String>{};
   final _pending = <String, Receipt>{};
   final _opening = <String>{};
+  final _sealing = <String, Future<void>>{};
+  void Function(Entry)? onSealing;
   final _removals = <String, Future<void>>{};
 
   // Mark synchronously, before any file or database operation can yield.
-  bool _live(Entry e) => !_removals.containsKey(e.id) && messages.contains(e);
+  bool _live(Entry e) =>
+      !_removals.containsKey(e.id) && _records(e).contains(e);
 
   Future<void> _removeOnce(Entry e, Future<void> Function() remove) {
     return _removals.putIfAbsent(
@@ -50,6 +124,34 @@ class TransferController extends ChangeNotifier {
   Timer? _retryReceipt;
   bool _flushing = false;
   int burnDuration = 10;
+  bool burnMode = false;
+  String? replyTo;
+
+  Entry? referenced(String? id) => id == null
+      ? null
+      : messages.lastWhereOrNull(
+          (e) => e.id == id && e.peerKey == link.peerKey,
+        );
+
+  void chooseReply(Entry? entry) {
+    replyTo = entry?.id;
+    _refresh();
+  }
+
+  void setBurnMode(bool value, String draftText) {
+    burnMode = value;
+    draft = value ? '' : draftText;
+    _refresh();
+    unawaited(savePrefs());
+  }
+
+  Future<void> setDuration(int seconds) async {
+    if (seconds < 5 || seconds > 60) throw const FormatException('请选择 5～60 秒');
+    burnDuration = seconds;
+    _refresh();
+    await savePrefs();
+  }
+
   String deviceName = '', nickname = '';
   Uint8List? avatar;
   Uint8List? get peerAvatar => link.peerAvatar;
@@ -60,10 +162,12 @@ class TransferController extends ChangeNotifier {
   }
 
   bool _remove(Entry e) {
-    final idx = messages.indexOf(e);
+    final rows = _records(e);
+    final idx = rows.indexOf(e);
     if (idx < 0) return false;
-    messages.removeAt(idx);
-    if (!_closed) onRemoving?.call(e, idx);
+    if (replyTo == e.id) replyTo = null;
+    rows.removeAt(idx);
+    if (!_closed && identical(rows, messages)) onRemoving?.call(e, idx);
     return true;
   }
 
@@ -136,9 +240,23 @@ class TransferController extends ChangeNotifier {
     tilt = profile['glassOptIn'] == true && profile['tilt'] == true;
     notifications = profile['notifications'] != false;
     ctrlEnter = profile['ctrlEnter'] == true;
-    draft = profile['draft'] as String? ?? '';
-    messages.addAll(await library.read());
-    _seen.addAll(messages.map((e) => e.id));
+    _chatKey = profile['activePeer'] as String?;
+    final drafts = profile['drafts'];
+    if (drafts is Map) {
+      for (final item in drafts.entries) {
+        if (item.key is String && item.value is String) {
+          _drafts[item.key as String] = item.value as String;
+        }
+      }
+    }
+    draft = _drafts[_chatKey] ?? profile['draft'] as String? ?? '';
+    for (final e in await library.read()) {
+      _thread(e.peerKey).add(e);
+      _seen.add(e.id);
+    }
+    if (!profile.containsKey('activePeer') && _threads.length == 1) {
+      _chatKey = _threads.keys.first;
+    }
     link = LanLink(
       host: desktop,
       avatar: avatar,
@@ -211,6 +329,8 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> forget() async {
+    replyTo = null;
+    burnMode = false;
     await pause();
     for (final e in messages.where((m) => m.active && !m.ephemeral).toList()) {
       e.delivery = Delivery.cancelled;
@@ -219,14 +339,23 @@ class TransferController extends ChangeNotifier {
     for (final m in messages.where((e) => e.ephemeral).toList()) {
       await destroy(m, inform: false);
     }
-    _pending.clear();
-    await library.clearReceipts();
+    final retired = _pending.values.where((r) => r.peer == _chatKey).toList();
+    for (final receipt in retired) {
+      await library.completeReceipt(receipt);
+      _pending.remove(receipt.id);
+    }
+    draft = '';
+    _drafts.remove(_chatKey);
     await link.forget();
+    _activatePeer();
     await start();
   }
 
   Future<void> savePrefs() async {
+    _saveDraft();
     await library.writePrefs({
+      'activePeer': _chatKey,
+      'drafts': Map.of(_drafts),
       'theme': appearance.name,
       if (frame.available) 'customTitleBar': frame.custom,
       'art': art,
@@ -240,7 +369,7 @@ class TransferController extends ChangeNotifier {
       'nickname': nickname,
       'burnDuration': burnDuration,
       if (avatar != null) 'avatar': base64Encode(avatar!),
-      'draft': draft,
+      'draft': burnMode || _chatKey != null ? '' : draft,
     });
   }
 
@@ -290,6 +419,7 @@ class TransferController extends ChangeNotifier {
 
   void _changed() {
     if (_closed) return;
+    if (link.running || link.paired) _activatePeer();
     if (!link.online) incoming.clear();
     final request = link.qrRequest ? 'scan' : link.code;
     if (request != null && request != _lastPairCode && !foreground) {
@@ -322,6 +452,8 @@ class TransferController extends ChangeNotifier {
   Future<void> _receive(LanMessage raw) async {
     if (_seen.contains(raw.id)) return;
     final now = DateTime.now();
+    final key = link.peerKey;
+    if (key == null) throw const LanException('未配对的设备');
     final burn = raw.burnSeconds > 0;
     final image = raw.path != null;
     String? local = raw.path;
@@ -337,13 +469,15 @@ class TransferController extends ChangeNotifier {
     }
     final m = Entry(
       id: raw.id,
+      replyTo: raw.replyTo,
       mine: false,
       date: raw.sentAt ?? now,
       storedAt: now,
-      peerKey: link.peerKey,
+      peerKey: key,
       canReceipt: link.supportsReceipts,
       burnSeconds: raw.burnSeconds,
-      imageOnly: burn && image,
+      imageOnly: burn && image && !raw.video,
+      videoOnly: burn && raw.video,
       text: burn ? null : raw.text,
       path: local,
       fileName: burn ? null : raw.name,
@@ -356,7 +490,8 @@ class TransferController extends ChangeNotifier {
       rethrow;
     }
     _seen.add(m.id);
-    messages.add(m);
+    _thread(key).add(m);
+    if (key != _chatKey) return;
     incoming.remove(m.id);
     notifyListeners();
     onNewEntry?.call();
@@ -392,6 +527,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> enqueueText(String text) async {
+    if (burnMode) return enqueueBurnText(text, seconds: burnDuration);
     final v = text.trim();
     if (v.isEmpty) return;
     if (utf8.encode(v).length > 60000) {
@@ -401,6 +537,7 @@ class TransferController extends ChangeNotifier {
       Entry(
         id: newId(),
         mine: true,
+        replyTo: replyTo,
         date: DateTime.now(),
         text: v,
         peerKey: link.peerKey,
@@ -410,6 +547,10 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> enqueueFile(String filePath) async {
+    if (burnMode) return enqueueBurnMedia(filePath, seconds: burnDuration);
+    // A picker grant and a large file copy can outlive a chat switch.
+    final target = link.peerKey;
+    final parent = replyTo;
     final src = File(filePath);
     final name = p.basename(filePath);
     if (!await src.exists()) throw const FileSystemException('文件已移动或无法读取');
@@ -430,27 +571,43 @@ class TransferController extends ChangeNotifier {
         }
       }
     }
-    await _queue(
-      Entry(
-        id: id,
-        mine: true,
-        date: DateTime.now(),
-        path: sendPath,
-        peerKey: link.peerKey,
-        fileName: name,
-        size: await File(sendPath).length(),
-        delivery: Delivery.queued,
-      ),
-    );
+    try {
+      await _queue(
+        Entry(
+          id: id,
+          mine: true,
+          replyTo: parent,
+          date: DateTime.now(),
+          path: sendPath,
+          peerKey: target,
+          fileName: name,
+          size: await File(sendPath).length(),
+          delivery: Delivery.queued,
+        ),
+      );
+    } catch (_) {
+      if (!desktop && p.isWithin(p.join(home.path, 'outbox', id), sendPath)) {
+        try {
+          await File(sendPath).delete();
+        } on FileSystemException {
+          /* Nothing to retry. */
+        }
+      }
+      rethrow;
+    }
   }
 
   Future<void> _queue(Entry m) async {
-    if (!link.paired || m.peerKey != link.peerKey) {
-      throw const LanException('请先配对设备');
+    if (!link.paired) throw const LanException('请先配对设备');
+    if (switching || m.peerKey != link.peerKey) {
+      throw const LanException('设备已切换，消息未发送');
     }
+    final rows = messages;
     await library.save(m);
+    if (identical(rows, messages) && replyTo == m.replyTo) replyTo = null;
     _seen.add(m.id);
-    messages.add(m);
+    rows.add(m);
+    if (!identical(rows, messages)) return;
     notifyListeners();
     onNewEntry?.call();
     unawaited(_drain());
@@ -460,7 +617,7 @@ class TransferController extends ChangeNotifier {
     if (_draining || _closed) return;
     _draining = true;
     try {
-      while (link.online && !_closed) {
+      while (link.online && !_closed && !switching) {
         final e = messages
             .where(
               (m) =>
@@ -481,43 +638,53 @@ class TransferController extends ChangeNotifier {
           if (e.ephemeral && !link.supportsBurn) {
             throw const LanException('请先更新对方的同频');
           }
-          if (e.text != null || e.ephemeral && !e.imageOnly) {
+          e.canReceipt = link.supportsReceipts;
+          if (e.text != null || e.ephemeral && !e.imageOnly && !e.videoOnly) {
             final value = e.text ?? await File(e.path!).readAsString();
-            if (!_live(e) || e.delivery == Delivery.cancelled) {
+            if (!_live(e) ||
+                e.delivery == Delivery.cancelled ||
+                switching ||
+                !link.online ||
+                e.peerKey != link.peerKey) {
+              if (e.delivery == Delivery.sending) e.delivery = Delivery.queued;
               continue;
             }
             await link.sendText(
               e.id,
               value,
               sentAt: e.date,
+              replyTo: e.replyTo,
               burnSeconds: e.burnSeconds,
             );
           } else {
             if (!await File(e.path!).exists()) {
               throw const FileSystemException();
             }
-            if (!_live(e) || e.delivery == Delivery.cancelled) {
+            if (!_live(e) ||
+                e.delivery == Delivery.cancelled ||
+                switching ||
+                !link.online ||
+                e.peerKey != link.peerKey) {
+              if (e.delivery == Delivery.sending) e.delivery = Delivery.queued;
               continue;
             }
             await link.sendFile(
               e.id,
               e.path!,
-              name: e.ephemeral ? 'image.png' : e.fileName,
+              name: e.ephemeral ? 'media${p.extension(e.path!)}' : e.fileName,
+              video: e.videoOnly,
               sentAt: e.date,
+              replyTo: e.replyTo,
               burnSeconds: e.burnSeconds,
             );
           }
           e.delivery = Delivery.sent;
-          if (e.ephemeral) {
-            try {
-              await _discardPayload(e);
-            } on FileSystemException {
-              onNotice?.call('待发副本将在重启时清理');
-            }
-          }
+          // Sender previews use the private copy until the reader's timer expires.
         } catch (err) {
           if (e.delivery != Delivery.cancelled && e.readAt == null) {
-            e.delivery = link.online ? Delivery.failed : Delivery.queued;
+            e.delivery = link.online && !switching && link.peerKey == e.peerKey
+                ? Delivery.failed
+                : Delivery.queued;
             e.note = err is FileSystemException
                 ? '文件不可用'
                 : err is LanException
@@ -559,26 +726,69 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> favorite(Entry e) async {
-    if (e.ephemeral || !_live(e)) return;
+    if (e.ephemeral || !_live(e) || _sealing.containsKey(e.id)) return;
     e.star = !e.star;
     notifyListeners();
     await library.save(e);
   }
 
-  Future<void> delete(Entry e) {
-    if (e.ephemeral) return destroy(e);
-    if (!messages.contains(e)) return Future.value();
-    return _removeOnce(e, () => _deleteLocal(e));
+  bool belongsToPeer(Entry e) =>
+      link.paired && e.peerKey != null && e.peerKey == link.peerKey;
+
+  void _requireActions(Entry e) {
+    if (!belongsToPeer(e)) {
+      throw const LanException('这条消息不属于当前配对的设备');
+    }
+    if (link.online && !link.supportsActions) {
+      throw const LanException('请将另一台设备更新到新版同频');
+    }
   }
 
-  Future<void> _deleteLocal(Entry e) async {
+  Future<void> delete(Entry e, {bool forBoth = false}) {
+    final pending = _sealing[e.id];
+    if (pending != null) {
+      return pending.then((_) async {
+        final current = referenced(e.id);
+        if (current != null) await delete(current, forBoth: forBoth);
+      });
+    }
+    if (!_records(e).contains(e)) return Future.value();
+    if (forBoth) {
+      if (e.ephemeral &&
+          link.online &&
+          !link.supportsActions &&
+          link.supportsBurn) {
+        return destroy(e);
+      }
+      _requireActions(e);
+    }
+    return _removeOnce(e, () => _deleteRecord(e, forBoth));
+  }
+
+  Future<void> _deleteRecord(Entry e, bool forBoth) async {
+    _expiry.remove(e.id)?.cancel();
     if (e.active) {
       e.delivery = Delivery.cancelled;
       link.cancel(e.id);
     }
-    await library.remove(e);
+    if (forBoth) {
+      final r = Receipt(e.id, e.peerKey!, 'deleted', DateTime.now());
+      await library.changeWithReceipt(e, r, remove: true);
+      _pending[e.id] = r;
+      unawaited(_flushReceipts());
+    } else {
+      await library.remove(e);
+    }
     _remove(e);
-    notifyListeners();
+    _refresh();
+    if (e.ephemeral) {
+      try {
+        await _discardPayload(e);
+      } on FileSystemException {
+        onNotice?.call('应用内临时文件将在下次启动时清理');
+      }
+      return;
+    }
     if (!desktop &&
         e.mine &&
         e.path != null &&
@@ -593,11 +803,12 @@ class TransferController extends ChangeNotifier {
 
   Future<void> shutdown() async {
     for (final e
-        in messages
+        in _allMessages
             .where((e) => e.ephemeral && !e.mine && e.readAt != null)
             .toList()) {
       await destroy(e);
     }
+    await Future.wait(_sealing.values.toList());
     await Future.wait(_removals.values.toList());
     _closed = true;
     _retryReceipt?.cancel();

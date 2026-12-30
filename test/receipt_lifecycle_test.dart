@@ -86,7 +86,6 @@ void main() {
     await _until(
       () =>
           sent.delivery == Delivery.sent &&
-          (!sent.ephemeral || sent.path == null) &&
           receiver.messages.any((e) => e.id == sent.id),
       '消息送达',
     );
@@ -210,8 +209,10 @@ void main() {
     final files = [File(text.path!), File(image.path!)];
     expect(await files[0].exists(), isTrue);
     expect(await files[1].exists(), isTrue);
-    expect(textOut.path, isNull);
-    expect(imageOut.path, isNull);
+    expect(utf8.decode((await pc.previewOwn(textOut))!), '五秒可见');
+    expect(await phone.previewOwn(imageOut), orderedEquals(png));
+    expect(textOut.readAt, isNull);
+    expect(imageOut.readAt, isNull);
     expect(await pc.inbox.exists(), isFalse);
     expect(await phone.inbox.exists(), isFalse);
     phone.foreground = false;
@@ -345,7 +346,7 @@ void main() {
     final history = await Library.open(phone.home);
     final stale = (await history.read()).single;
     expect(stale.mine, isTrue);
-    expect(stale.path, isNull);
+    expect(stale.path, isNotNull);
     stale.readAt = DateTime.now().subtract(const Duration(seconds: 10));
     await history.save(stale);
     await history.close();

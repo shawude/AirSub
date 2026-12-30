@@ -87,7 +87,8 @@ void main() {
     await waitFor(() => !a.link.online);
     await a.enqueueText('不发送到下一台设备');
     await a.forget();
-    expect(a.messages.single.delivery, Delivery.cancelled);
+    expect(a.messages, isEmpty);
+    expect((await a.library.read()).single.delivery, Delivery.cancelled);
     expect(a.link.paired, isFalse);
   });
 }

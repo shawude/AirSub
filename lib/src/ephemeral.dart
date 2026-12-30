@@ -8,9 +8,11 @@ extension MessageLifecycle on TransferController {
   Future<void> _restoreLifecycle() async {
     for (final receipt in await library.pendingReceipts()) {
       _pending[receipt.id] = receipt;
-      if (receipt.type == 'burned') _seen.add(receipt.id);
+      if (receipt.type == 'burned' || receipt.type == 'deleted') {
+        _seen.add(receipt.id);
+      }
     }
-    for (final e in List.of(messages)) {
+    for (final e in List.of(_allMessages)) {
       if (!e.ephemeral) continue;
       if (e.readAt != null) {
         // A viewer interrupted by process exit may never be reopened.
@@ -19,8 +21,9 @@ extension MessageLifecycle on TransferController {
         } else {
           _arm(e);
         }
-      } else if (e.mine && e.delivery == Delivery.sent) {
-        await _discardPayload(e);
+      } else if (e.mine && e.delivery == Delivery.sent && e.path == null) {
+        // Versions before inline previews discarded the sender copy on ACK.
+        continue;
       } else if (e.path == null || !await File(e.path!).exists()) {
         await destroy(e);
       }
@@ -28,7 +31,7 @@ extension MessageLifecycle on TransferController {
     // Only this private directory is owned by the expiring-message feature.
     // The picker source, public Downloads and normal chat files stay intact.
     if (await _burnDir.exists()) {
-      final referenced = messages
+      final referenced = _allMessages
           .where((e) => e.ephemeral)
           .map((e) => e.path)
           .toSet();
@@ -55,9 +58,27 @@ extension MessageLifecycle on TransferController {
     if (!e.ephemeral || path == null || !p.isWithin(_burnDir.path, path)) {
       return;
     }
+    if (e.videoOnly) await releaseVideo?.call(e);
     final f = File(path);
     try {
-      await f.delete();
+      if (e.videoOnly) {
+        // A platform texture may be relinquishing the last file handle.
+        for (var attempt = 0; ; attempt++) {
+          try {
+            await f.delete();
+            break;
+          } on PathNotFoundException {
+            break;
+          } on FileSystemException {
+            if (attempt >= 4) rethrow;
+            await Future<void>.delayed(
+              Duration(milliseconds: 80 * (attempt + 1)),
+            );
+          }
+        }
+      } else {
+        await f.delete();
+      }
     } on PathNotFoundException {
       /* Already discarded. */
     }
@@ -87,19 +108,36 @@ extension MessageLifecycle on TransferController {
   }
 
   Future<void> markVisible(Entry e) async {
-    if (!foreground || !e.unread || e.ephemeral) return;
+    if (!foreground || !e.unread || e.ephemeral || _sealing.containsKey(e.id)) {
+      return;
+    }
     await _readOrOpen(e, 'read', DateTime.now());
   }
 
+  Receipt? get _nextReceipt {
+    if (_closed || _pending.isEmpty || !link.supportsReceipts) return null;
+    return _pending.values
+        .where(
+          (r) =>
+              r.peer == link.peerKey &&
+              (r.type == 'read' ||
+                  r.type == 'opened' ||
+                  r.type == 'burned' ||
+                  link.supportsActions),
+        )
+        .firstOrNull;
+  }
+
   Future<void> _flushReceipts() async {
-    if (_flushing || _closed || _pending.isEmpty || !link.supportsReceipts) {
+    if (_flushing || _nextReceipt == null) {
       return;
     }
     _flushing = true;
     _retryReceipt?.cancel();
     try {
-      while (!_closed && link.supportsReceipts && _pending.isNotEmpty) {
-        final receipt = _pending.values.first;
+      while (true) {
+        final receipt = _nextReceipt;
+        if (receipt == null) break;
         if (receipt.peer == link.peerKey) {
           await link.sendReceipt(receipt.id, receipt.type, receipt.at);
         }
@@ -115,7 +153,7 @@ extension MessageLifecycle on TransferController {
       // A reconnect or the short retry below replays unacknowledged events.
     } finally {
       _flushing = false;
-      if (!_closed && _pending.isNotEmpty && link.supportsReceipts) {
+      if (_nextReceipt != null) {
         _retryReceipt = Timer(const Duration(seconds: 3), _flushReceipts);
       }
     }
@@ -127,6 +165,17 @@ extension MessageLifecycle on TransferController {
         !_live(e) ||
         e.peerKey != link.peerKey ||
         e.peerKey == null) {
+      return;
+    }
+    if (type.startsWith('seal:')) {
+      final duration = int.tryParse(type.substring(5));
+      if (duration != null && !e.mine && !e.ephemeral) {
+        await _convert(e, duration, inform: false);
+      }
+      return;
+    }
+    if (type == 'deleted') {
+      await delete(e);
       return;
     }
     if (type == 'burned') {
@@ -145,7 +194,6 @@ extension MessageLifecycle on TransferController {
       e.delivery = Delivery.sent;
       try {
         if (e.ephemeral) {
-          await _discardPayload(e);
           if (!e.expiresAt!.isAfter(now)) {
             await destroy(e, inform: false);
             return;
@@ -171,10 +219,11 @@ extension MessageLifecycle on TransferController {
     );
   }
 
-  /// Returns the only viewable copy. Opening does not expose any content
+  /// Opens an incoming text or photo exactly once. Does not expose content
   /// through Entry, clipboard history, OS notifications or the mixed library.
   Future<Uint8List?> openOnce(Entry e) async {
     if (!foreground ||
+        e.videoOnly ||
         e.mine ||
         !e.ephemeral ||
         e.readAt != null ||
@@ -208,7 +257,7 @@ extension MessageLifecycle on TransferController {
   }
 
   Future<void> destroy(Entry e, {bool inform = true}) {
-    if (!e.ephemeral || !messages.contains(e)) return Future.value();
+    if (!e.ephemeral || !_records(e).contains(e)) return Future.value();
     return _removeOnce(e, () => _destroy(e, inform));
   }
 
@@ -254,12 +303,14 @@ extension MessageLifecycle on TransferController {
       throw const FormatException('文字过长，请分次发送');
     }
     final key = link.peerKey;
+    final parent = replyTo;
     final file = await _privateFile('.txt');
     try {
       await file.writeAsString(text, flush: true);
       await _queue(
         Entry(
           id: newId(),
+          replyTo: parent,
           date: DateTime.now(),
           mine: true,
           path: file.path,
@@ -280,12 +331,14 @@ extension MessageLifecycle on TransferController {
       throw const FormatException('请使用不超过 32 MB 的图片');
     }
     final key = link.peerKey;
+    final parent = replyTo;
     final file = await _privateFile('.png');
     try {
       await file.writeAsBytes(png, flush: true);
       await _queue(
         Entry(
           id: newId(),
+          replyTo: parent,
           date: DateTime.now(),
           mine: true,
           path: file.path,

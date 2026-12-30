@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:airsub/src/data/local_vault.dart';
+import 'package:airsub/src/data/library.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -110,5 +111,139 @@ void main() {
       throwsA(isA<VaultUnavailable>()),
     );
     expect(await File(p.join(root.path, LocalVault.keyName)).exists(), isFalse);
+  });
+  test('加密库往返：昵称、草稿、文件名、正文和回执均不以明文写入', () async {
+    final vault = await host.open(root);
+    final library = await Library.open(root, vault: vault);
+    const markers = [
+      'personal-name-87',
+      'unsent-draft-31',
+      'delivered-text-13',
+      'sensitive-file.png',
+      'pending-event-23',
+    ];
+    final entry = Entry(
+      id: newId(),
+      mine: false,
+      date: DateTime(2026),
+      text: markers[2],
+    );
+    await library.writePrefs({'nickname': markers[0], 'draft': markers[1]});
+    await library.changeWithReceipt(
+      entry,
+      Receipt(entry.id, markers[4], 'read', DateTime(2026)),
+    );
+    await library.save(
+      Entry(
+        id: newId(),
+        mine: true,
+        date: DateTime(2026, 2),
+        fileName: markers[3],
+        path: 'private-source',
+      ),
+    );
+    await library.close();
+    final f = File(p.join(root.path, LocalVault.databaseName));
+    final raw = await f.readAsString();
+    for (final marker in [
+      ...markers,
+      entry.id,
+      'private-source',
+      'receipt_outbox',
+    ]) {
+      expect(raw, isNot(contains(marker)));
+    }
+    final next = await Library.open(root, vault: vault);
+    expect((await next.read()).first.text, markers[2]);
+    expect((await next.read()).last.fileName, markers[3]);
+    expect((await next.pendingReceipts()).single.peer, markers[4]);
+    expect((await next.prefs())['draft'], markers[1]);
+    await next.close();
+    await expectLater(Library.open(root), throwsA(isA<VaultUnavailable>()));
+    vault.dispose();
+  });
+
+  for (final reset in [false, true]) {
+    test('旧版只在首次加密时按指定时间清理，后续启动不重复，重置=$reset', () async {
+      final original = await Library.open(root);
+      final before = DateTime(2026, 1), after = DateTime(2026, 3);
+      final old = Entry(
+        id: newId(),
+        mine: true,
+        date: before,
+        text: 'old-trial-row',
+        star: true,
+      );
+      final keep = Entry(
+        id: newId(),
+        mine: true,
+        date: after,
+        text: 'new-row',
+        star: true,
+      );
+      await original.writePrefs({
+        'nickname': 'test-nick',
+        'avatar': 'avatar-data',
+        'draft': 'early-draft',
+        'drafts': {'peer': 'early-draft'},
+        'activePeer': 'peer',
+        'liquid': true,
+      });
+      await original.changeWithReceipt(
+        old,
+        Receipt(old.id, 'peer', 'read', before),
+      );
+      await original.save(keep);
+      await original.close();
+      final vault = await host.open(root);
+      final migrated = await Library.open(
+        root,
+        vault: vault,
+        discardLegacyThrough: reset ? DateTime(2026, 2) : null,
+      );
+      final rows = await migrated.read();
+      expect(rows.length, reset ? 1 : 2);
+      expect(rows.last.text, keep.text);
+      expect((await migrated.pendingReceipts()).length, reset ? 0 : 1);
+      final settings = await migrated.prefs();
+      expect(settings['nickname'], 'test-nick');
+      expect(settings['avatar'], 'avatar-data');
+      expect(settings['activePeer'], 'peer');
+      expect(settings['liquid'], isTrue);
+      expect(settings.containsKey('drafts'), !reset);
+      expect(await File(p.join(root.path, 'history.db')).exists(), isFalse);
+      await migrated.close();
+      final again = await Library.open(
+        root,
+        vault: vault,
+        discardLegacyThrough: DateTime(2030),
+      );
+      expect((await again.read()).length, reset ? 1 : 2);
+      await again.close();
+      vault.dispose();
+    });
+  }
+
+  test('数据库解锁错误和意外明文不允许自动重置', () async {
+    final vault = await host.open(root);
+    final library = await Library.open(root, vault: vault);
+    await library.writePrefs({'profile': 'temporary data'});
+    await library.close();
+    final data = File(p.join(root.path, LocalVault.databaseName));
+    final saved = await data.readAsBytes();
+    final other = await _KeyHost().open(Directory(p.join(root.path, 'other')));
+    await expectLater(Library.open(root, vault: other), throwsA(anything));
+    expect(await data.readAsBytes(), orderedEquals(saved));
+    await data.writeAsString(
+      '{"plain":"not an encrypted record"}\n',
+      mode: FileMode.append,
+    );
+    await expectLater(
+      Library.open(root, vault: vault),
+      throwsA(isA<VaultUnavailable>()),
+    );
+    expect(await data.length(), greaterThan(saved.length));
+    vault.dispose();
+    other.dispose();
   });
 }

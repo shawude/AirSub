@@ -1,10 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:path/path.dart' as p;
 import 'package:sembast/sembast_io.dart';
 
+import 'local_vault.dart';
 import 'photo_group.dart';
+
+part 'protected_database.dart';
 
 enum Delivery { queued, sending, sent, failed, cancelled }
 
@@ -199,8 +204,17 @@ class Library {
   final Database db;
   final _entries = stringMapStoreFactory.store('messages');
   final _prefs = stringMapStoreFactory.store('settings').record('profile');
-  static Future<Library> open(Directory dir) async {
+  static Future<Library> open(
+    Directory dir, {
+    LocalVault? vault,
+    DateTime? discardLegacyThrough,
+  }) async {
     await dir.create(recursive: true);
+    if (vault != null) return _openProtected(dir, vault, discardLegacyThrough);
+    // The unprotected mode is only used for isolated tests and legacy imports.
+    if (await File(p.join(dir.path, LocalVault.databaseName)).exists()) {
+      throw const VaultUnavailable();
+    }
     return Library._(
       await databaseFactoryIo.openDatabase(p.join(dir.path, 'history.db')),
     );

@@ -1,6 +1,7 @@
 package dev.airsub.airsub
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.DragEvent
 import android.view.View
@@ -196,18 +198,18 @@ class MainActivity : FlutterActivity() {
             }
             "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
             "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
+            "permissionStatus" -> result.success(permissionStatus())
+            "requestCameraPermission" -> request(android.Manifest.permission.CAMERA, result)
             "requestPermission" -> {
                 if (Build.VERSION.SDK_INT >= 33) request(POST, result)
-                else result.success(getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+                else result.success(notificationsAllowed())
             }
+            "notificationsAllowed" -> result.success(notificationsAllowed())
             "requestNetworkPermission" -> {
                 if (Build.VERSION.SDK_INT >= 37) request(LOCAL_NETWORK, result)
                 else result.success(true)
             }
-            "networkAllowed" -> result.success(
-                Build.VERSION.SDK_INT < 37 ||
-                    checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
-            )
+            "networkAllowed" -> result.success(networkAllowed())
             "appPermissions" -> {
                 try {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
@@ -332,6 +334,26 @@ class MainActivity : FlutterActivity() {
         } else return true
         return ((window.attributes.flags and flag) != 0) == enabled
     }
+
+    private fun networkAllowed(): Boolean =
+        Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
+    private fun notificationsAllowed(): Boolean =
+        (Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST) == PackageManager.PERMISSION_GRANTED) &&
+            getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    // Read-only. Only an explicit tap can open a runtime permission dialog.
+    private fun permissionStatus(): Map<String, Boolean> = mapOf(
+        "networkRuntime" to (Build.VERSION.SDK_INT >= 37),
+        "network" to networkAllowed(),
+        "cameraAvailable" to packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+        "camera" to (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED),
+        "notificationRuntime" to (Build.VERSION.SDK_INT >= 33),
+        "notifications" to notificationsAllowed(),
+        "backgroundRestricted" to (Build.VERSION.SDK_INT >= 28 &&
+            getSystemService(ActivityManager::class.java).isBackgroundRestricted),
+        "batteryExempt" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    )
 
     private fun request(permission: String, result: MethodChannel.Result) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {

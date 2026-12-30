@@ -1,4 +1,4 @@
-part of 'controller.dart';
+part of '../controller.dart';
 
 extension BackgroundConnection on TransferController {
   bool get canKeepSession =>

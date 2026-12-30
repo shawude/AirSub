@@ -1,4 +1,4 @@
-part of 'controller.dart';
+part of '../controller.dart';
 
 /// A calendar interval clears *all* local conversations at once. It is not a
 /// sliding "delete messages older than N days" policy.

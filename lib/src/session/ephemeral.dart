@@ -1,4 +1,4 @@
-part of 'controller.dart';
+part of '../controller.dart';
 
 /// Delivery, reading and destruction are separate, idempotent events. Receipt
 /// processing must not wait for a second reply while servicing a network frame.

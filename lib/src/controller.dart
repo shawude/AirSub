@@ -18,11 +18,11 @@ import 'runtime/flutter_host.dart'
     if (dart.library.ui) 'runtime/flutter_host.dart'
     if (dart.library.io) 'runtime/tray_host.dart';
 
-part 'ephemeral.dart';
-part 'outbox.dart';
-part 'retention.dart';
-part 'background.dart';
-part 'message_actions.dart';
+part 'session/ephemeral.dart';
+part 'session/outbox.dart';
+part 'session/retention.dart';
+part 'session/background.dart';
+part 'session/message_actions.dart';
 
 class TransferController extends SessionEvents {
   TransferController({

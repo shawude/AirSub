@@ -1,4 +1,4 @@
-part of 'controller.dart';
+part of '../controller.dart';
 
 // Only app-owned mobile picker imports are disposable. A drag from Explorer and a
 // path from any other directory always belong to the user.

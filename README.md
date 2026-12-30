@@ -94,14 +94,15 @@ Windows 构建会使用 Flutter SDK 的 Dart 编译器一并生成轻量托盘�
 | --- | --- |
 | `lib/src/network` | 发现、配对、会话、流式传输 |
 | `lib/src/data` | 应用私有嵌入式数据库、系统通道 |
-| `lib/src/controller.dart`、`lib/src/outbox.dart`、`lib/src/ephemeral.dart` | 批量暂存与离线队列、已读与销毁回执、倒计时和设置 |
+| `lib/src/controller.dart`、`lib/src/session` | 批量暂存与离线队列、已读与销毁回执、倒计时和设置 |
 | `lib/src/ui` | 桌面、手机和平板自适应界面 |
 | `assets`、`shaders` | 插画、头像和玻璃着色器 |
 | `windows/runner` | 窗口、托盘、通知、拖放、文件对话框和 Media Foundation 视频播放 |
 | `android/app/src/main` | 离线扫码与网卡选择、文件访问、系统分享、通知、倾斜传感器和视频播放 |
 | `ios/Runner` | 钥匙串、扫码、文件选择器、通知、后台遮挡和视频纹理 |
 | `tool/ios` | macOS 模拟器验证、未签名 IPA 打包与校验 |
-| `tool/windows` | 托盘 AOT 入口、回环验证、便携版打包 |
+| `lib/standby.dart`、`lib/src/runtime` | 轻量托盘入口和平台适配 |
+| `tool/windows` | 回环验证、便携版打包 |
 | `test` | 回环通信、离线队列、窗口与触控测试 |
 
 保留 `pubspec.lock`。构建产物、编辑器文件、设备数据和签名材料不进仓库。提交采用 Conventional Commits。

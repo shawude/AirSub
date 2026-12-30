@@ -2,11 +2,12 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:airsub/src/data/local_vault.dart';
-import 'package:airsub/src/network/lan_link.dart';
-import 'package:airsub/src/runtime/tray_host.dart';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
+
+import '../data/local_vault.dart';
+import '../network/lan_link.dart';
+import 'tray_host.dart';
 
 typedef _Signal = Void Function(Int32);
 typedef _Start = Int32 Function(Pointer<NativeFunction<_Signal>>);

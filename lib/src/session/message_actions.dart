@@ -1,4 +1,4 @@
-part of 'controller.dart';
+part of '../controller.dart';
 
 extension PrivateActions on TransferController {
   bool canSeal(Entry e) =>

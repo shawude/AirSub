@@ -2,11 +2,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:airsub/src/controller.dart';
-import 'package:airsub/src/data/library.dart';
 import 'package:path/path.dart' as p;
 
-import 'native_tray.dart';
+import 'src/controller.dart';
+import 'src/data/library.dart';
+import 'src/runtime/windows_tray.dart';
 
 Future<void> main(List<String> args) async {
   if (!Platform.isWindows || args.length != 1 || args.single != '--standby') {

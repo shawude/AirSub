@@ -73,11 +73,11 @@ target_link_libraries(airsub_tray PRIVATE windowsapp runtimeobject advapi32 shlw
   crypt32 shell32 ole32 uuid iphlpapi ws2_32)
 include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake")
 file(GLOB_RECURSE TRAY_DART_SOURCES CONFIGURE_DEPENDS
-  "${PROJECT_DIR}/lib/src/*.dart" "${PROJECT_DIR}/tool/windows/*.dart")
+  "${PROJECT_DIR}/lib/src/*.dart" "${PROJECT_DIR}/lib/standby.dart")
 add_custom_command(
   OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
   COMMAND "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart.exe" compile exe
-    "${PROJECT_DIR}/tool/windows/standby.dart"
+    "${PROJECT_DIR}/lib/standby.dart"
     -o "${CMAKE_CURRENT_BINARY_DIR}/airsub_tray.exe"
   DEPENDS ${TRAY_DART_SOURCES} "${PROJECT_DIR}/pubspec.lock"
   WORKING_DIRECTORY "${PROJECT_DIR}"

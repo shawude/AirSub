@@ -4,7 +4,7 @@ typedef _Json = Map<String, dynamic>;
 const _chunk = 128 * 1024;
 const _maxText = 1024 * 1024;
 const _invalid = LanException('设备发送的数据格式异常');
-const _credentialError = LanException('配对信息不匹配，请先在两端解除配对');
+const _credentialError = LanException('请确认两台设备都已选择对方');
 const _tooSlow = '等待对方响应超时';
 
 String _field(_Json json, String key, {int max = 256}) {
@@ -71,7 +71,9 @@ class _Session {
   bool _profiles = false,
       _profileDirty = false,
       _receipts = false,
-      _privateMessages = false;
+      _privateMessages = false,
+      _privateVideo = false,
+      _actions = false;
   final _receiptAcks = <String, Completer<bool>>{};
   final _applied = <(String, String, int)>{};
   Future<void> _receiptQueue = Future<void>.value();
@@ -166,6 +168,7 @@ class _Session {
       final current = _in;
       _in = null;
       await current?.discard();
+      await _receiptQueue;
     }
   }
 
@@ -310,9 +313,17 @@ class _Session {
 
   Future<void> _remember(String key, [Uint8List? avatar]) async {
     if (_closed) return;
-    final peer = _Peer(peerName!, ip, pin, key, avatar);
+    // A temporary local route (for instance a USB debug connection)
+    // must not replace the last usable LAN address of a saved pairing.
+    final previous = owner._peer;
+    final savedIp =
+        previous != null &&
+            previous.key == key &&
+            socket.remoteAddress.isLoopback
+        ? previous.ip
+        : ip;
+    final peer = _Peer(peerName!, savedIp, pin, key, avatar);
     await owner._store.savePeer(peer);
-    if (!_closed) owner._peer = peer;
   }
 
   Future<void> _connected() async {

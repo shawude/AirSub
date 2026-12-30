@@ -72,9 +72,14 @@ final _qrFormat = RegExp(
   r'^airsub://pair/1/([0-9.]{7,15})/([a-f0-9]{64})/([A-Za-z0-9_-]{32})$',
 );
 
+String _selectionTag(_Peer peer, String query) => Hmac(
+  sha256,
+  base64Url.decode(peer.key),
+).convert(utf8.encode('airsub/1/discovery|$query')).toString();
+
 extension _Discovery on LanLink {
   void _renewTicket() {
-    if (!host || !running || paired) return;
+    if (!host || !running || _switching || paired) return;
     _qrTicket = _random(24);
     _qrLifetime
       ..reset()
@@ -196,7 +201,13 @@ extension _Discovery on LanLink {
   }
 
   void _onDiscovery(RawDatagramSocket udp, Datagram packet) {
-    if (packet.data.length > 512 || !running || online || connecting) return;
+    if (packet.data.length > 512 ||
+        !running ||
+        _switching ||
+        online ||
+        connecting) {
+      return;
+    }
     final ip = packet.address.address;
     if (!loopbackOnly && (!LanInterface._usable(ip) || _ips.contains(ip))) {
       return;
@@ -220,6 +231,8 @@ extension _Discovery on LanLink {
           'name': _name,
           'pin': _identity!.pin,
           'paired': paired,
+          // Per-query hint only. Selection still requires proof inside TLS.
+          if (_peer case final peer?) 'selection': _selectionTag(peer, nonce),
         };
         udp.send(utf8.encode(jsonEncode(reply)), packet.address, packet.port);
       } else if (!host &&
@@ -229,6 +242,23 @@ extension _Discovery on LanLink {
         final pin = data['pin'];
         if (pin is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) return;
         if (paired && _peer?.pin != pin || !paired && data['paired'] == true) {
+          return;
+        }
+        if (_peer case final peer?) {
+          final selection = data['selection'];
+          if (data['paired'] == false ||
+              (selection is String &&
+                  !_match(_selectionTag(peer, nonce), selection))) {
+            // Another phone is selected or the desktop is pairing. A TCP
+            // retry to its saved IP would collide with the intended phone.
+            _query = null;
+            if (_error != _credentialError.message) {
+              _error = _credentialError.message;
+              onChanged();
+            }
+            return;
+          }
+        } else if (_store.hasHost(pin)) {
           return;
         }
         final name = _displayName(data['name'] as String);
@@ -259,7 +289,7 @@ extension _Discovery on LanLink {
   }
 
   void _probe() {
-    if (!running || online || connecting) return;
+    if (!running || _switching || online || connecting) return;
     final count = _nearby.length;
     _nearby.removeWhere((_, d) => !d.fresh);
     if (count != _nearby.length) onChanged();
@@ -287,9 +317,17 @@ extension _Discovery on LanLink {
     }
     if (paired) {
       final epoch = _epoch;
+      final query = _query;
+      final expected = _peer!;
       Timer(const Duration(milliseconds: 550), () {
-        if (epoch == _epoch && running && paired && !connecting && !online) {
-          unawaited(connect(_peer!.ip));
+        if (epoch == _epoch &&
+            _query == query &&
+            expected == _peer &&
+            running &&
+            !_switching &&
+            !connecting &&
+            !online) {
+          unawaited(connect(expected.ip));
         }
       });
     }

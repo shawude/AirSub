@@ -24,11 +24,36 @@ bool _match(String expected, String received) {
   return diff == 0;
 }
 
+/// Public pairing metadata only. The opaque key is the same local queue
+/// identifier used by LanLink.peerKey, never the pairing credential.
+class PairedDevice {
+  const PairedDevice._(this.key, this.name, this.ip, this.avatar);
+  final String key, name, ip;
+  final Uint8List? avatar;
+}
+
 class _Peer {
   _Peer(this.name, this.ip, this.pin, this.key, this.avatar);
   final Uint8List? avatar;
   late final String queueId = _hash('airsub/1/queue|$key');
   final String name, ip, pin, key;
+  late final PairedDevice device = PairedDevice._(queueId, name, ip, avatar);
+
+  factory _Peer.fromJson(Map<String, dynamic> data) => _Peer(
+    data['name'] as String,
+    data['ip'] as String,
+    data['pin'] as String,
+    data['key'] as String,
+    _readAvatar(data['avatar']),
+  );
+
+  Map<String, String> toJson() => {
+    'name': name,
+    'ip': ip,
+    'pin': pin,
+    'key': key,
+    if (avatar != null) 'avatar': base64Encode(avatar!),
+  };
 }
 
 class _Identity {
@@ -64,7 +89,7 @@ class _Store {
   final Directory folder;
   File get _credentials => File(p.join(folder.path, 'paired.json'));
 
-  Future<void> _save(File file, Map<String, String> data) async {
+  Future<void> _save(File file, Map<String, Object> data) async {
     final tmp = File('${file.path}.${_random(12)}.tmp');
     try {
       await tmp.writeAsString(jsonEncode(data), flush: true);
@@ -102,31 +127,67 @@ class _Store {
     return done;
   }
 
-  Future<_Peer?> loadPeer() async {
-    await _pending;
-    if (!await _credentials.exists()) return null;
-    final data =
-        jsonDecode(await _credentials.readAsString()) as Map<String, dynamic>;
-    return _Peer(
-      data['name'] as String,
-      data['ip'] as String,
-      data['pin'] as String,
-      data['key'] as String,
-      _readAvatar(data['avatar']),
-    );
+  // The selected record stays in its v1 shape. When adding a new device
+  // the top-level record is absent and the saved pairings remain intact.
+  Map<String, _Peer> _known = {};
+  String? _selected;
+  bool _loaded = false;
+  _Peer? get selected => _known[_selected];
+  List<PairedDevice> get devices =>
+      List.unmodifiable(_known.values.map((p) => p.device));
+  bool hasKey(String key) => _known.containsKey(key);
+  bool hasHost(String pin) => _known.values.any((peer) => peer.pin == pin);
+
+  Future<void> loadPeers() => _change(() async {
+    if (_loaded) return;
+    if (await _credentials.exists()) {
+      final data =
+          jsonDecode(await _credentials.readAsString()) as Map<String, dynamic>;
+      final primary = data.containsKey('key') ? _Peer.fromJson(data) : null;
+      final records = <String, _Peer>{};
+      if (primary != null) records[primary.queueId] = primary;
+      final others = data['saved'] as List<dynamic>? ?? const [];
+      for (final row in others) {
+        final peer = _Peer.fromJson(row as Map<String, dynamic>);
+        records.putIfAbsent(peer.queueId, () => peer);
+      }
+      if (records.isEmpty) throw const FormatException('配对记录无效');
+      _known = records;
+      _selected = primary?.queueId;
+    }
+    _loaded = true;
+  });
+
+  Future<void> _persist(Map<String, _Peer> next, String? current) async {
+    if (current != null && !next.containsKey(current)) {
+      throw const LanException('设备尚未配对');
+    }
+    if (next.isEmpty) {
+      if (await _credentials.exists()) await _credentials.delete();
+    } else {
+      final others = [
+        for (final entry in next.entries)
+          if (entry.key != current) entry.value.toJson(),
+      ];
+      await _save(_credentials, {
+        if (current != null) ...next[current]!.toJson(),
+        if (others.isNotEmpty) 'saved': others,
+      });
+    }
+    _known = next;
+    _selected = current;
   }
 
-  Future<void> savePeer(_Peer peer) => _change(
-    () => _save(_credentials, {
-      'name': peer.name,
-      'ip': peer.ip,
-      'pin': peer.pin,
-      'key': peer.key,
-      if (peer.avatar != null) 'avatar': base64Encode(peer.avatar!),
-    }),
-  );
+  Future<void> select(String? key, {required bool forget}) => _change(() async {
+    final next = {..._known};
+    if (forget) next.remove(_selected);
+    await _persist(next, key);
+  });
 
-  Future<void> clearPeer() => _change(() async {
-    if (await _credentials.exists()) await _credentials.delete();
+  Future<void> savePeer(_Peer peer) => _change(() async {
+    if (_selected != null && _selected != peer.queueId) {
+      throw const LanException('当前已选择其他设备');
+    }
+    await _persist({..._known, peer.queueId: peer}, peer.queueId);
   });
 }

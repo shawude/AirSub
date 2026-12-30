@@ -26,6 +26,8 @@ class LanMessage {
     this.size = 0,
     this.sentAt,
     this.burnSeconds = 0,
+    this.replyTo,
+    this.video = false,
   });
   final String id;
   final String? text;
@@ -34,6 +36,12 @@ class LanMessage {
   final int size;
   final DateTime? sentAt;
   final int burnSeconds;
+
+  /// Only true for a negotiated private video transfer.
+  final bool video;
+
+  /// Opaque original message ID; no quoted text or attachment is sent.
+  final String? replyTo;
 }
 
 class LanDevice {
@@ -50,7 +58,7 @@ class LanException implements Exception {
   String toString() => message;
 }
 
-/// One paired desktop and handset. The desktop listens, the handset dials.
+/// Multiple saved pairings, one active session. Desktops listen, phones dial.
 /// Discovery is optional and is never used as a source of trust.
 class LanLink {
   LanLink({
@@ -86,7 +94,10 @@ class LanLink {
   final _Store _store;
   final int _port;
   String _name;
-  _Peer? _peer;
+  _Peer? get _peer => _store.selected;
+  final _finishing = <Future<void>>{};
+  bool _switching = false;
+  Future<void> _selection = Future<void>.value();
   _Session? _session;
   _Identity? _identity;
   SecureServerSocket? _server;
@@ -122,14 +133,18 @@ class LanLink {
   bool get running => _ready;
   bool get online => _session?.online ?? false;
   bool get paired => _peer != null;
+  List<PairedDevice> get pairedDevices => _store.devices;
   bool get supportsReceipts => online && _session!._receipts;
   bool get supportsBurn => online && _session!._privateMessages;
+  bool get supportsActions => online && _session!._actions;
+  bool get supportsBurnVideo => online && _session!._privateVideo;
   String? get peerKey => _peer?.queueId;
   Uint8List? get peerAvatar => _peer?.avatar;
   bool get connecting => _dialing || (_session != null && !online);
   String? get code => _session?.code;
-  String? get peerName => _session?.peerName ?? _peer?.name;
-  String? get peerIp => _session?.ip ?? _address ?? _peer?.ip;
+  String? get peerName => _peer?.name ?? _session?.peerName;
+  String? get peerIp =>
+      online ? _session!.ip : _peer?.ip ?? _session?.ip ?? _address;
   String? get error => _error;
   List<String> get localIps => _ips;
   List<LanDevice> get devices => [
@@ -150,7 +165,14 @@ class LanLink {
     String text, {
     DateTime? sentAt,
     int burnSeconds = 0,
-  }) async => _active.sendText(id, text, sentAt ?? DateTime.now(), burnSeconds);
+    String? replyTo,
+  }) async => _active.sendText(
+    id,
+    text,
+    sentAt ?? DateTime.now(),
+    burnSeconds,
+    replyTo,
+  );
 
   Future<void> sendFile(
     String id,
@@ -158,12 +180,16 @@ class LanLink {
     String? name,
     DateTime? sentAt,
     int burnSeconds = 0,
+    String? replyTo,
+    bool video = false,
   }) async => _active.sendFile(
     id,
     File(path),
     name ?? p.basename(path),
     sentAt ?? DateTime.now(),
     burnSeconds,
+    replyTo,
+    video,
   );
 
   Future<void> sendReceipt(String id, String type, DateTime at) async =>
@@ -201,7 +227,7 @@ class LanLink {
     _error = null;
     try {
       await _store.folder.create(recursive: true);
-      _peer = await _store.loadPeer();
+      await _store.loadPeers();
       await _refreshIps(epoch);
       if (epoch != _epoch) return;
       if (host) {
@@ -219,7 +245,7 @@ class LanLink {
         _server = server;
         server.listen(
           (socket) {
-            if (epoch != _epoch || _session != null) {
+            if (epoch != _epoch || _switching || _session != null) {
               socket.destroy();
               return;
             }
@@ -245,7 +271,7 @@ class LanLink {
             _qrLifetime.elapsed >= _ticketDuration) {
           refreshPairingQr();
         }
-        if (!paired || t.tick % 3 == 0) discover();
+        discover();
       });
     } catch (e) {
       if (epoch != _epoch) return;
@@ -313,7 +339,7 @@ class LanLink {
   Future<void> connect(String address) => _connect(address);
 
   Future<void> _connect(String address, {_Scan? scan}) async {
-    if (host || !running || connecting || online) return;
+    if (host || !running || _switching || connecting || online) return;
     final ip = InternetAddress.tryParse(address.trim());
     if (ip == null ||
         ip.type != InternetAddressType.IPv4 ||
@@ -352,7 +378,13 @@ class LanLink {
         socket.destroy();
         throw const HandshakeException('证书不匹配');
       }
-      _attach(socket, _pin(cert), ticket: scan?.ticket);
+      final pin = _pin(cert);
+      if (expected == null && _store.hasHost(pin)) {
+        socket.destroy();
+        _error = '这台电脑已配对，请从已配对设备中选择';
+        return;
+      }
+      _attach(socket, pin, ticket: scan?.ticket);
     } catch (e) {
       if (epoch == _epoch && attempt == _attempt) {
         _error = e is HandshakeException && expectedPin != null
@@ -375,7 +407,9 @@ class LanLink {
     final session = _Session(this, socket, pin, ticket);
     _session = session;
     onChanged();
-    unawaited(session.run());
+    final work = session.run();
+    _finishing.add(work);
+    unawaited(work.whenComplete(() => _finishing.remove(work)));
   }
 
   void _detach(_Session session, String? error) {
@@ -386,14 +420,41 @@ class LanLink {
     onChanged();
   }
 
-  Future<void> forget() async {
-    _session?.close();
-    _peer = null;
-    _error = null;
-    _nearby.clear();
-    _renewTicket();
-    await _store.clearPeer();
-    onChanged();
+  /// Enter add-device mode with null. An incoming connection cannot select
+  /// another pairing. Wait for callbacks using the old key before publishing
+  /// the new one and allowing a new TLS session.
+  Future<void> selectPeer(String? key) => _changeSelection(key, forget: false);
+
+  Future<void> forget() => _changeSelection(null, forget: true);
+
+  Future<void> _changeSelection(String? key, {required bool forget}) {
+    final change = _selection.then((_) async {
+      await _store.loadPeers();
+      if (key != null && !_store.hasKey(key)) {
+        throw const LanException('设备尚未配对');
+      }
+      if (key == peerKey && (key != null || !connecting)) return;
+      _switching = true;
+      _attempt++;
+      _dialing = false;
+      _address = null;
+      _query = null;
+      _qrTicket = null;
+      _nearby.clear();
+      _session?.close();
+      try {
+        await Future.wait(_finishing.toList());
+        await _store.select(key, forget: forget);
+        _error = null;
+      } finally {
+        _switching = false;
+        _renewTicket();
+        onChanged();
+        discover();
+      }
+    });
+    _selection = change.catchError((Object _) {});
+    return change;
   }
 
   Future<void> stop() async {
@@ -413,6 +474,7 @@ class LanLink {
     final server = _server;
     _server = null;
     await server?.close();
+    await Future.wait(_finishing.toList());
   }
 }
 

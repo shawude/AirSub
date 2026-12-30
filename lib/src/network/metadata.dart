@@ -1,5 +1,9 @@
 part of 'lan_link.dart';
 
+const _actionsFeature = 'message-actions-v1';
+const _videoFeature = 'burn-video-v1';
+const _maxPrivateVideo = 512 * 1024 * 1024;
+const _videoExtensions = {'.mp4', '.mov', '.m4v', '.webm', '.mkv'};
 const _maxPrivateImage = 32 * 1024 * 1024;
 bool _validDuration(int seconds) => seconds >= 5 && seconds <= 60;
 
@@ -55,14 +59,81 @@ Uint8List? _readAvatar(Object? value) {
   }
 }
 
-/// Reject extension mismatches on both sides of a private picture transfer.
-/// The renderer is still responsible for handling a corrupt image safely.
-Future<bool> _imageSignature(File file, String name) async {
-  final ext = p.extension(name).toLowerCase();
-  if (!_imageExtensions.contains(ext)) return false;
-  final source = await file.open();
+/// Check the same size, extension and magic bytes before sending or sealing.
+/// This does not assert that every codec in the container can be played.
+Future<bool> isBurnImageFile(String path, {String? name}) =>
+    _privateMedia(path, name, video: false);
+
+Future<bool> isBurnVideoFile(String path, {String? name}) =>
+    _privateMedia(path, name, video: true);
+
+bool _mediaAllowed(String ext, int size, bool video) =>
+    size > 0 &&
+    (video
+        ? size <= _maxPrivateVideo && _videoExtensions.contains(ext)
+        : size <= _maxPrivateImage && _imageExtensions.contains(ext));
+
+bool _videoSignature(Uint8List bytes, String ext) {
+  final data = ByteData.sublistView(bytes);
+  if (ext == '.webm' || ext == '.mkv') {
+    if (data.getUint32(0) != 0x1a45dfa3) return false;
+    // The EBML DocType element distinguishes Matroska/WebM from generic EBML.
+    final doc = ext == '.webm' ? 'webm' : 'matroska';
+    final marker = String.fromCharCodes([
+      0x42,
+      0x82,
+      0x80 + doc.length,
+      ...doc.codeUnits,
+    ]);
+    return String.fromCharCodes(bytes).contains(marker);
+  }
+  // Registered ISO base-media/QuickTime file types. Do not admit an HEIF,
+  // AVIF or M4A file merely because it has a file type box too.
+  final length = data.getUint32(0);
+  if (length < 16 ||
+      length > bytes.length ||
+      length % 4 != 0 ||
+      data.getUint32(4) != 0x66747970) {
+    return false;
+  }
+  final brand = String.fromCharCodes(bytes, 8, 12);
+  return const {
+    'isom',
+    'iso2',
+    'iso3',
+    'iso4',
+    'iso5',
+    'iso6',
+    'iso7',
+    'iso8',
+    'iso9',
+    'mp41',
+    'mp42',
+    'mp71',
+    'avc1',
+    'hvc1',
+    'M4V ',
+    'M4VH',
+    'M4VP',
+    'qt  ',
+    'dash',
+    'MSNV',
+    'XAVC',
+  }.contains(brand);
+}
+
+Future<bool> _privateMedia(
+  String path,
+  String? name, {
+  required bool video,
+}) async {
+  final ext = p.extension(name ?? path).toLowerCase();
+  RandomAccessFile? source;
   try {
-    final bytes = await source.read(64);
+    source = await File(path).open();
+    if (!_mediaAllowed(ext, await source.length(), video)) return false;
+    final bytes = await source.read(video ? 4096 : 64);
+    if (video) return bytes.length >= 12 && _videoSignature(bytes, ext);
     if (bytes.length < 12) return false;
     final data = ByteData.sublistView(bytes);
     return switch (ext) {
@@ -77,8 +148,10 @@ Future<bool> _imageSignature(File file, String name) async {
             bytes[5] == 97,
       _ => false,
     };
+  } on FileSystemException {
+    return false;
   } finally {
-    await source.close();
+    await source?.close();
   }
 }
 
@@ -94,7 +167,12 @@ extension _Metadata on _Session {
     'name': owner._name,
     'features': [
       'avatar-png',
-      if (owner.onReceipt != null) ...['receipts', 'burn-5-60'],
+      if (owner.onReceipt != null) ...[
+        'receipts',
+        'burn-5-60',
+        _actionsFeature,
+        _videoFeature,
+      ],
     ],
   };
 
@@ -105,6 +183,8 @@ extension _Metadata on _Session {
     _profiles = caps.contains('avatar-png');
     _receipts = owner.onReceipt != null && caps.contains('receipts');
     _privateMessages = _receipts && caps.contains('burn-5-60');
+    _actions = _privateMessages && caps.contains(_actionsFeature);
+    _privateVideo = _privateMessages && caps.contains(_videoFeature);
   }
 
   void syncProfile() {
@@ -140,10 +220,31 @@ extension _Metadata on _Session {
     }
   }
 
+  String? _replyId(String id, Object? value) {
+    if (!_actions ||
+        value is! String ||
+        value.isEmpty ||
+        value.length > 128 ||
+        value == id ||
+        value.contains(RegExp(r'[\s\x00-\x1f\x7f]'))) {
+      return null;
+    }
+    return value;
+  }
+
+  bool _validSeal(String type) {
+    if (!type.startsWith('seal:') || type.length > 7) return false;
+    final seconds = int.tryParse(type.substring(5));
+    return seconds != null &&
+        _validDuration(seconds) &&
+        type == 'seal:$seconds';
+  }
+
   bool _receiptAllowed(String type) => switch (type) {
     'read' => _receipts,
     'opened' || 'burned' => _privateMessages,
-    _ => false,
+    'deleted' => _actions,
+    _ => _actions && _validSeal(type),
   };
 
   Future<void> receipt(String id, String type, DateTime at) async {

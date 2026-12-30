@@ -157,6 +157,7 @@ void main() {
     await desktop.confirm();
     await _until(() => phone.online && desktop.online);
     expect(phone.peerKey, desktop.peerKey);
+    expect(phone.supportsActions && desktop.supportsActions, isTrue);
     expect(desktop.pairingQr, isNull);
     await phone.sendText('post', '已扫码');
     expect(receivedDesktop.single.text, '已扫码');
@@ -357,6 +358,19 @@ void main() {
     for (final link in [desktop, phone]) {
       expect(link.supportsReceipts, isFalse);
       expect(link.supportsBurn, isFalse);
+      expect(link.supportsActions, isFalse);
+      expect(link.supportsBurnVideo, isFalse);
+      await expectLater(
+        link.sendFile(
+          'no-video',
+          'not-opened.mp4',
+          burnSeconds: 10,
+          video: true,
+        ),
+        blocked,
+      );
+      await expectLater(link.sendReceipt('k', 'deleted', at), blocked);
+      await expectLater(link.sendReceipt('k', 'seal:5', at), blocked);
       await expectLater(link.sendReceipt('k', 'read', at), blocked);
       await expectLater(link.sendText('k', '机密', burnSeconds: 10), blocked);
       await expectLater(
@@ -366,8 +380,118 @@ void main() {
     }
     expect(receivedDesktop, isEmpty);
     expect(receivedPhone, isEmpty);
-    await desktop.sendText('ok', '普通消息');
+    await desktop.sendText('ok', '普通消息', replyTo: 'parent');
     expect(receivedPhone.single.text, '普通消息');
+    expect(receivedPhone.single.replyTo, isNull);
+    final sample = await File(p.join(root.path, '普通.txt'))
+        .writeAsString('普通文件');
+    await phone.sendFile('legacy-file', sample.path, replyTo: 'ok');
+    expect(receivedDesktop.single.replyTo, isNull);
+    expect(await File(receivedDesktop.single.path!).readAsString(), '普通文件');
+  });
+
+  test('回复只引用原消息编号，双向文字文件都保留引用，非法引用忽略', () async {
+    await pair();
+    expect(desktop.supportsActions && phone.supportsActions, isTrue);
+    await desktop.sendText('original', '只留在原消息中的内容');
+    await phone.sendText('answer', '收到', replyTo: 'original', sentAt: at);
+    expect(receivedDesktop.single.replyTo, 'original');
+    expect(receivedDesktop.single.text, '收到');
+    expect(receivedDesktop.single.sentAt!.isAtSameMomentAs(at), isTrue);
+    final image = await File(p.join(root.path, '示例.png')).writeAsBytes(png);
+    await desktop.sendFile('pic', image.path, replyTo: 'answer');
+    expect(receivedPhone.last.replyTo, 'answer');
+    expect(receivedPhone.last.text, isNull);
+    expect(
+      await File(receivedPhone.last.path!).readAsBytes(),
+      orderedEquals(png),
+    );
+    await phone.sendText('self', '不能引用自己', replyTo: 'self');
+    expect(receivedDesktop.last.replyTo, isNull);
+    await phone.sendText('long', '太长的引用', replyTo: 'x' * 129);
+    expect(receivedDesktop.last.replyTo, isNull);
+    await phone.sendText('empty', '无引用');
+    expect(receivedDesktop.last.replyTo, isNull);
+  });
+
+  test('双端删除和转阅后操作串行落库，ACK 独立、同一时间戳重试去重', () async {
+    await pair();
+    final entered = Completer<void>(), gate = Completer<void>();
+    final order = <String>[];
+    saveReceipt = (id, type, stamp) async {
+      order.add(type);
+      if (type == 'seal:5') {
+        entered.complete();
+        await gate.future;
+      }
+    };
+    var acknowledged = false;
+    final first = desktop.sendReceipt('same', 'seal:5', at).then((_) {
+      acknowledged = true;
+    });
+    await entered.future.timeout(const Duration(seconds: 4));
+    final duplicate = desktop.sendReceipt('same', 'seal:5', at);
+    final last = desktop.sendReceipt('same', 'deleted', at);
+    await desktop
+        .sendText('same', '独立 ACK')
+        .timeout(const Duration(seconds: 4));
+    expect(acknowledged, isFalse);
+    expect(order, ['seal:5']);
+    gate.complete();
+    await Future.wait([first, duplicate, last]);
+    expect(order, ['seal:5', 'deleted']);
+    await desktop.sendReceipt('same', 'deleted', at);
+    expect(receipts, [
+      (false, 'same', 'seal:5', at.microsecondsSinceEpoch),
+      (false, 'same', 'deleted', at.microsecondsSinceEpoch),
+    ]);
+    saveReceipt = (_, _, _) async {
+      throw const FileSystemException('未保存');
+    };
+    await expectLater(phone.sendReceipt('reverse', 'seal:60', at), blocked);
+    saveReceipt = null;
+    await phone.sendReceipt('reverse', 'seal:60', at);
+    expect(receipts.last, (
+      true,
+      'reverse',
+      'seal:60',
+      at.microsecondsSinceEpoch,
+    ));
+    await phone.stop();
+    await _until(() => !desktop.online);
+    expect(desktop.supportsActions, isFalse);
+    await phone.start();
+    await _until(() => desktop.online && phone.online);
+    expect(desktop.supportsActions && phone.supportsActions, isTrue);
+    await phone.sendReceipt('reverse', 'deleted', at);
+    expect(receipts.last.$3, 'deleted');
+  });
+
+  test('转阅后仅接受规范的 5 到 60 秒整数，拒绝无效或混淆操作', () async {
+    await pair();
+    for (final type in [
+      'seal',
+      'seal:',
+      'seal:0',
+      'seal:4',
+      'seal:61',
+      'seal:05',
+      'seal:1e1',
+      'seal:5.0',
+      'seal:+5',
+      'seal: 5',
+      'seal:5 ',
+      'delete',
+      'deleted:',
+    ]) {
+      await expectLater(phone.sendReceipt('k', type, at), blocked);
+    }
+    expect(receipts, isEmpty);
+    for (var n = 5; n <= 60; n++) {
+      await phone.sendReceipt('k', 'seal:$n', at);
+    }
+    expect(receipts, hasLength(56));
+    expect(phone.online && desktop.online, isTrue);
   });
 
   test('回执落库后才确认，可幂等重试，等待中不影响相同编号的消息 ACK', () async {
@@ -425,7 +549,7 @@ void main() {
     expect(receipts.last, (true, 'pending', 'read', at.microsecondsSinceEpoch));
   });
 
-  test('阅后图片仅保存在私有目录，文件时间与原文件名可还原', () async {
+  test('阅后图片仅保存在私有目录，文件时间可还原且不向对端暴露原文件名', () async {
     await pair();
     final source = await File(p.join(root.path, '照片.PNG')).writeAsBytes(png);
     await Future.wait([
@@ -437,7 +561,8 @@ void main() {
       (receivedPhone.single, 'phone', 60),
     ]) {
       expect(entry.burnSeconds, seconds);
-      expect(entry.name, '照片.PNG');
+      expect(entry.name, 'image.png');
+      expect(entry.video, isFalse);
       expect(entry.sentAt!.isAtSameMomentAs(at), isTrue);
       expect(p.dirname(entry.path!), p.join(root.path, folder, 'burn'));
       expect(p.basename(entry.path!), isNot(entry.name));
@@ -447,6 +572,7 @@ void main() {
     expect(await phone.inbox.exists(), isFalse);
     await desktop.sendFile('ordinary', source.path, sentAt: at);
     expect(p.dirname(receivedPhone.last.path!), phone.inbox.path);
+    expect(receivedPhone.last.name, '照片.PNG');
     expect(receivedPhone.last.sentAt!.isAtSameMomentAs(at), isTrue);
     expect(receivedPhone.last.burnSeconds, 0);
   });
@@ -494,6 +620,165 @@ void main() {
     expect(await private.list().length, 0);
     expect(receivedDesktop.single.text, '后续消息');
     expect(await desktop.inbox.exists(), isFalse);
+  });
+
+  // Header fixtures exercise transport and admission, not decoder support.
+  Uint8List videoBytes(String ext, {int size = 128}) {
+    final bytes = Uint8List(size);
+    if (ext == 'webm' || ext == 'mkv') {
+      final docType = ext == 'webm' ? 'webm' : 'matroska';
+      bytes.setAll(0, [
+        0x1a,
+        0x45,
+        0xdf,
+        0xa3,
+        0x83 + docType.length,
+        0x42,
+        0x82,
+        0x80 + docType.length,
+        ...ascii.encode(docType),
+      ]);
+    } else {
+      final brand = switch (ext) {
+        'mov' => 'qt  ',
+        'm4v' => 'M4V ',
+        _ => 'isom',
+      };
+      bytes.setAll(0, [
+        0,
+        0,
+        0,
+        24,
+        ...ascii.encode('ftyp$brand'),
+        0,
+        0,
+        0,
+        0,
+        ...ascii.encode('isommp42'),
+      ]);
+    }
+    return bytes;
+  }
+
+  test('双方协商私密视频，流式接收五种容器、匿名文件名和回复编号', () async {
+    await pair();
+    expect(desktop.supportsBurnVideo && phone.supportsBurnVideo, isTrue);
+    var index = 0;
+    for (final ext in ['mp4', 'mov', 'm4v', 'webm', 'mkv']) {
+      final bytes = videoBytes(ext, size: 333333);
+      final source = await File(p.join(root.path, '行程草稿.$ext'))
+          .writeAsBytes(bytes);
+      expect(await isBurnVideoFile(source.path), isTrue);
+      expect(await isBurnImageFile(source.path), isFalse);
+      final fromPhone = index++ % 2 == 0;
+      final sender = fromPhone ? phone : desktop;
+      final seconds = fromPhone ? 5 : 60;
+      await sender.sendFile(
+        'movie$index',
+        source.path,
+        video: true,
+        sentAt: at,
+        burnSeconds: seconds,
+        replyTo: 'earlier',
+      );
+      final got = (fromPhone ? receivedDesktop : receivedPhone).last;
+      expect(got.video, isTrue);
+      expect(got.burnSeconds, seconds);
+      expect(got.replyTo, 'earlier');
+      expect(got.name, 'video.$ext');
+      expect(got.sentAt!.isAtSameMomentAs(at), isTrue);
+      expect(got.size, bytes.length);
+      expect(
+        p.dirname(got.path!),
+        p.join(root.path, fromPhone ? 'pc' : 'phone', 'burn'),
+      );
+      expect(got.path, isNot(contains('行程草稿')));
+      expect(await File(got.path!).readAsBytes(), orderedEquals(bytes));
+    }
+    expect(await phone.inbox.exists(), isFalse);
+    expect(await desktop.inbox.exists(), isFalse);
+    final original = File(p.join(root.path, '行程草稿.mp4'));
+    await phone.sendFile('ordinary-video', original.path);
+    expect(receivedDesktop.last.name, '行程草稿.mp4');
+    expect(receivedDesktop.last.video, isFalse);
+    expect(receivedDesktop.last.burnSeconds, 0);
+    expect(p.dirname(receivedDesktop.last.path!), desktop.inbox.path);
+  });
+
+  test('不允许视频降级、改名冒充、超过 512 MiB 或伪装成私密图片', () async {
+    await pair();
+    final source = await File(p.join(root.path, '视频.mp4'))
+        .writeAsBytes(videoBytes('mp4'));
+    final mismatch = await File(p.join(root.path, '改名.mp4')).writeAsBytes(png);
+    expect(await isBurnVideoFile(mismatch.path), isFalse);
+    expect(await isBurnImageFile(mismatch.path, name: '照片.png'), isTrue);
+    expect(await isBurnVideoFile(source.path, name: '错误.webm'), isFalse);
+    await expectLater(
+      phone.sendFile('downgrade', source.path, video: true),
+      blocked,
+    );
+    await expectLater(
+      phone.sendFile('as-image', source.path, burnSeconds: 5),
+      blocked,
+    );
+    await expectLater(
+      phone.sendFile('wrong', mismatch.path, video: true, burnSeconds: 10),
+      blocked,
+    );
+    await expectLater(
+      phone.sendFile(
+        'pdf',
+        source.path,
+        name: '秘密.pdf',
+        video: true,
+        burnSeconds: 10,
+      ),
+      blocked,
+    );
+    final file = await source.open(mode: FileMode.append);
+    try {
+      await file.truncate(512 * 1024 * 1024);
+      expect(await isBurnVideoFile(source.path), isTrue);
+      await file.truncate(512 * 1024 * 1024 + 1);
+      expect(await isBurnVideoFile(source.path), isFalse);
+    } finally {
+      await file.close();
+    }
+    await expectLater(
+      phone.sendFile('oversize', source.path, video: true, burnSeconds: 60),
+      blocked,
+    );
+    expect(receivedDesktop, isEmpty);
+    expect(await desktop.inbox.exists(), isFalse);
+    expect(desktop.online, isTrue);
+  });
+
+  test('取消私密视频或接收记录未落库时不留下文件', () async {
+    await pair();
+    final source = await File(p.join(root.path, 'private.webm'))
+        .writeAsBytes(videoBytes('webm', size: 300000));
+    final folder = Directory(p.join(root.path, 'pc', 'burn'));
+    beforeSave = (_) async {
+      throw const FileSystemException('保存失败');
+    };
+    await expectLater(
+      phone.sendFile('save', source.path, video: true, burnSeconds: 10),
+      blocked,
+    );
+    expect(await folder.list().length, 0);
+    beforeSave = null;
+    sentProgress = (id, bytes, total) {
+      if (id == 'cancel-video' && bytes == 0) desktop.cancel(id);
+    };
+    await expectLater(
+      phone.sendFile('cancel-video', source.path, video: true, burnSeconds: 10),
+      blocked,
+    );
+    await phone.sendText('flush-video', '后续消息');
+    expect(await folder.list().length, 0);
+    expect(receivedDesktop.single.text, '后续消息');
+    expect(await desktop.inbox.exists(), isFalse);
+    expect(await source.exists(), isTrue);
   });
 
   test('ACK 等待接收回调，失败可重试，重复消息不再次落库', () async {

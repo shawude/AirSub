@@ -21,9 +21,13 @@ class _Incoming {
     this.writer,
     this.sentAt,
     this.burnSeconds,
+    this.replyTo,
+    this.video,
   );
   final DateTime? sentAt;
   final int burnSeconds;
+  final String? replyTo;
+  final bool video;
   final String id, name;
   final int size;
   final File part;
@@ -40,13 +44,25 @@ class _Incoming {
     int size,
     DateTime? sentAt,
     int burnSeconds,
+    String? replyTo,
+    bool video,
   ) async {
     await inbox.create(recursive: true);
     final file = File(p.join(inbox.path, '.airsub-${_random(18)}.part'));
     await file.create(exclusive: true);
     try {
       final writer = await file.open(mode: FileMode.writeOnly);
-      return _Incoming(id, name, size, file, writer, sentAt, burnSeconds);
+      return _Incoming(
+        id,
+        name,
+        size,
+        file,
+        writer,
+        sentAt,
+        burnSeconds,
+        replyTo,
+        video,
+      );
     } catch (_) {
       try {
         await file.delete();
@@ -61,8 +77,9 @@ class _Incoming {
     await writer.flush();
     await writer.close();
     closed = true;
-    if (burnSeconds != 0 && !await _imageSignature(part, name)) {
-      throw const FileSystemException('不是支持的图片');
+    if (burnSeconds != 0 &&
+        !await _privateMedia(part.path, name, video: video)) {
+      throw const FileSystemException('阅后媒体格式不匹配');
     }
     final base = p.basenameWithoutExtension(name);
     final ext = p.extension(name);
@@ -182,6 +199,7 @@ extension _Transfer on _Session {
     String text,
     DateTime sentAt,
     int burnSeconds,
+    String? replyTo,
   ) => _sending(id, (outbound) async {
     _checkBurn(burnSeconds);
     if (text.isEmpty || utf8.encode(jsonEncode(text)).length > _maxText) {
@@ -192,6 +210,7 @@ extension _Transfer on _Session {
       'op': burnSeconds == 0 ? 'text' : 'burnText',
       'id': id,
       'sentUs': sentAt.microsecondsSinceEpoch,
+      'replyTo': ?_replyId(id, replyTo),
       if (burnSeconds != 0) 'burnSeconds': burnSeconds,
       'text': text,
     });
@@ -203,22 +222,37 @@ extension _Transfer on _Session {
     String name,
     DateTime sentAt,
     int burnSeconds,
+    String? replyTo,
+    bool video,
   ) => _sending(id, (outbound) async {
     _checkBurn(burnSeconds);
-    if (burnSeconds != 0 && !await _imageSignature(file, name)) {
-      throw const LanException('阅后即焚仅支持文字和图片');
+    if (video && (burnSeconds == 0 || !_privateVideo)) {
+      throw const LanException('当前连接不支持阅后即焚视频');
     }
     final size = await file.length();
-    if (burnSeconds != 0 && size > _maxPrivateImage) {
-      throw const LanException('阅后即焚图片不能超过 32 MiB');
+    var wireName = _fileName(name);
+    if (burnSeconds != 0) {
+      final ext = p.extension(name).toLowerCase();
+      if (!_mediaAllowed(ext, size, video) ||
+          !await _privateMedia(file.path, name, video: video)) {
+        throw LanException(
+          video ? '请选择支持的视频，最大 512 MiB' : '请选择支持的图片，最大 32 MiB',
+        );
+      }
+      wireName = video ? 'video$ext' : 'image$ext';
     }
     if (outbound.result.isCompleted) return;
     await send({
-      'op': burnSeconds == 0 ? 'offer' : 'burnOffer',
+      'op': video
+          ? 'burnVideo'
+          : burnSeconds == 0
+          ? 'offer'
+          : 'burnOffer',
       'sentUs': sentAt.microsecondsSinceEpoch,
+      'replyTo': ?_replyId(id, replyTo),
       if (burnSeconds != 0) 'burnSeconds': burnSeconds,
       'id': id,
-      'name': _fileName(name),
+      'name': wireName,
       'size': size,
     });
     await outbound.accepted.future.timeout(const Duration(seconds: 30));
@@ -284,13 +318,17 @@ extension _Transfer on _Session {
       case 'offer':
       case 'burnText':
       case 'burnOffer':
+      case 'burnVideo':
         if (_in != null) throw _invalid;
-        final private = op == 'burnText' || op == 'burnOffer';
+        final video = op == 'burnVideo';
+        final private = video || op == 'burnText' || op == 'burnOffer';
         final seconds = record.containsKey('burnSeconds')
             ? record['burnSeconds']
             : 0;
         final at = _timeValue(record['sentUs']);
-        if (seconds is! int ||
+        final replyTo = _replyId(id, record['replyTo']);
+        if ((video && !_privateVideo) ||
+            seconds is! int ||
             (private
                 ? (!_privateMessages || !_validDuration(seconds) || at == null)
                 : seconds != 0)) {
@@ -304,27 +342,29 @@ extension _Transfer on _Session {
         if (op == 'text' || op == 'burnText') {
           final text = _field(record, 'text', max: _maxText);
           await _deliver(
-            LanMessage(id: id, text: text, sentAt: at, burnSeconds: seconds),
+            LanMessage(
+              id: id,
+              text: text,
+              sentAt: at,
+              burnSeconds: seconds,
+              replyTo: replyTo,
+            ),
           );
         } else {
           final size = record['size'];
           if (size is! int || size < 0) throw _invalid;
-          final name = _fileName(_field(record, 'name', max: 1024));
-          if (private && size > _maxPrivateImage) {
-            await send({
-              'op': 'failed',
-              'id': id,
-              'reason': '阅后即焚图片不能超过 32 MiB',
-            });
-            return;
-          }
-          if (private &&
-              (size == 0 ||
-                  !_imageExtensions.contains(
-                    p.extension(name).toLowerCase(),
-                  ))) {
-            await send({'op': 'failed', 'id': id, 'reason': '阅后即焚仅支持文字和图片'});
-            return;
+          var name = _fileName(_field(record, 'name', max: 1024));
+          if (private) {
+            final ext = p.extension(name).toLowerCase();
+            if (!_mediaAllowed(ext, size, video)) {
+              await send({
+                'op': 'failed',
+                'id': id,
+                'reason': video ? '不支持此视频或超过 512 MiB' : '不支持此图片或超过 32 MiB',
+              });
+              return;
+            }
+            name = video ? 'video$ext' : 'image$ext';
           }
           try {
             _in = await _Incoming.open(
@@ -334,6 +374,8 @@ extension _Transfer on _Session {
               size,
               at,
               seconds,
+              replyTo,
+              video,
             );
             owner.onProgress(id, 0, size);
             await send({'op': 'ready', 'id': id});
@@ -367,6 +409,8 @@ extension _Transfer on _Session {
                   : current.name,
               sentAt: current.sentAt,
               burnSeconds: current.burnSeconds,
+              replyTo: current.replyTo,
+              video: current.video,
               path: file.path,
               size: current.size,
             ),

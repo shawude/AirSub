@@ -214,7 +214,11 @@ class _PhotoStackState extends State<_PhotoStack> {
                   fit: StackFit.expand,
                   children: [
                     RepaintBoundary(
-                      child: _MediaPreview(path: entry.path!, video: false),
+                      child: _MediaPreview(
+                        path: entry.path!,
+                        video: false,
+                        album: true,
+                      ),
                     ),
                     if (visible &&
                         entry.unread &&

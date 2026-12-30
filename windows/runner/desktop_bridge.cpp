@@ -562,6 +562,15 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
     case WM_SHOWWINDOW:
     case WM_ENABLE:
     case WM_SIZE:
+      if (message == WM_SHOWWINDOW || message == WM_SIZE) {
+        const bool hidden = message == WM_SHOWWINDOW
+                                ? (!wparam || IsIconic(window_))
+                                : (wparam == SIZE_MINIMIZED || !IsWindowVisible(window_));
+        if (hidden != hidden_) {
+          hidden_ = hidden;
+          channel_.InvokeMethod("windowHidden", std::make_unique<Value>(hidden));
+        }
+      }
       // WM_SHOWWINDOW and WM_ACTIVATE can precede the final visibility and
       // focus state. Drop foreground immediately, recheck gains next turn.
       if ((message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) ||

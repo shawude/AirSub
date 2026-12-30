@@ -47,6 +47,7 @@ class DesktopBridge {
   UINT taskbar_created_;
   std::optional<DWORD> saved_affinity_;
   bool foreground_ = false;
+  bool hidden_ = false;
   bool tray_menu_open_ = false;
   bool tray_visible_ = false;
   std::optional<std::string> notification_peer_;

@@ -51,6 +51,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   bool get selecting => _selected.isNotEmpty || _drag != null;
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
   bool _secure = false;
+  bool _parked = false, _windowIdle = false;
+  Timer? _parkDelay;
   bool _changingChat = false;
   final _dismissFocus = FocusNode(skipTraversal: true);
   bool _drawerBusy = false;
@@ -108,6 +110,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       dismissKeyboard();
     };
     c.showingNewest = _showingNewest;
+    c.privateVisible = () =>
+        _secure || _disclosed.isNotEmpty || _loadingPrivate.isNotEmpty;
     scroll.addListener(_clearVisibleAlerts);
     c.onRemoving = (e, i) {
       _photoRows = null;
@@ -162,6 +166,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     }
     c.onNewEntry = (entries) {
+      if (_windowIdle) return;
       if (page == 0 &&
           !selecting &&
           !searching &&
@@ -181,6 +186,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           return null;
         }
         if (call.method == 'frameState') c.frame.update(call.arguments);
+        if (call.method == 'windowHidden') windowHidden(call.arguments == true);
         if (call.method == 'notificationReady') {
           await _takeNotification();
           return null;
@@ -405,6 +411,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     }
     c.canClearLocal = null;
     c.onLocalClear = null;
+    _parkDelay?.cancel();
+    c.privateVisible = null;
     c.showingNewest = null;
     c.onNotice = null;
     c.onNewEntry = null;
@@ -434,7 +442,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   }
 
   void notice(String label) {
-    if (!mounted) return;
+    if (!mounted || _parked) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
@@ -689,6 +697,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: c,
     builder: (context, _) {
+      if (_parked) return ColoredBox(color: context.paper);
       if ((_notificationTarget != null || c.alerts.has(c.chatKey)) &&
           ModalRoute.isCurrentOf(context) == true) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -899,7 +908,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
               closePanel();
             }
           },
-          child: body,
+          child: TickerMode(enabled: !_windowIdle, child: body),
         ),
       );
     },
@@ -1192,6 +1201,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             child: Image.asset(
               'assets/listener_${c.link.online ? 'online' : 'offline'}${context.dark ? '_dark' : ''}.png',
               fit: BoxFit.contain,
+              cacheWidth: _imageEdge(
+                c.desktop ? 300 : 240,
+                MediaQuery.devicePixelRatioOf(context),
+                ceiling: 990,
+              ),
               alignment: Alignment.bottomCenter,
               gaplessPlayback: true,
               key: ValueKey(c.link.online),

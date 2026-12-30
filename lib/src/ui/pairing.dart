@@ -165,7 +165,8 @@ extension _Pairing on _Home {
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: SizedBox(
-                height: math.min(148, bounds.maxHeight * .21),
+                width: math.min(148.0, bounds.maxHeight * .21) * .96,
+                height: math.min(148.0, bounds.maxHeight * .21),
                 child: listener(),
               ),
             ),

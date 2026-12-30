@@ -224,6 +224,7 @@ class TransferController extends ChangeNotifier {
   (String?, bool)? _requestedBackground;
   Future<void> _residentUpdates = Future.value();
   bool Function()? showingNewest;
+  bool Function()? privateVisible;
   late final alerts = MessageAlerts(
     visible: (key) =>
         !notifications ||

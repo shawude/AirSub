@@ -280,7 +280,9 @@ void main() {
         );
         expect(portraits, findsNWidgets(2));
         for (final img in t.widgetList<Image>(portraits)) {
-          expect(img.image, const AssetImage('assets/avatar.png'));
+          final provider = img.image as ResizeImage;
+          expect(provider.imageProvider, const AssetImage('assets/avatar.png'));
+          expect(provider.width, lessThan(500));
         }
         expect(t.takeException(), isNull);
         await t.pumpWidget(const SizedBox());

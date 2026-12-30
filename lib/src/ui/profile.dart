@@ -40,6 +40,11 @@ class ProfileAvatar extends StatelessWidget {
       ]),
       child: Image.asset(
         'assets/avatar.png',
+        cacheWidth: _imageEdge(
+          diameter,
+          MediaQuery.devicePixelRatioOf(context),
+          ceiling: 500,
+        ),
         width: diameter * .86,
         height: diameter * .86,
         filterQuality: FilterQuality.medium,

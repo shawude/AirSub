@@ -104,7 +104,7 @@ extension _Messages on _Home {
                   if (!c.desktop &&
                       c.art &&
                       MediaQuery.viewInsetsOf(context).bottom == 0)
-                    SizedBox(height: 152, child: listener())
+                    SizedBox(width: 146, height: 152, child: listener())
                   else
                     _pairSymbol(),
                   const SizedBox(height: 19),
@@ -144,6 +144,9 @@ extension _Messages on _Home {
         children: [
           ListView.builder(
             key: const PageStorageKey('conversation'),
+            scrollCacheExtent: c.desktop
+                ? const ScrollCacheExtent.pixels(132)
+                : null,
             controller: scroll,
             reverse: true,
             padding: EdgeInsets.fromLTRB(
@@ -646,6 +649,14 @@ extension _Messages on _Home {
     }
     if (!mounted || !c.messages.contains(m)) return;
     if (m.picture || m.video) {
+      final enlarged = m.picture
+          ? ResizeImage(
+              FileImage(File(m.path!)),
+              policy: ResizeImagePolicy.fit,
+              width: 3000,
+              height: 3000,
+            )
+          : null;
       await showDialog<void>(
         context: context,
         builder: (ctx) {
@@ -687,9 +698,8 @@ extension _Messages on _Home {
                             minScale: .5,
                             maxScale: 5,
                             child: Center(
-                              child: Image.file(
-                                File(m.path!),
-                                cacheWidth: 3000,
+                              child: Image(
+                                image: enlarged!,
                                 errorBuilder: (_, _, _) =>
                                     const Text('无法预览这张图片'),
                               ),
@@ -703,6 +713,7 @@ extension _Messages on _Home {
         },
       );
       _viewRoutes.remove(m);
+      if (enlarged != null) await enlarged.evict();
       return;
     }
     final extension = p.extension(m.fileName!).toLowerCase();

@@ -8,9 +8,10 @@ class _MediaPreview extends StatefulWidget {
     required this.path,
     required this.video,
     this.bubble = false,
+    this.album = false,
   });
   final String path;
-  final bool video, bubble;
+  final bool video, bubble, album;
 
   @override
   State<_MediaPreview> createState() => _MediaPreviewState();
@@ -21,9 +22,19 @@ class _MediaPreviewState extends State<_MediaPreview> {
   ui.Image? _image;
   bool _failed = false;
 
+  int _edge = 0;
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_edge != 0) return;
+    _edge = _imageEdge(
+      widget.bubble
+          ? 338
+          : widget.album
+          ? 218
+          : 78,
+      MediaQuery.devicePixelRatioOf(context),
+    );
     if (widget.video) {
       final task = _videos?.then((_) => _load()) ?? _load();
       _videos = task;
@@ -58,7 +69,7 @@ class _MediaPreviewState extends State<_MediaPreview> {
       descriptor = await ui.ImageDescriptor.encoded(buffer);
       final w = descriptor.width, h = descriptor.height;
       if (!mounted || w < 1 || h < 1 || w * h > 120000000) return;
-      final longest = widget.bubble ? 1024 : 384;
+      final longest = _edge;
       codec = await descriptor.instantiateCodec(
         targetWidth: w > h ? math.min(longest, w) : null,
         targetHeight: h >= w ? math.min(longest, h) : null,

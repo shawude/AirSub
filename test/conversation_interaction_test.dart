@@ -468,6 +468,20 @@ void main() {
       expect(find.text('工作文档.txt'), findsOneWidget);
       expect(pc.messages, hasLength(2));
       expect(pc.showingNewest!(), isTrue);
+      await t.enterText(find.byType(TextField), '收起托盘保留输入');
+      await signal('windowHidden', true);
+      expect(find.byKey(const ValueKey('composer-panel')), findsOneWidget);
+      await t.pump(const Duration(seconds: 27));
+      await t.pump();
+      expect(find.byKey(const ValueKey('composer-panel')), findsNothing);
+      expect(pc.link.online, isTrue);
+      await signal('windowHidden', false);
+      expect(find.text('工作文档.txt'), findsOneWidget);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        '收起托盘保留输入',
+      );
+      expect(find.byKey(const ValueKey('composer-panel')), findsOneWidget);
       await t.tap(find.text('剪贴板'));
       await _advance(t);
       expect(pc.showingNewest!(), isFalse);

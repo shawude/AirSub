@@ -44,6 +44,7 @@ part 'expiry_motion.dart';
 part 'messages.dart';
 part 'attachments.dart';
 part 'media.dart';
+part 'memory.dart';
 part 'file_symbol.dart';
 part 'photo_stack.dart';
 
@@ -163,6 +164,9 @@ class _AirSubAppState extends State<AirSubApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.autoStart && widget.controller.desktop) {
+      _ImageBudget.apply(parked: false);
+    }
     if (widget.autoStart) unawaited(PlatformBridge.setTitleBar(dark));
     progress.addStatusListener((s) {
       if (s != AnimationStatus.completed || !mounted) return;
@@ -194,11 +198,17 @@ class _AirSubAppState extends State<AirSubApp>
     if (boundary != null &&
         box != null &&
         nextDark != dark &&
+        widget.controller.privateVisible?.call() != true &&
         !MediaQuery.disableAnimationsOf(from)) {
       center = box.localToGlobal(box.size.center(Offset.zero));
       try {
+        final area = boundary.size.width * boundary.size.height;
+        final limit = math.sqrt(2400000 / math.max(1.0, area));
         frame = await boundary.toImage(
-          pixelRatio: math.min(1.5, View.of(from).devicePixelRatio),
+          pixelRatio: math.min(
+            limit,
+            math.min(1.5, View.of(from).devicePixelRatio),
+          ),
         );
       } catch (_) {
         frame = null;

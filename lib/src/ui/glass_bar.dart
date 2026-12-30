@@ -31,7 +31,6 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     Icons.content_paste_rounded,
     Icons.star_rounded,
   ];
-  static const _labels = ['互传', '文件', '剪贴板', '收藏'];
   late final _position = AnimationController.unbounded(
     vsync: this,
     value: widget.index.toDouble(),
@@ -327,7 +326,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
               builder: (_, chosen, _) => Semantics(
                 button: true,
                 selected: chosen,
-                label: _labels[i],
+                label: _phoneTabLabels[i],
                 onTap: () {
                   _lift();
                   _select(i);
@@ -348,7 +347,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            _labels[i],
+                            _phoneTabLabels[i],
                             maxLines: 1,
                             textScaler: scaler,
                             style: TextStyle(

@@ -60,6 +60,29 @@ void main() {
           await tester.dragFrom(start, end - start);
           await tester.pumpAndSettle();
           expect(find.text('还没有收藏消息'), findsOneWidget);
+          await tester.tap(find.text('同频'));
+          await tester.pumpAndSettle();
+          expect(find.text('连接电脑'), findsOneWidget);
+
+          controller.floating = false;
+          await tester.pumpWidget(
+            AirSubApp(
+              key: UniqueKey(),
+              controller: controller,
+              autoStart: false,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final firstTab = find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text('同频'),
+          );
+          expect(firstTab, findsOneWidget);
+          await tester.tap(find.text('文件'));
+          await tester.pumpAndSettle();
+          await tester.tap(firstTab);
+          await tester.pumpAndSettle();
+          expect(find.text('连接电脑'), findsOneWidget);
           await tester.tap(find.text('文件'));
           await tester.pumpAndSettle();
         }

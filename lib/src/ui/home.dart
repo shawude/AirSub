@@ -1,5 +1,7 @@
 part of 'app.dart';
 
+const _phoneTabLabels = ['同频', '文件', '剪贴板', '收藏'];
+
 const _tabs = [
   ('设备列表', Icons.devices_outlined),
   ('全部文件', Icons.folder_outlined),
@@ -684,7 +686,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                                 _tabs[i].$2,
                                 color: context.contrasting,
                               ),
-                              label: ['互传', '文件', '剪贴板', '收藏'][i],
+                              label: _phoneTabLabels[i],
                             ),
                         ],
                       ),

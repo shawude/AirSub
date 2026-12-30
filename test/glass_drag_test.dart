@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  const labels = ['互传', '文件', '剪贴板', '收藏'];
+  const labels = ['同频', '文件', '剪贴板', '收藏'];
   const selected = [
     Icons.chat_bubble_rounded,
     Icons.folder_rounded,
@@ -89,7 +89,7 @@ void main() {
       final plain = await pixels();
       await configure();
       expect(events, ['listen']);
-      final glyph = tester.widget<Text>(find.text('互传'));
+      final glyph = tester.widget<Text>(find.text('同频'));
       await sample(1);
       final positive = await pixels();
       await sample(-1);
@@ -101,7 +101,7 @@ void main() {
         }
       }
       expect(changed, greaterThan(20));
-      expect(tester.widget<Text>(find.text('互传')), same(glyph));
+      expect(tester.widget<Text>(find.text('同频')), same(glyph));
       await configure(tilt: false);
       expect(events, ['listen', 'cancel']);
       await sample(1);
@@ -182,7 +182,7 @@ void main() {
     (tester) async {
       final taps = <int>[];
       await show(tester, taps, liquid: false);
-      final center = tester.getCenter(find.text('互传'));
+      final center = tester.getCenter(find.text('同频'));
       final finger = await tester.startGesture(center);
       await tester.pumpAndSettle();
       final glyphs = [
@@ -217,7 +217,7 @@ void main() {
     final taps = <int>[];
     var ancestorDrags = 0;
     await show(tester, taps, ancestorDrag: () => ancestorDrags++);
-    final finger = await tester.startGesture(tester.getCenter(find.text('互传')));
+    final finger = await tester.startGesture(tester.getCenter(find.text('同频')));
     await tester.pumpAndSettle();
     await finger.moveBy(const Offset(32, 0));
     await tester.pump(frame);

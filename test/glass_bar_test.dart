@@ -65,7 +65,7 @@ void main() {
         final layers = tester.widget<Stack>(track).children;
         expect(layers.last, isA<Padding>());
         final foreground = find.byWidget(layers.last);
-        for (final name in ['互传', '文件', '剪贴板', '收藏']) {
+        for (final name in ['同频', '文件', '剪贴板', '收藏']) {
           expect(
             find.descendant(of: foreground, matching: find.text(name)),
             findsOneWidget,
@@ -84,7 +84,7 @@ void main() {
       }
 
       final touch = await tester.startGesture(
-        tester.getCenter(find.text('互传')),
+        tester.getCenter(find.text('同频')),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));

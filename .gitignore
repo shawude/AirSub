@@ -36,6 +36,13 @@ android/app/profile/
 .env.*
 *.db
 *.db-*
+*.vault
+*.vault.*
+*.sealed.*
+*.key.*.tmp
+vault.lock
+/burn/
+/partial/
 *.part
 /outbox/
 /link/

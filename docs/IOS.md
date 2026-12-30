@@ -53,6 +53,7 @@ Write-Output 'IPA 校验通过'
 | 现象 | 检查位置 |
 | --- | --- |
 | GitHub 上没有 **Run workflow** | 打开对应工作流页面，确认 Actions 已启用、默认分支含工作流文件且账号有写入权限 |
+| 修复已推送，任务仍报同一个错误 | [重新运行旧任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)会使用原提交。要使用修复后的代码，请在工作流首页选择 `main` 并点 **Run workflow**，核对新记录的提交号 |
 | GitHub 下载项已过期 | 再次手动构建，并在 1 天内下载 |
 | Codemagic 看不到 `ios-unsigned` | 核对授权的仓库、分支和根目录的 `codemagic.yaml`，确保使用 YAML 配置 |
 | 找不到可用的模拟器 | 检查 macOS 构建机的 Xcode 和 iOS Simulator 运行时 |

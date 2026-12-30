@@ -214,6 +214,7 @@ DesktopBridge::DesktopBridge(HWND window, HWND view, flutter::BinaryMessenger* m
             {Value("pressed"), Value(down)}};
         channel_.InvokeMethod("frameState", std::make_unique<Value>(state));
       }),
+      notices_(window),
       taskbar_created_(RegisterWindowMessageW(L"TaskbarCreated")) {
   channel_.SetMethodCallHandler(
       [this](const flutter::MethodCall<Value>& call, Reply reply) {
@@ -497,12 +498,20 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
       reply->Success(Value(true));
     }
   } else if (method == "notify") {
-    reply->Success(Value(Notify(text("title"), text("body"),
-                                Field<std::string>(args, "peer"),
-                                Field<bool>(args, "quiet"),
-                                Field<int32_t>(args, "count"))));
+    const SystemNotices::Message notice{text("title"), text("body"),
+                                      Field<std::string>(args, "peer"),
+                                      Field<bool>(args, "quiet"),
+                                      Field<int32_t>(args, "count")};
+    const bool published = notices_.Show(notice) ||
+        Notify(notice.title, notice.body, notice.peer, notice.quiet, notice.count);
+    reply->Success(Value(published));
   } else if (method == "dismissNotification" ||
              method == "dismissAllNotifications") {
+    if (method == "dismissAllNotifications") {
+      notices_.Clear();
+    } else {
+      notices_.Remove(Field<std::string>(args, "peer"));
+    }
     if (method == "dismissAllNotifications" ||
         notification_peer_ == Field<std::string>(args, "peer")) {
       DismissNotice();
@@ -588,6 +597,20 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
       auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
       const auto dpi = static_cast<int>(GetDpiForWindow(window_));
       limits->ptMinTrackSize = {MulDiv(355, dpi, 96), MulDiv(418, dpi, 96)};
+      return 0;
+    }
+    case SystemNotices::kActivated:
+    case SystemNotices::kDismissed:
+    case SystemNotices::kFailed: {
+      auto item = notices_.Take(wparam);
+      if (!item) return 0;
+      if (message == SystemNotices::kFailed) {
+        Notify(item->title, item->body, item->peer, item->quiet, item->count);
+      } else if (message == SystemNotices::kActivated) {
+        ShowWindowAgain();
+        channel_.InvokeMethod("openNotification",
+                              std::make_unique<Value>(item->peer));
+      }
       return 0;
     }
     case kTrayCallback:

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "window_chrome.h"
+#include "system_notices.h"
 
 // Owned by FlutterWindow. All Dart replies are sent on the platform thread.
 class DesktopBridge {
@@ -44,6 +45,7 @@ class DesktopBridge {
   HWND window_;
   flutter::MethodChannel<Value> channel_;
   WindowChrome chrome_;
+  SystemNotices notices_;
   UINT taskbar_created_;
   std::optional<DWORD> saved_affinity_;
   bool foreground_ = false;

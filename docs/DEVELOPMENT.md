@@ -150,6 +150,25 @@ python -B tool/packages.py --check
 | `events.log` | 与本机相同的 JSON Lines 格式。每行必含 ISO 8601 时间 `at`、级别 `level`（`info`、`warning`、`error`）、进程 `process`（`app`、`tray`）、事件 `event` 和结果 `code`。可选整数为 `osCode`、`count`、`elapsedMs` |
 | `report.log` | 中文概览和逐条日志。每条按时间、级别、进程、事件、结果、附加数值排列 |
 
+## 群聊实现与联测
+
+私聊维持原来的单选会话。群聊和名单同步复用 TCP 47871，TLS 通过 ALPN 选择 `airsub-member/1` 或 `airsub-roster/1`。原私聊不协商这两个协议。已配对的两端在通过认证后更新对方的群聊证书指纹。旧配对重连一次即可补全这个字段。
+
+- [名单与成员](../lib/src/network/groups.dart)将名单版本、每条成员连接的独立随机凭据、退群标记和待同步变更一起写入设备保险库。群主给每台设备下发与它有关的连接凭据。其他设备的私聊配对材料不会进入群名单。
+- [群聊连接](../lib/src/network/group_transport.dart)按成员编号确定连接方向，发起端核对目标证书，接收端验证随机挑战。接收端根据已认证的连接识别群聊和发言成员。两名成员可在群主离线时自行重连。文件复用现有分帧、落盘确认和断点机制，断点按群内连接隔离。
+- [会话与队列](../lib/src/session/groups.dart)按群和收件人分别发送。每条消息保存发件人、发送时的收件人及其状态。重试跳过已送达或离群的成员。重新入群会分配新编号。阅后即焚、转为阅后消息和双方删除仅限私聊。
+
+在项目根目录运行以下测试。回环使用独立的数据目录和端口，覆盖群主离线、重启、成员变更、队列、回执及三个目标平台的组件交互。
+
+```sh
+flutter test --no-pub --concurrency=1 test/network/group_link_test.dart test/session/group_chat_test.dart test/ui/group_chat_ui_test.dart test/data/message_alerts_test.dart
+dart tool/group_mesh_check.dart 8
+```
+
+[群聊回环检查](../tool/group_mesh_check.dart)接受 3～32 台设备。所有成员先互发一次，群主离线后其余成员再互发一次，核对每条消息的会话、发送人、接收人和正文。32 台设备对应 496 条连接，前后两轮共 992 + 930 次投递。
+
+跨设备验收时，将群主与另外两台设备分别配对，后两台互不配对。在群聊页确认三台在线，退出群主应用并重启一名成员，验证剩余两端互发文字和附件。再恢复群主，检查离线补发、已读数、文件内容和私聊记录。切换网络后再验证地址更新。回环测试无法覆盖 Wi-Fi 隔离策略和移动系统挂起。
+
 ## 按改动选择验证
 
 [配对与项目回归](../.github/workflows/checks.yml)在主分支推送和拉取请求时自动运行，也可手动触发。它检查格式、静态分析、Flutter 全量测试、托盘回环和各平台打包工具，不上传安装包。iOS 原生编译及模拟器测试仍由 [iOS 完整构建](IOS.md) 执行。

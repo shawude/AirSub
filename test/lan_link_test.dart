@@ -38,6 +38,7 @@ void main() {
     int? port,
     Uint8List? avatar,
     bool withReceipts = true,
+    bool broadcast = true,
   }) {
     final home = Directory(
       p.join(root.path, directory ?? (host ? 'pc' : 'phone')),
@@ -53,6 +54,7 @@ void main() {
             }
           : null,
       loopbackOnly: true,
+      broadcastDiscovery: broadcast,
       port: port ?? (host ? 0 : desktop.port),
       name: host ? '我的电脑' : '我的手机',
       home: home,
@@ -106,6 +108,37 @@ void main() {
     await phone.stop();
     await desktop.stop();
     await root.delete(recursive: true);
+  });
+
+  test('不启用广播仍支持扫码和保存配对后的自动重连', () async {
+    await phone.stop();
+    phone = makeLink(false, broadcast: false);
+    await phone.start();
+    phone.discover();
+    expect(phone.discoveryReady, isFalse);
+    expect(phone.devices, isEmpty);
+    await phone.connectQr(desktop.pairingQr!);
+    await _until(() => desktop.qrRequest);
+    await desktop.confirm();
+    await _until(() => phone.online && desktop.online);
+    final pairedKey = phone.peerKey;
+    await phone.stop();
+    await _until(() => !desktop.online);
+    phone = makeLink(false, broadcast: false);
+    await phone.start();
+    await _until(() => phone.online && desktop.online);
+    expect(phone.peerKey, pairedKey);
+    expect(phone.discoveryReady, isFalse);
+    expect(phone.devices, isEmpty);
+  });
+
+  test('不启用广播的手动配对仍需双向核对', () async {
+    await phone.stop();
+    phone = makeLink(false, broadcast: false);
+    await phone.start();
+    await pair();
+    expect(phone.discoveryReady, isFalse);
+    expect(phone.paired, isTrue);
   });
 
   test('仅通过本机 UDP 回环发现在线电脑，不触碰外部网络', () async {

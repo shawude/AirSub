@@ -62,7 +62,8 @@ extension Palette on BuildContext {
   bool get compact {
     final size = MediaQuery.sizeOf(this);
     return size.width < 730 ||
-        (Theme.of(this).platform == TargetPlatform.android &&
+        ((Theme.of(this).platform == TargetPlatform.android ||
+                Theme.of(this).platform == TargetPlatform.iOS) &&
             size.shortestSide < 530);
   }
 }

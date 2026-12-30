@@ -31,8 +31,10 @@ class TransferController extends ChangeNotifier {
     this.vault,
     this.testPort,
     this.loopback = false,
-  });
-  final bool desktop, loopback;
+    bool? ios,
+  }) : ios = !desktop && (ios ?? Platform.isIOS);
+  final bool desktop, loopback, ios;
+  bool get supportsResident => !desktop && !ios;
   final int? testPort;
   final Directory home, inbox;
   final Library library;
@@ -301,7 +303,9 @@ class TransferController extends ChangeNotifier {
     notificationPreview = profile['notificationPreview'] == true;
     askedForBackground = profile['askedForBackground'] == true;
     keepConnected =
-        !desktop && askedForBackground && profile['keepConnected'] == true;
+        supportsResident &&
+        askedForBackground &&
+        profile['keepConnected'] == true;
     ctrlEnter = profile['ctrlEnter'] == true;
     _chatKey = profile['activePeer'] as String?;
     final drafts = profile['drafts'];
@@ -330,6 +334,7 @@ class TransferController extends ChangeNotifier {
       inbox: inbox,
       loopbackOnly: loopback,
       interfaces: PlatformBridge.lanInterfaces,
+      broadcastDiscovery: !ios,
       port: testPort ?? 47871,
       onChanged: _changed,
       onMessage: _receive,

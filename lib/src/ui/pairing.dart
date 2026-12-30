@@ -37,9 +37,9 @@ extension _Pairing on _Home {
         await _scan();
       }
     } on PlatformException catch (e) {
-      notice(e.message ?? '无法使用相机，可从附近的电脑中选择');
+      notice(e.message ?? '无法使用相机，可手动输入电脑地址');
     } on MissingPluginException {
-      notice('此设备无法扫码，请选择附近的电脑');
+      notice('此设备无法扫码，请手动输入电脑地址');
     } finally {
       _scanning = false;
     }
@@ -57,7 +57,12 @@ extension _Pairing on _Home {
             controller: address,
             decoration: const InputDecoration(hintText: '电脑的 IPv4 地址'),
             textInputAction: TextInputAction.go,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            // iOS decimal pads localize the separator and may allow only one dot.
+            keyboardType: c.ios
+                ? TextInputType.url
+                : const TextInputType.numberWithOptions(decimal: true),
+            autocorrect: false,
+            enableSuggestions: false,
             onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
         ),
@@ -201,7 +206,7 @@ extension _Pairing on _Home {
             const SizedBox(height: 10),
             _pairHint(
               c.paused
-                  ? '重新启用后可发现附近设备'
+                  ? (link.broadcastDiscovery ? '重新启用后可发现附近设备' : '重新启用后可连接电脑')
                   : c.starting
                   ? '正在准备局域网连接'
                   : waiting && !c.desktop && link.peerName == null
@@ -254,8 +259,22 @@ extension _Pairing on _Home {
                 ),
               ),
             ),
-            const SizedBox(height: 18),
-            _nearby(),
+            const SizedBox(height: 12),
+            if (link.broadcastDiscovery)
+              _nearby()
+            else ...[
+              TextButton.icon(
+                onPressed: _manualAddress,
+                icon: const Icon(Icons.keyboard_rounded, size: 20),
+                label: const Text('手动输入地址'),
+                style: TextButton.styleFrom(foregroundColor: context.muted),
+              ),
+              if (error != null && error.isNotEmpty)
+                TextButton(
+                  onPressed: () => PlatformBridge.call('appPermissions'),
+                  child: const Text('检查局域网权限'),
+                ),
+            ],
           ],
           if (error != null && error.isNotEmpty && !c.paused && !waiting)
             Padding(

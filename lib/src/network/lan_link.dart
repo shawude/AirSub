@@ -85,6 +85,7 @@ class LanLink {
     this.onReceipt,
     Uint8List? avatar,
     this.loopbackOnly = false,
+    this.broadcastDiscovery = true,
     this.interfaces,
     this._port = 47871,
   }) : _name = _displayName(name),
@@ -94,6 +95,8 @@ class LanLink {
 
   final bool host;
   final bool loopbackOnly;
+  // Direct pairing and pinned reconnection do not require UDP broadcast.
+  final bool broadcastDiscovery;
   final Future<List<LanInterface>?> Function()? interfaces;
   final Directory inbox;
   final void Function() onChanged;
@@ -275,7 +278,7 @@ class LanLink {
           },
         );
       }
-      await _initDiscovery(epoch);
+      if (broadcastDiscovery) await _initDiscovery(epoch);
       if (epoch != _epoch) return;
       _ready = true;
       _renewTicket();
@@ -303,7 +306,11 @@ class LanLink {
   }
 
   void discover() {
-    if (running && !online && !connecting && !discoveryReady) {
+    if (broadcastDiscovery &&
+        running &&
+        !online &&
+        !connecting &&
+        !discoveryReady) {
       unawaited(_initDiscovery(_epoch));
     }
     _probe();

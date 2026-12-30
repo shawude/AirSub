@@ -172,7 +172,7 @@ extension _Discovery on LanLink {
     // A TCP port allocated by the OS is not necessarily available for UDP.
     // Reserve UDP first when the caller requested a dynamic local test port.
     // The normal fixed LAN endpoint never silently changes its port.
-    if (loopbackOnly && _port == 0) {
+    if (broadcastDiscovery && loopbackOnly && _port == 0) {
       for (int attempt = 0; attempt < 4 && epoch == _epoch; attempt++) {
         RawDatagramSocket? socket;
         try {

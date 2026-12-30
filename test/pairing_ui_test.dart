@@ -43,6 +43,66 @@ void main() {
     }
   });
 
+  testWidgets('iPhone 和 iPad 以扫码和手动地址配对，不显示 Android 常驻或广播状态', (t) async {
+    final dir = Directory.systemTemp.createTempSync('airsub-direct-');
+    late TransferController c;
+    await t.runAsync(() async {
+      c = TransferController(
+        desktop: false,
+        ios: true,
+        loopback: true,
+        home: dir,
+        inbox: dir,
+        library: await Library.open(dir),
+      );
+      await c.init();
+      await c.start();
+      await c.chooseBackground(true);
+    });
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.runAsync(() async {
+        await c.shutdown();
+        await dir.delete(recursive: true);
+      });
+    });
+    expect(c.link.running, isTrue);
+    expect(c.link.discoveryReady, isFalse);
+    expect(c.keepConnected, isFalse);
+    for (final size in const [
+      Size(375, 667),
+      Size(844, 390),
+      Size(834, 1194),
+      Size(393, 852),
+    ]) {
+      t.view.physicalSize = size;
+      await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('扫码配对'), findsOneWidget);
+      expect(find.text('手动输入地址'), findsOneWidget);
+      expect(find.text('附近的电脑'), findsNothing);
+      expect(find.textContaining('自动发现暂不可用'), findsNothing);
+    }
+    await t.tap(find.text('手动输入地址'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextField>(find.byType(TextField)).keyboardType,
+      TextInputType.url,
+    );
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('更多'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('设置'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('keep-connected')), findsNothing);
+    expect(find.text('系统通知设置'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('电脑二维码、手机发现、扫码取消和一次确认', (t) async {
     final temp = Directory.systemTemp.createTempSync('airsub-pairing-');
     late TransferController pc, phone;

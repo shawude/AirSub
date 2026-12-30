@@ -51,7 +51,7 @@ class _PreferenceForm {
       useTilt: tilt,
       customTitleBar: customBar,
     );
-    if (!c.desktop && c.keepConnected != keepConnected) {
+    if (c.supportsResident && c.keepConnected != keepConnected) {
       await c.chooseBackground(keepConnected);
     }
     if (c.burnDuration != seconds) await c.setDuration(seconds);
@@ -174,7 +174,11 @@ class _PreferenceForm {
             '系统通知',
             notifications,
             (v) => notifications = v,
-            detail: c.desktop ? '查看当前聊天时静音，关闭窗口后保留托盘提醒' : '当前聊天静音，连续消息合并提醒',
+            detail: c.desktop
+                ? '查看当前聊天时静音，关闭窗口后保留托盘提醒'
+                : c.ios
+                ? '仅在应用运行并收到消息时提醒，回到前台会自动重连'
+                : '当前聊天静音，连续消息合并提醒',
           ),
           toggle(
             '通知预览',
@@ -183,7 +187,7 @@ class _PreferenceForm {
             enabled: notifications,
             detail: '显示文字或文件名，阅后消息始终隐藏内容',
           ),
-          if (!c.desktop) ...[
+          if (c.supportsResident)
             toggle(
               '后台保持连接',
               keepConnected,
@@ -193,15 +197,14 @@ class _PreferenceForm {
                   ? '常驻中，可从通知栏关闭'
                   : '配对后保留静音通知，可能增加耗电',
             ),
-            if (Platform.isAndroid)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => PlatformBridge.call('notificationSettings'),
-                  child: const Text('系统通知设置'),
-                ),
+          if (Platform.isAndroid || c.ios)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => PlatformBridge.call('notificationSettings'),
+                child: const Text('系统通知设置'),
               ),
-          ],
+            ),
         ]),
         const SizedBox(height: 16),
         group('聊天', [

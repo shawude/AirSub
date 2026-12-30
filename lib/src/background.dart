@@ -2,7 +2,11 @@ part of 'controller.dart';
 
 extension BackgroundConnection on TransferController {
   bool get canKeepSession =>
-      !desktop && keepConnected && !paused && link.paired && link.running;
+      supportsResident &&
+      keepConnected &&
+      !paused &&
+      link.paired &&
+      link.running;
 
   /// A yes/no decision is remembered even on first launch without a pairing.
   /// Service startup is deferred until the local network actually runs.
@@ -10,7 +14,7 @@ extension BackgroundConnection on TransferController {
     bool value, {
     bool requestPermission = true,
   }) async {
-    if (desktop || _closed) return;
+    if (!supportsResident || _closed) return;
     if (value && requestPermission && Platform.isAndroid && !loopback) {
       try {
         value = await PlatformBridge.accepted('requestPermission');

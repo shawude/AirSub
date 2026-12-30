@@ -10,6 +10,7 @@ class _PreferenceForm {
       ctrlEnter = controller.ctrlEnter,
       notifications = controller.notifications,
       notificationPreview = controller.notificationPreview,
+      keepConnected = controller.keepConnected,
       floating = controller.floating,
       blur = controller.blur,
       glass = controller.liquid,
@@ -27,6 +28,7 @@ class _PreferenceForm {
       ctrlEnter,
       notifications,
       notificationPreview,
+      keepConnected,
       floating,
       blur,
       glass,
@@ -49,6 +51,9 @@ class _PreferenceForm {
       useTilt: tilt,
       customTitleBar: customBar,
     );
+    if (!c.desktop && c.keepConnected != keepConnected) {
+      await c.chooseBackground(keepConnected);
+    }
     if (c.burnDuration != seconds) await c.setDuration(seconds);
     if (c.clearEveryDays != clearDays) await c.setClearInterval(clearDays);
   }
@@ -169,9 +174,7 @@ class _PreferenceForm {
             '系统通知',
             notifications,
             (v) => notifications = v,
-            detail: c.desktop
-                ? '查看当前聊天时静音，关闭窗口后保留托盘提醒'
-                : '查看当前聊天时静音，后台连接暂停后可重连补收',
+            detail: c.desktop ? '查看当前聊天时静音，关闭窗口后保留托盘提醒' : '当前聊天静音，连续消息合并提醒',
           ),
           toggle(
             '通知预览',
@@ -180,6 +183,25 @@ class _PreferenceForm {
             enabled: notifications,
             detail: '显示文字或文件名，阅后消息始终隐藏内容',
           ),
+          if (!c.desktop) ...[
+            toggle(
+              '后台保持连接',
+              keepConnected,
+              (v) => keepConnected = v,
+              key: const ValueKey('keep-connected'),
+              detail: keepConnected && c.residentActive
+                  ? '常驻中，可从通知栏关闭'
+                  : '配对后保留静音通知，可能增加耗电',
+            ),
+            if (Platform.isAndroid)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => PlatformBridge.call('notificationSettings'),
+                  child: const Text('系统通知设置'),
+                ),
+              ),
+          ],
         ]),
         const SizedBox(height: 16),
         group('聊天', [

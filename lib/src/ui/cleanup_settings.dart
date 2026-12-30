@@ -58,6 +58,11 @@ class _CleanupPickerState extends State<_CleanupPicker> {
                       key: ValueKey('cleanup-option-$n'),
                       selected: _choice == n,
                       showCheckmark: false,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 5,
+                      ),
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
                       label: Text(
                         n == 0
                             ? '关闭'

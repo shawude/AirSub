@@ -51,6 +51,25 @@ void main() {
     return file.writeAsString('test attachment');
   }
 
+  test('安卓常驻需要显式选择，记住拒绝和后续开启，未配对时不请求常驻', () async {
+    client = await open();
+    expect(client.askedForBackground, isFalse);
+    expect(client.keepConnected, isFalse);
+    await client.chooseBackground(false);
+    await client.shutdown();
+    client = await open();
+    expect(client.askedForBackground, isTrue);
+    expect(client.keepConnected, isFalse);
+    await client.chooseBackground(true);
+    expect(client.canKeepSession, isFalse);
+    await client.shutdown();
+    client = await open();
+    expect(client.keepConnected, isTrue);
+    expect(client.canKeepSession, isFalse);
+    await client.chooseBackground(false);
+    expect(client.keepConnected, isFalse);
+  });
+
   test('默认关闭，7、10、20 天和自定义周期保留到期日，关闭后不再自动清空', () async {
     client = await open();
     expect(client.clearEveryDays, 0);

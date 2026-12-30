@@ -176,6 +176,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_globalKeys);
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'residentStopped') {
+          await c.chooseBackground(false);
+          return null;
+        }
         if (call.method == 'frameState') c.frame.update(call.arguments);
         if (call.method == 'notificationReady') {
           await _takeNotification();
@@ -204,6 +208,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         return null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _askForBackground();
+        if (!mounted) return;
         await c.start();
         if (mounted && Platform.isAndroid) {
           await _takeNotification();
@@ -378,6 +384,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       unawaited(c.checkRetention());
       if (Platform.isAndroid) {
         unawaited(c.resumeIfAllowed());
+        unawaited(c.syncBackground(force: true));
         unawaited(shared());
       }
       c.link.discover();
@@ -878,9 +885,19 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
           const SingleActivator(LogicalKeyboardKey.escape): closePanel,
         },
         child: PopScope(
-          canPop: page == 0 && !searching && !selecting,
+          canPop: page == 0 && !searching && !selecting && !c.residentActive,
           onPopInvokedWithResult: (ok, _) {
-            if (!ok) closePanel();
+            if (ok) return;
+            if (c.residentActive &&
+                !selecting &&
+                !searching &&
+                page == 0 &&
+                scaffold.currentState?.isDrawerOpen != true) {
+              dismissKeyboard();
+              unawaited(PlatformBridge.call('moveToBackground'));
+            } else {
+              closePanel();
+            }
           },
           child: body,
         ),

@@ -19,6 +19,7 @@ import 'network/lan_link.dart';
 part 'ephemeral.dart';
 part 'outbox.dart';
 part 'retention.dart';
+part 'background.dart';
 part 'message_actions.dart';
 
 class TransferController extends ChangeNotifier {
@@ -217,6 +218,11 @@ class TransferController extends ChangeNotifier {
   void Function(List<Entry>)? onNewEntry;
   bool foreground = true;
   bool notificationPreview = false;
+  bool askedForBackground = false,
+      keepConnected = false,
+      residentActive = false;
+  (String?, bool)? _requestedBackground;
+  Future<void> _residentUpdates = Future.value();
   bool Function()? showingNewest;
   late final alerts = MessageAlerts(
     visible: (key) =>
@@ -279,6 +285,9 @@ class TransferController extends ChangeNotifier {
     tilt = profile['glassOptIn'] == true && profile['tilt'] == true;
     notifications = profile['notifications'] != false;
     notificationPreview = profile['notificationPreview'] == true;
+    askedForBackground = profile['askedForBackground'] == true;
+    keepConnected =
+        !desktop && askedForBackground && profile['keepConnected'] == true;
     ctrlEnter = profile['ctrlEnter'] == true;
     _chatKey = profile['activePeer'] as String?;
     final drafts = profile['drafts'];
@@ -332,11 +341,18 @@ class TransferController extends ChangeNotifier {
           networkDenied = true;
           return;
         }
-        if (notifications) {
-          notifications = await PlatformBridge.accepted('requestPermission');
+        if (notifications || keepConnected) {
+          final allowed = await PlatformBridge.accepted('requestPermission');
+          if (!allowed) {
+            notifications = false;
+            if (keepConnected) onNotice?.call('系统通知未获允许，暂未开启常驻');
+            keepConnected = false;
+            await savePrefs();
+          }
         }
       }
       await link.start();
+      await syncBackground();
       if (link.paired) unawaited(_drain());
     } catch (e) {
       issue = '无法启动局域网服务，请检查权限后重试。';
@@ -368,6 +384,7 @@ class TransferController extends ChangeNotifier {
   Future<void> pause() async {
     paused = true;
     await link.stop();
+    await syncBackground();
     notifyListeners();
   }
 
@@ -419,6 +436,8 @@ class TransferController extends ChangeNotifier {
     'ctrlEnter': ctrlEnter,
     'notifications': notifications,
     'notificationPreview': notificationPreview,
+    'askedForBackground': askedForBackground,
+    'keepConnected': keepConnected,
     'nickname': nickname,
     'burnDuration': burnDuration,
     if (avatar != null) 'avatar': base64Encode(avatar!),
@@ -479,6 +498,7 @@ class TransferController extends ChangeNotifier {
   void _changed() {
     if (_closed) return;
     if (link.running || link.paired) _activatePeer();
+    unawaited(syncBackground());
     if (!link.online) {
       incoming.clear();
       _rates.clear();
@@ -959,6 +979,7 @@ class TransferController extends ChangeNotifier {
     await Future.wait(_sealing.values.toList());
     await Future.wait(_removals.values.toList());
     _closed = true;
+    await syncBackground(force: true);
     alerts.clearAll();
     _clearTransferNotices();
     _retryReceipt?.cancel();

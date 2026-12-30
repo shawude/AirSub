@@ -30,6 +30,7 @@ part 'device.dart';
 part 'device_list.dart';
 part 'preferences.dart';
 part 'cleanup_settings.dart';
+part 'background_prompt.dart';
 part 'video.dart';
 part 'pairing.dart';
 part 'profile.dart';

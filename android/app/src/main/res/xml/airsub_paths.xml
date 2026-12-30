@@ -2,5 +2,4 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="inbox" path="Documents/AirSub/" />
     <files-path name="outbox" path="airsub/outbox/" />
-    <cache-path name="outgoing" path="airsub-picks/" />
 </paths>

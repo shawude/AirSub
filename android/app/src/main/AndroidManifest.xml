@@ -19,6 +19,9 @@
         android:label="同频"
         android:name="${applicationName}"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/airsub_data_extraction"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".PairingScannerActivity"

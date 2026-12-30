@@ -27,9 +27,11 @@ internal class AirSubStorage(private val context: Context) {
         return dir
     }
 
-    fun readable(path: String): File {
+    fun readable(path: String, previewImport: Boolean = false): File {
         val file = File(path).canonicalFile
-        require(file.isFile && listOf(inbox, staging, File(data, "outbox")).any {
+        val roots = mutableListOf(inbox, File(data, "outbox"))
+        if (previewImport) roots.add(staging)
+        require(file.isFile && roots.any {
             file.path.startsWith(it.canonicalPath + File.separator)
         }) { "文件已失效或不在应用的文件目录中" }
         return file
@@ -50,7 +52,7 @@ internal class AirSubStorage(private val context: Context) {
     // Decode a single sync frame on the activity's I/O worker. No surface,
     // playback, audio session or on-disk thumbnail is created for a draft.
     fun videoThumbnail(path: String): ByteArray? {
-        val source = readable(path)
+        val source = readable(path, previewImport = true)
         val retriever = MediaMetadataRetriever()
         try {
             source.inputStream().use { retriever.setDataSource(it.fd) }

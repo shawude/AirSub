@@ -86,6 +86,27 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     });
     query.addListener(refresh);
     c.onNotice = notice;
+    c.canClearLocal = () =>
+        !_submitting && !choosing && !receivingShare && !_selectionBusy;
+    c.onLocalClear = () {
+      if (!mounted) return;
+      draftSave?.cancel();
+      for (final e in {
+        ..._disclosed.keys,
+        ..._loadingPrivate,
+        ..._viewRoutes.keys,
+      }) {
+        hideContent(e);
+      }
+      for (final key in _attachments.keys.toList()) {
+        discardAttachments(key);
+      }
+      _separatePhotos.clear();
+      _photoRows = null;
+      _freshIds.clear();
+      _bubbles.clear();
+      dismissKeyboard();
+    };
     c.showingNewest = _showingNewest;
     scroll.addListener(_clearVisibleAlerts);
     c.onRemoving = (e, i) {
@@ -354,6 +375,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     if (!widget.autoStart) return;
     if (c.foreground) {
       refresh();
+      unawaited(c.checkRetention());
       if (Platform.isAndroid) {
         unawaited(c.resumeIfAllowed());
         unawaited(shared());
@@ -374,6 +396,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         discardAttachments(key);
       }
     }
+    c.canClearLocal = null;
+    c.onLocalClear = null;
     c.showingNewest = null;
     c.onNotice = null;
     c.onNewEntry = null;
@@ -498,7 +522,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       showDeviceList();
       return;
     }
-    if (c.switching || _submitting) return;
+    if (c.clearing || c.switching || _submitting) return;
     if (editor.text.trim().isEmpty && sharedFiles.isEmpty) {
       if (c.desktop) inputFocus.requestFocus();
       return;

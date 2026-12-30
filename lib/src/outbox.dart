@@ -61,6 +61,21 @@ extension ComposerOutbox on TransferController {
     int seconds, {
     bool mergePhotos = true,
   }) async {
+    if (clearing) throw const LanException('正在清理，请稍后再发');
+    _preparing++;
+    try {
+      await _buildBatch(content, paths, seconds, mergePhotos: mergePhotos);
+    } finally {
+      _preparing--;
+    }
+  }
+
+  Future<void> _buildBatch(
+    String content,
+    List<String> paths,
+    int seconds, {
+    required bool mergePhotos,
+  }) async {
     final text = content.trim();
     if (text.isEmpty && paths.isEmpty) return;
     final key = link.peerKey;
@@ -200,7 +215,10 @@ extension ComposerOutbox on TransferController {
 
   Future<void> _queueAll(List<Entry> entries) async {
     if (!link.paired) throw const LanException('请先配对设备');
-    if (switching || entries.first.peerKey != link.peerKey || _closed) {
+    if (clearing ||
+        switching ||
+        entries.first.peerKey != link.peerKey ||
+        _closed) {
       throw const LanException('设备已切换，消息未发送');
     }
     final rows = messages;

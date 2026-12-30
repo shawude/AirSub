@@ -100,6 +100,10 @@ Future<Library> _openProtected(
       receipts.removeWhere((r) => !r.at.isAfter(cutoff));
       settings.remove('draft');
       settings.remove('drafts');
+      // Retire unreferenced app-owned media from the same trial period.
+      // Startup performs the sweep before restoring the network service.
+      settings['lastClearAt'] = cutoff.millisecondsSinceEpoch;
+      settings['sweepPending'] = true;
     }
     final pending = File(
       p.join(home.path, '${LocalVault.databaseName}.${newId()}.building'),

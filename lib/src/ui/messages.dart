@@ -955,7 +955,7 @@ extension _Messages on _Home {
       child: TextField(
         controller: editor,
         focusNode: inputFocus,
-        enabled: !c.switching,
+        enabled: !c.switching && !c.clearing,
         minLines: narrow || small ? 1 : 2,
         maxLines: short
             ? 1
@@ -1071,7 +1071,9 @@ extension _Messages on _Home {
                     borderRadius: BorderRadius.circular(11),
                   ),
                 ),
-                onPressed: c.switching || _submitting ? null : submit,
+                onPressed: c.clearing || c.switching || _submitting
+                    ? null
+                    : submit,
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Row(

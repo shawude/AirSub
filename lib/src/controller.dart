@@ -18,6 +18,7 @@ import 'network/lan_link.dart';
 
 part 'ephemeral.dart';
 part 'outbox.dart';
+part 'retention.dart';
 part 'message_actions.dart';
 
 class TransferController extends ChangeNotifier {
@@ -53,6 +54,15 @@ class TransferController extends ChangeNotifier {
   List<Entry> _records(Entry e) => _threads[e.peerKey] ?? messages;
   bool switching = false;
   VoidCallback? onChatReset;
+  VoidCallback? onLocalClear;
+  bool Function()? canClearLocal;
+  int clearEveryDays = 0;
+  DateTime? nextClearAt, lastClearAt;
+  Timer? _cleanupTimer;
+  int _preparing = 0;
+  bool _sweepPending = false;
+  Future<bool>? _cleanupTask;
+  bool get clearing => _cleanupTask != null;
   Future<void> Function(Entry)? releaseVideo;
 
   void _saveDraft() {
@@ -92,7 +102,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> selectDevice(String? key) async {
-    if (switching || key == link.peerKey) return;
+    if (clearing || switching || key == link.peerKey) return;
     switching = true;
     _refresh();
     try {
@@ -234,6 +244,7 @@ class TransferController extends ChangeNotifier {
 
   Future<void> init() async {
     final profile = await library.prefs();
+    _loadRetention(profile);
     deviceName = await PlatformBridge.deviceName(
       desktop: desktop,
       localOnly: loopback,
@@ -303,12 +314,13 @@ class TransferController extends ChangeNotifier {
       hasMessage: _seen.contains,
     );
     if (vault != null) await link.prepareStorage();
+    await checkRetention();
     await _restoreLifecycle();
     ready = true;
   }
 
   Future<void> start() async {
-    if (starting || link.running) return;
+    if (clearing || starting || link.running) return;
     starting = true;
     networkDenied = false;
     paused = false;
@@ -384,27 +396,34 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> savePrefs() async {
+    if (clearing) return;
     _saveDraft();
-    await library.writePrefs({
-      'activePeer': _chatKey,
-      'drafts': Map.of(_drafts),
-      'theme': appearance.name,
-      if (frame.available) 'customTitleBar': frame.custom,
-      'art': art,
-      'floating': floating,
-      'blur': blur,
-      'glassOptIn': true,
-      'liquid': liquid,
-      'tilt': tilt,
-      'ctrlEnter': ctrlEnter,
-      'notifications': notifications,
-      'notificationPreview': notificationPreview,
-      'nickname': nickname,
-      'burnDuration': burnDuration,
-      if (avatar != null) 'avatar': base64Encode(avatar!),
-      'draft': burnMode || _chatKey != null ? '' : draft,
-    });
+    await library.writePrefs(_profile());
   }
+
+  Map<String, Object?> _profile() => {
+    'clearEveryDays': clearEveryDays,
+    'nextClearAt': ?nextClearAt?.millisecondsSinceEpoch,
+    'lastClearAt': ?lastClearAt?.millisecondsSinceEpoch,
+    'sweepPending': _sweepPending,
+    'activePeer': _chatKey,
+    'drafts': Map.of(_drafts),
+    'theme': appearance.name,
+    if (frame.available) 'customTitleBar': frame.custom,
+    'art': art,
+    'floating': floating,
+    'blur': blur,
+    'glassOptIn': true,
+    'liquid': liquid,
+    'tilt': tilt,
+    'ctrlEnter': ctrlEnter,
+    'notifications': notifications,
+    'notificationPreview': notificationPreview,
+    'nickname': nickname,
+    'burnDuration': burnDuration,
+    if (avatar != null) 'avatar': base64Encode(avatar!),
+    'draft': burnMode || _chatKey != null ? '' : draft,
+  };
 
   void setAppearance(Appearance value) {
     appearance = value;
@@ -505,6 +524,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> _receive(LanMessage raw) async {
+    if (clearing) throw const LanException('正在清理本机记录');
     if (_seen.contains(raw.id)) return;
     final now = DateTime.now();
     final key = link.peerKey;
@@ -622,7 +642,7 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> _drain() async {
-    if (_draining != null || _closed) return;
+    if (clearing || _draining != null || _closed) return;
     _draining = Completer<void>();
     try {
       while (link.online && !_closed && !switching) {
@@ -925,6 +945,8 @@ class TransferController extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    await _cleanupTask;
+    _cleanupTimer?.cancel();
     for (final e in _playback.keys.toList()) {
       await closeVideo(e);
     }

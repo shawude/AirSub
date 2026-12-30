@@ -311,5 +311,14 @@ class Library {
     await _receipts.delete(db);
   }
 
+  Future<void> purgeHistory(Map<String, Object?> settings) =>
+      db.transaction((tx) async {
+        await _entries.delete(tx);
+        await _receipts.delete(tx);
+        await _prefs.put(tx, settings);
+      });
+
+  Future<void> compactHistory() => db.compact();
+
   Future<void> close() => db.close();
 }

@@ -257,6 +257,31 @@ void main() {
     expect(pc.messages.first.delivery, Delivery.cancelled);
   });
 
+  test('周期清理保留配对身份和对方记录，重连无需重新配对', () async {
+    await pc.enqueueText('仅本机清理');
+    await sent(pc, a);
+    final key = pc.chatKey;
+    final roster = pc.link.pairedDevices.map((d) => d.key).toList();
+    await pc.setClearInterval(7);
+    final end = pc.nextClearAt!;
+    await eventually(
+      () async => pc.messages.isEmpty || await pc.checkRetention(now: end),
+      '到期未清理',
+    );
+    expect(pc.link.pairedDevices.map((d) => d.key), orderedEquals(roster));
+    expect(pc.chatKey, key);
+    expect(pc.messages, isEmpty);
+    expect(a.messages.single.text, '仅本机清理');
+    await close(a);
+    a = await open('手机甲');
+    await a.link.connect('127.0.0.1');
+    await connect(a);
+    await a.enqueueText('继续使用原配对');
+    await sent(a, pc);
+    expect(pc.messages.single.text, '继续使用原配对');
+    expect(pc.chatKey, key);
+  });
+
   test('批量先检查文件，失败不发出半批，重试按顺序入库且保留原件', () async {
     final first = await File(p.join(root.path, '第一份.txt')).writeAsString('one');
     final second = File(p.join(root.path, '第二份.txt'));

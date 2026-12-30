@@ -32,7 +32,7 @@ part 'device.dart';
 part 'device_list.dart';
 part 'preferences.dart';
 part 'cleanup_settings.dart';
-part 'background_prompt.dart';
+part 'permission_guide.dart';
 part 'video.dart';
 part 'pairing.dart';
 part 'profile.dart';
@@ -155,6 +155,13 @@ class _AirSubAppState extends State<AirSubApp>
     vsync: this,
     duration: const Duration(milliseconds: 490),
   );
+  // The previous single-question prompt also saved this preference. An
+  // upgrade respects that decision, with a manual entry in Settings.
+  late bool _showGuide =
+      widget.autoStart &&
+      Platform.isAndroid &&
+      !widget.controller.loopback &&
+      !widget.controller.askedForBackground;
   late Appearance mode = widget.controller.appearance;
   bool get dark => mode == Appearance.system
       ? WidgetsBinding.instance.platformDispatcher.platformBrightness ==
@@ -248,10 +255,18 @@ class _AirSubAppState extends State<AirSubApp>
   @override
   Widget build(BuildContext context) {
     final night = dark;
-    final home = AirSubHome(
-      controller: widget.controller,
-      autoStart: widget.autoStart,
-    );
+    final c = widget.controller;
+    final home = _showGuide
+        ? AndroidPermissionGuide(
+            notifications: c.notifications,
+            keepConnected: c.keepConnected,
+            onFinish: (notify, keep) async {
+              c.notifications = notify;
+              await c.chooseBackground(keep, requestPermission: false);
+              if (mounted) setState(() => _showGuide = false);
+            },
+          )
+        : AirSubHome(controller: c, autoStart: widget.autoStart);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: '同频',

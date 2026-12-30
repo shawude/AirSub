@@ -366,7 +366,7 @@ class TransferController extends SessionEvents {
     ready = true;
   }
 
-  Future<void> start() async {
+  Future<void> start({bool requestNetwork = false}) async {
     if (_closing != null || clearing || starting || link.running) return;
     starting = true;
     networkDenied = false;
@@ -375,12 +375,16 @@ class TransferController extends SessionEvents {
     notifyListeners();
     try {
       if (Platform.isAndroid && !loopback) {
-        if (!await PlatformBridge.accepted('requestNetworkPermission')) {
+        // A skipped or denied guide must not immediately reopen system dialogs.
+        final method = requestNetwork
+            ? 'requestNetworkPermission'
+            : 'networkAllowed';
+        if (!await PlatformBridge.accepted(method)) {
           networkDenied = true;
           return;
         }
         if (notifications || keepConnected) {
-          final allowed = await PlatformBridge.accepted('requestPermission');
+          final allowed = await PlatformBridge.accepted('notificationsAllowed');
           if (!allowed) {
             notifications = false;
             if (keepConnected) onNotice?.call('系统通知未获允许，暂未开启常驻');

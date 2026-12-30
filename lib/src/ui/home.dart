@@ -230,7 +230,6 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         return null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        await _askForBackground();
         if (!mounted) return;
         await c.start();
         if (mounted && (Platform.isAndroid || c.ios)) {

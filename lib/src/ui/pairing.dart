@@ -203,7 +203,10 @@ extension _Pairing on _Home {
             const SizedBox(height: 10),
             _pairHint('在「附近的设备」中允许同频访问局域网，才能发现和连接电脑。无需开启蓝牙。'),
             const SizedBox(height: 20),
-            FilledButton(onPressed: c.start, child: const Text('重新授权')),
+            FilledButton(
+              onPressed: () => c.start(requestNetwork: true),
+              child: const Text('重新授权'),
+            ),
             TextButton(
               onPressed: () async {
                 if (!await PlatformBridge.accepted('appPermissions')) {

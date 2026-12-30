@@ -1,4 +1,6 @@
+import os
 import plistlib
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +9,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from apple_build import archive, inspect_app, pick_phone, verify_archive, verify_arm64
+from apple_build import (APP_BINARIES, archive, inspect_app, pick_phone,
+                         prepare_executables, verify_archive, verify_arm64)
 
 
 class BuildChecks(unittest.TestCase):
@@ -56,6 +59,24 @@ class BuildChecks(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 verify_arm64(binary)
 
+    def test_staging_only_updates_required_executables(self):
+        with tempfile.TemporaryDirectory() as folder:
+            staged = Path(folder) / "Payload/Runner.app"
+            for name in APP_BINARIES:
+                binary = staged / name
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_bytes(b"binary")
+                binary.chmod(0o644)
+            asset = staged / "Info.plist"
+            asset.write_bytes(b"resource")
+            original_mode = asset.stat().st_mode
+            prepare_executables(staged)
+            self.assertEqual(asset.stat().st_mode, original_mode)
+            for name in APP_BINARIES:
+                self.assertEqual((staged / name).read_bytes(), b"binary")
+                if os.name == "posix":
+                    self.assertEqual(stat.S_IMODE((staged / name).stat().st_mode), 0o755)
+
     @unittest.skipUnless(sys.platform == "darwin", "Needs Xcode and ditto")
     def test_apple_tools_on_an_arm64_fixture(self):
         # Exercise the actual Xcode command, archive layout and permissions
@@ -79,11 +100,17 @@ class BuildChecks(unittest.TestCase):
                 binary = app / name
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.write_bytes(obj.read_bytes())
-                binary.chmod(0o755)
+                binary.chmod(0o644 if name == "Frameworks/App.framework/App" else 0o755)
             output = root / "layout-test.ipa"
             archive(app, output, "test.airsub")
             self.assertTrue(output.is_file())
             self.assertTrue(output.with_suffix(".ipa.sha256").is_file())
+            original = app / "Frameworks/App.framework/App"
+            self.assertEqual(stat.S_IMODE(original.stat().st_mode), 0o644)
+            with zipfile.ZipFile(output) as ipa:
+                entry = ipa.getinfo("Payload/Runner.app/Frameworks/App.framework/App")
+                self.assertEqual(stat.S_IMODE(entry.external_attr >> 16), 0o755)
+                self.assertEqual(ipa.read(entry), original.read_bytes())
 
     def test_unsigned_device_app_structure(self):
         with tempfile.TemporaryDirectory() as folder:

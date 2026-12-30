@@ -13,6 +13,9 @@ import tempfile
 import zipfile
 
 
+APP_BINARIES = ("Runner", "Frameworks/App.framework/App", "Frameworks/Flutter.framework/Flutter")
+
+
 def check(condition, message):
     if not condition:
         raise ValueError(message)
@@ -61,7 +64,7 @@ def inspect_app(app, expected_id=None):
     check((app / "PrivacyInfo.xcprivacy").is_file(), "Privacy manifest was not bundled")
     check((app / "Frameworks/App.framework/flutter_assets/AssetManifest.bin").is_file(),
           "Flutter asset manifest was not bundled")
-    binaries = [app / "Runner", app / "Frameworks/App.framework/App", app / "Frameworks/Flutter.framework/Flutter"]
+    binaries = [app / name for name in APP_BINARIES]
     for binary in binaries:
         check(binary.is_file() and binary.stat().st_size > 0, f"Missing binary {binary.name}")
     return bundle, binaries
@@ -71,6 +74,17 @@ def verify_arm64(binary):
     # Apple's lipo treats every value following -verify_arch as another
     # architecture, including a file path if it is placed at the end.
     subprocess.run(["xcrun", "lipo", str(binary), "-verify_arch", "arm64"], check=True)
+
+
+def prepare_executables(staged_app):
+    # Unsigned Flutter AOT libraries can be emitted as 0644. Normalize only
+    # the three verified executables inside our temporary Payload copy.
+    root = staged_app.resolve(strict=True)
+    for relative in APP_BINARIES:
+        binary = root / relative
+        check(binary.resolve(strict=True) == binary and binary.is_file(),
+              f"Expected a regular executable in Payload: {relative}")
+        binary.chmod(0o755)
 
 
 def archive(app, output, expected_id=None):
@@ -87,7 +101,9 @@ def archive(app, output, expected_id=None):
         payload = stage / "Payload"
         payload.mkdir()
         temp = stage / "unsigned.ipa"
-        subprocess.run(["ditto", "--norsrc", str(app), str(payload / app.name)], check=True)
+        staged_app = payload / app.name
+        subprocess.run(["ditto", "--norsrc", str(app), str(staged_app)], check=True)
+        prepare_executables(staged_app)
         subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(payload), str(temp)], check=True)
         verify_archive(temp, package_id)
         os.replace(temp, output)
@@ -110,10 +126,11 @@ def verify_archive(path, bundle):
         info = plistlib.loads(package.read(root + "Info.plist"))
         check(info.get("CFBundleIdentifier") == bundle, "IPA identifier mismatch")
         check("iPhoneOS" in info.get("CFBundleSupportedPlatforms", []), "Simulator binary in IPA")
-        for binary in ("Runner", "Frameworks/App.framework/App", "Frameworks/Flutter.framework/Flutter"):
+        for binary in APP_BINARIES:
             entry = package.getinfo(root + binary)
-            check(entry.file_size > 0 and (entry.external_attr >> 16) & stat.S_IXUSR,
-                  f"Missing executable or permissions on {binary}")
+            mode = entry.external_attr >> 16
+            check(entry.file_size > 0 and stat.S_ISREG(mode) and mode & stat.S_IXUSR,
+                  f"Invalid executable in IPA: {binary} ({entry.file_size} bytes, mode {mode:o})")
 
 
 def main():

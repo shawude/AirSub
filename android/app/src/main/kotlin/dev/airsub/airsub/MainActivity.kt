@@ -36,6 +36,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val photoWorker = Executors.newSingleThreadExecutor()
     private val storage by lazy { AirSubStorage(applicationContext) }
     private val nearby by lazy { NearbyPublisher(applicationContext) }
     private var channel: MethodChannel? = null
@@ -278,6 +279,16 @@ class MainActivity : FlutterActivity() {
                 // Only hold the Wi-Fi receive lock while discovering peers.
                 runCatching { setMulticast(enabled) }
                 result.success(emptyList<String>())
+            }
+            "photoPreview" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                val edge = requireNotNull(call.argument<Int>("edge"))
+                photoWorker.execute {
+                    val preview = runCatching {
+                        PhotoPreview.decode(storage.readable(path, previewImport = true), edge)
+                    }.getOrNull()
+                    runOnUiThread { if (!isDestroyed) result.success(preview) }
+                }
             }
             "videoThumbnail" -> {
                 val path = requireNotNull(call.argument<String>("path"))
@@ -609,6 +620,7 @@ class MainActivity : FlutterActivity() {
         channel?.setMethodCallHandler(null)
         channel = null
         worker.shutdown()
+        photoWorker.shutdownNow()
         super.onDestroy()
     }
 

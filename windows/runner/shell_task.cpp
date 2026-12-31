@@ -1,5 +1,6 @@
 #include "shell_task.h"
 
+#include "file_exchange.h"
 #include "firewall_status.h"
 #include "portable_update.h"
 
@@ -124,6 +125,35 @@ std::vector<uint8_t> VideoThumbnail(const std::wstring& path) {
   return bytes;
 }
 
+// Only create the temporary copy after the user chooses a destination.
+// A failed write must leave the original and any old destination untouched.
+HRESULT SaveMarkup(const std::wstring& destination, const std::vector<uint8_t>& png) {
+  const auto folder = destination.substr(0, destination.find_last_of(L"\\/") + 1);
+  if (folder.empty() || png.empty() || png.size() > MAXDWORD) return E_INVALIDARG;
+  wchar_t temp[MAX_PATH]{};
+  if (!GetTempFileNameW(folder.c_str(), L"asu", 0, temp)) {
+    return HRESULT_FROM_WIN32(GetLastError());
+  }
+  HANDLE file = CreateFileW(temp, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+  DWORD error = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+  if (file != INVALID_HANDLE_VALUE) {
+    DWORD count = 0;
+    if (!WriteFile(file, png.data(), static_cast<DWORD>(png.size()), &count, nullptr)) {
+      error = GetLastError();
+    } else if (count != png.size()) {
+      error = ERROR_WRITE_FAULT;
+    }
+    CloseHandle(file);
+  }
+  if (!error && !MoveFileExW(temp, destination.c_str(),
+                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    error = GetLastError();
+  }
+  if (error) DeleteFileW(temp);
+  return HRESULT_FROM_WIN32(error);
+}
+
 HRESULT SaveFile(HWND owner, const ShellTask::Request& request,
                  const std::atomic<bool>& cancelled) {
   std::wstring destination;
@@ -137,11 +167,15 @@ HRESULT SaveFile(HWND owner, const ShellTask::Request& request,
                             FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR |
                             FOS_DONTADDTORECENT);
     if (FAILED(hr)) return hr;
-    dialog->SetTitle(L"另存为");
+    dialog->SetTitle(request.png.empty() ? L"另存为" : L"保存标注副本");
     const auto separator = request.name.find_last_of(L"/\\:");
     const auto filename = request.name.substr(separator + 1);
     const auto extension = filename.find_last_of(L'.');
-    if (extension != std::wstring::npos &&
+    if (!request.png.empty()) {
+      const COMDLG_FILTERSPEC filter{L"PNG 图片", L"*.png"};
+      if (FAILED(hr = dialog->SetFileTypes(1, &filter)) ||
+          FAILED(hr = dialog->SetDefaultExtension(L"png"))) return hr;
+    } else if (extension != std::wstring::npos &&
         _wcsicmp(filename.c_str() + extension, L".zip") == 0) {
       const COMDLG_FILTERSPEC filters[] = {
           {L"ZIP 压缩包", L"*.zip"}, {L"所有文件", L"*.*"}};
@@ -162,7 +196,10 @@ HRESULT SaveFile(HWND owner, const ShellTask::Request& request,
   }
   if (cancelled) return kCancelled;
   if (destination.empty()) return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
-  if (_wcsicmp(request.path.c_str(), destination.c_str()) == 0) return S_OK;
+  if (_wcsicmp(request.path.c_str(), destination.c_str()) == 0) {
+    return request.png.empty() ? S_OK : HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+  }
+  if (!request.png.empty()) return SaveMarkup(destination, request.png);
   return CopyFileW(request.path.c_str(), destination.c_str(), FALSE)
              ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
@@ -198,6 +235,15 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       return PickFiles(owner, request.kind, &result->paths, cancelled);
     case Kind::save:
       return SaveFile(owner, request, cancelled);
+    case Kind::copyFile:
+    case Kind::copyImage:
+      return FileExchange::Copy(owner, request.path, request.kind == Kind::copyImage);
+    case Kind::revealFile:
+      return FileExchange::Reveal(request.path);
+    case Kind::openWith: {
+      OPENASINFO options{request.path.c_str(), nullptr, OAIF_EXEC};
+      return SHOpenWithDialog(owner, &options);
+    }
     case Kind::update:
       return PortableUpdate::Prepare(request.path, request.name, &result->update);
     case Kind::firewall:

@@ -1,5 +1,51 @@
 part of 'app.dart';
 
+// Camera JPEGs and HEIFs may carry a wide-gamut profile or an HDR gain map.
+// Use the same SDR conversion for the draft, chat bubble and zoomed picture.
+// Animated GIF/WebP and other platforms retain their normal Flutter codecs.
+Future<ui.ImmutableBuffer> _photoBuffer(String path, int edge) async {
+  if (Platform.isAndroid &&
+      const {
+        '.jpg',
+        '.jpeg',
+        '.jpe',
+        '.jfif',
+        '.heic',
+        '.heif',
+        '.avif',
+      }.contains(p.extension(path).toLowerCase())) {
+    try {
+      final preview = await PlatformBridge.channel.invokeMethod<Uint8List>(
+        'photoPreview',
+        {'path': path, 'edge': edge},
+      );
+      if (preview != null && preview.isNotEmpty) {
+        return await ui.ImmutableBuffer.fromUint8List(preview);
+      }
+    } on PlatformException {
+      // Keep the ordinary decoder as a fallback for unsupported codecs.
+    } on MissingPluginException {
+      // Older hosts can still display standard photos.
+    }
+  }
+  return ui.ImmutableBuffer.fromFilePath(path);
+}
+
+class _ChatPhoto extends ImageProvider<_ChatPhoto> {
+  const _ChatPhoto(this.path);
+  final String path;
+
+  @override
+  Future<_ChatPhoto> obtainKey(ImageConfiguration configuration) async => this;
+
+  @override
+  ImageStreamCompleter loadImage(_ChatPhoto key, ImageDecoderCallback decode) =>
+      MultiFrameImageStreamCompleter(
+        codec: _photoBuffer(key.path, 3000).then((buffer) => decode(buffer)),
+        scale: 1,
+      );
+}
+
 /// Decode one small, still frame per visible attachment. Keep it out of Flutter's
 /// shared image cache, which can outlive a discarded or private attachment.
 class _MediaPreview extends StatefulWidget {
@@ -72,7 +118,7 @@ class _MediaPreviewState extends State<_MediaPreview> {
         }
         buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       } else {
-        buffer = await ui.ImmutableBuffer.fromFilePath(path);
+        buffer = await _photoBuffer(path, _edge);
       }
       if (!mounted) return;
       descriptor = await ui.ImageDescriptor.encoded(buffer);

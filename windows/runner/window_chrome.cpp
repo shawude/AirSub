@@ -73,6 +73,7 @@ LRESULT WindowChrome::HitTest(POINT screen) const {
   if (right <= MulDiv(button_width_, dpi, 96)) return HTCLIENT;
   if (right <= MulDiv(2 * button_width_, dpi, 96)) return HTMAXBUTTON;
   if (right <= MulDiv(3 * button_width_, dpi, 96)) return HTCLIENT;
+  if (x < MulDiv(toolbar_width_, dpi, 96)) return HTCLIENT;
   return HTCAPTION;
 }
 

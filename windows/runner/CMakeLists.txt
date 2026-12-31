@@ -9,6 +9,8 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "window_chrome.cpp"
   "desktop_bridge.cpp"
+  "file_exchange.cpp"
+  "media_window.cpp"
   "shell_task.cpp"
   "portable_update.cpp"
   "firewall_status.cpp"
@@ -50,7 +52,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 set_source_files_properties("system_notices.cpp" "shell_task.cpp" PROPERTIES
   COMPILE_OPTIONS "/std:c++20;/U_HAS_EXCEPTIONS")
 target_link_libraries(${BINARY_NAME} PRIVATE windowsapp runtimeobject advapi32 shlwapi)
-target_link_libraries(${BINARY_NAME} PRIVATE bcrypt version)
+target_link_libraries(${BINARY_NAME} PRIVATE bcrypt version windowscodecs)
 target_link_libraries(${BINARY_NAME} PRIVATE crypt32 dwmapi gdi32 shell32 ole32 uuid comctl32 iphlpapi ws2_32 dnsapi)
 target_link_libraries(${BINARY_NAME} PRIVATE d3d11 dxgi mfplat mfuuid oleaut32 delayimp)
 # Windows N without the Media Feature Pack must still be able to run chat.
@@ -120,6 +122,7 @@ target_link_libraries(airsub_network_check PRIVATE iphlpapi ws2_32)
 # Optional local regression test on an isolated desktop.
 add_executable(airsub_shell_check EXCLUDE_FROM_ALL
   "../../tool/windows/shell_check.cpp"
+  "file_exchange.cpp"
   "shell_task.cpp"
   "portable_update.cpp"
   "firewall_status.cpp"
@@ -129,4 +132,4 @@ set_target_properties(airsub_shell_check PROPERTIES
 apply_standard_settings(airsub_shell_check)
 target_compile_definitions(airsub_shell_check PRIVATE NOMINMAX)
 target_compile_options(airsub_shell_check PRIVATE /utf-8 /U_HAS_EXCEPTIONS)
-target_link_libraries(airsub_shell_check PRIVATE user32 gdi32 shell32 ole32 oleaut32 uuid bcrypt version)
+target_link_libraries(airsub_shell_check PRIVATE user32 gdi32 shell32 ole32 oleaut32 uuid bcrypt version windowscodecs)

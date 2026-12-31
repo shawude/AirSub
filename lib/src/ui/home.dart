@@ -55,6 +55,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   bool _selectionBusy = false;
   bool get selecting => _selected.isNotEmpty || _drag != null;
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
+  int _viewerSession = 0;
+  Set<Entry> _viewerItems = {};
   bool _secure = false;
   bool _parked = false, _windowIdle = false;
   Timer? _parkDelay;
@@ -108,6 +110,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         !c.systemLog.exporting;
     c.onLocalClear = () {
       if (!mounted) return;
+      closeMediaWindow();
       draftSave?.cancel();
       for (final e in {
         ..._disclosed.keys,
@@ -129,6 +132,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.privateVisible = () =>
         _secure || _disclosed.isNotEmpty || _loadingPrivate.isNotEmpty;
     scroll.addListener(_clearVisibleAlerts);
+    c.onMediaRemoved = invalidateMedia;
     c.onRemoving = (e, i) {
       _photoRows = null;
       _selectionRows.remove(e.id);
@@ -139,11 +143,15 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       _drag?.original.remove(e.id);
     };
     c.onSealing = (entry) {
+      invalidateMedia(entry);
       _photoRows = null;
       hideContent(entry);
     };
     c.releaseVideo = _InlineVideoState.release;
-    c.onGroupRetired = discardAttachments;
+    c.onGroupRetired = (key) {
+      if (_viewerItems.firstOrNull?.peerKey == key) closeMediaWindow();
+      discardAttachments(key);
+    };
     c.onChatReset = () {
       _photoRows = null;
       if (!mounted) return;
@@ -198,6 +206,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_globalKeys);
     if (widget.autoStart) {
       PlatformBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'viewerClosed' && call.arguments == _viewerSession) {
+          _viewerItems.clear();
+          return null;
+        }
         if (call.method == 'prepareStandby' && !_canStandby) return false;
         if (call.method == 'prepareQuit' || call.method == 'prepareStandby') {
           if (call.arguments case {'update': true}) {
@@ -511,6 +523,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    closeMediaWindow();
     _updates.dispose();
     HardwareKeyboard.instance.removeHandler(_globalKeys);
     WidgetsBinding.instance.removeObserver(this);
@@ -529,6 +542,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.systemLog.onProblem = null;
     c.onNewEntry = null;
     c.onRemoving = null;
+    c.onMediaRemoved = null;
     c.onSealing = null;
     c.onGroupRetired = null;
     c.onChatReset = null;

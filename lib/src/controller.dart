@@ -226,6 +226,9 @@ class TransferController extends SessionEvents {
 
   Uint8List? get peerAvatar => link.peerAvatar;
   void Function(Entry entry, int index)? onRemoving;
+  // An independent media window may still show a different conversation.
+  // Invalidate it even for background or non-animated batch removals.
+  void Function(Entry entry)? onMediaRemoved;
 
   void _refresh() {
     if (!_closed) notifyListeners();
@@ -238,6 +241,7 @@ class TransferController extends SessionEvents {
     if (replyTo == e.id) replyTo = null;
     rows.removeAt(idx);
     alerts.withdraw(e);
+    if (!_closed && (e.picture || e.video)) onMediaRemoved?.call(e);
     if (!_closed && identical(rows, messages)) onRemoving?.call(e, idx);
     return true;
   }
@@ -1081,6 +1085,7 @@ class TransferController extends SessionEvents {
         _expiry.remove(e.id)?.cancel();
         if (current && replyTo == e.id) replyTo = null;
         alerts.withdraw(e);
+        if (!_closed && (e.picture || e.video)) onMediaRemoved?.call(e);
         if (animate && current && !_closed) onRemoving?.call(e, kept);
       }
       rows.removeWhere(targets.contains);

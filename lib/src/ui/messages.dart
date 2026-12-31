@@ -465,34 +465,37 @@ extension _Messages on _Home {
         : child;
   }
 
-  Widget _textBubble(Entry m, String text) => AnimatedContainer(
-    duration: _duration(context, 160),
-    curve: Curves.easeOutCubic,
-    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
-    decoration: BoxDecoration(
-      color: m.mine
-          ? context.ink
-          : (_leaving[m.id]?.selected ?? _selected.contains(m.id))
-          ? (context.dark ? gray(54) : Colors.white)
-          : context.surface,
-      borderRadius: BorderRadius.only(
-        topLeft: Radius.circular(m.mine ? 14 : 4),
-        topRight: Radius.circular(m.mine ? 4 : 14),
-        bottomLeft: const Radius.circular(14),
-        bottomRight: const Radius.circular(14),
+  Widget _textBubble(Entry m, String text) {
+    final label = Text(
+      text,
+      style: TextStyle(
+        color: m.mine ? context.contrasting : context.ink,
+        fontSize: 15,
+        height: 1.55,
       ),
-    ),
-    child: SelectionContainer.disabled(
-      child: Text(
-        text,
-        style: TextStyle(
-          color: m.mine ? context.contrasting : context.ink,
-          fontSize: 15,
-          height: 1.55,
+    );
+    return AnimatedContainer(
+      duration: _duration(context, 160),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+      decoration: BoxDecoration(
+        color: m.mine
+            ? context.ink
+            : (_leaving[m.id]?.selected ?? _selected.contains(m.id))
+            ? (context.dark ? gray(54) : Colors.white)
+            : context.surface,
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(m.mine ? 14 : 4),
+          topRight: Radius.circular(m.mine ? 4 : 14),
+          bottomLeft: const Radius.circular(14),
+          bottomRight: const Radius.circular(14),
         ),
       ),
-    ),
-  );
+      child: m.ephemeral || selecting || _leaving.containsKey(m.id)
+          ? SelectionContainer.disabled(child: label)
+          : _MessageText(key: ObjectKey(m), home: this, entry: m, child: label),
+    );
+  }
 
   Widget _content(Entry m) {
     if (m.ephemeral) return burnCover(m);
@@ -652,7 +655,30 @@ extension _Messages on _Home {
     }
   }
 
-  Future<void> view(Entry m) async {
+  bool _safeToOpen(Entry m) {
+    final extension = p.extension(m.fileName!).toLowerCase();
+    const allowed = {
+      '.txt',
+      '.csv',
+      '.pdf',
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.mp3',
+      '.mp4',
+      '.mov',
+      '.webp',
+      '.wav',
+      '.docx',
+      '.pptx',
+      '.xlsx',
+      '.heic',
+      '.m4a',
+    };
+    return allowed.contains(extension);
+  }
+
+  Future<void> view(Entry m, {bool edit = false}) async {
     if (m.ephemeral) {
       await reveal(m);
       return;
@@ -693,9 +719,11 @@ extension _Messages on _Home {
     }
     if (!mounted || !c.messages.contains(m)) return;
     if (m.picture || m.video) {
+      if (_windows && await openMediaWindow(m, edit: edit)) return;
+      if (!mounted || !c.messages.contains(m)) return;
       final enlarged = m.picture
           ? ResizeImage(
-              FileImage(File(m.path!)),
+              _ChatPhoto(m.path!),
               policy: ResizeImagePolicy.fit,
               width: 3000,
               height: 3000,
@@ -760,26 +788,7 @@ extension _Messages on _Home {
       if (enlarged != null) await enlarged.evict();
       return;
     }
-    final extension = p.extension(m.fileName!).toLowerCase();
-    const allowed = {
-      '.txt',
-      '.csv',
-      '.pdf',
-      '.jpg',
-      '.jpeg',
-      '.png',
-      '.mp3',
-      '.mp4',
-      '.mov',
-      '.webp',
-      '.wav',
-      '.docx',
-      '.pptx',
-      '.xlsx',
-      '.heic',
-      '.m4a',
-    };
-    if (!allowed.contains(extension)) {
+    if (!_safeToOpen(m)) {
       if (await confirm('另存文件？', '该文件类型不支持直接打开。请确认文件来源后另存。', '另存为')) {
         await save(m);
       }
@@ -971,7 +980,7 @@ extension _Messages on _Home {
                         ),
                       ),
                     );
-                    if (!clipboard) return item;
+                    if (!clipboard) return dragSource(m, item);
                     final clearing = _clearing.contains(m.id);
                     return IgnorePointer(
                       key: ValueKey('clipboard-row-${m.id}'),

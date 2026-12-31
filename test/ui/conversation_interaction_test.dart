@@ -8,6 +8,7 @@ import 'package:airsub/src/data/photo_group.dart';
 import 'package:airsub/src/ui/app.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart'
     show
         SystemChannels,
@@ -152,6 +153,10 @@ void main() {
           expect(avatar.top, closeTo(bubble.top, .5));
         }
         final mine = c.messages.firstWhere((e) => e.mine);
+        final vertical = desktop && Platform.isWindows;
+        final floating = find.byKey(
+          ValueKey(vertical ? 'desktop-menu' : 'bubble-menu'),
+        );
         Future<void> menu(Entry e) async {
           final bubble = find.byKey(ValueKey('bubble-${e.id}'));
           if (desktop) {
@@ -164,23 +169,28 @@ void main() {
             await t.longPress(bubble);
           }
           await _advance(t, 5);
-          final window = find.byKey(const ValueKey('bubble-menu'));
-          expect(window, findsOneWidget);
-          expect(
-            t.getRect(window).bottom,
-            lessThanOrEqualTo(t.getRect(bubble).top + .1),
-          );
+          expect(floating, findsOneWidget);
+          if (vertical) {
+            final bounds = t.getRect(floating);
+            expect(bounds.height, greaterThan(bounds.width));
+            expect(bounds.inflate(4).contains(t.getCenter(bubble)), isTrue);
+          } else {
+            expect(
+              t.getRect(floating).bottom,
+              lessThanOrEqualTo(t.getRect(bubble).top + .1),
+            );
+          }
         }
 
         await menu(mine);
-        final floating = find.byKey(const ValueKey('bubble-menu'));
-        for (final label in ['复制', '收藏', '阅后即焚', '回复', '删除']) {
+        final reply = vertical ? '引用' : '回复';
+        for (final label in ['复制', '收藏', '阅后即焚', reply, '删除']) {
           expect(
             find.descendant(of: floating, matching: find.text(label)),
             findsOneWidget,
           );
         }
-        await t.tap(find.descendant(of: floating, matching: find.text('回复')));
+        await t.tap(find.descendant(of: floating, matching: find.text(reply)));
         await _advance(t);
         expect(c.replyTo, mine.id);
         expect(find.byKey(const ValueKey('reply-draft')), findsOneWidget);
@@ -606,10 +616,16 @@ void main() {
         ];
         final messenger = t.binding.defaultBinaryMessenger;
         var pick = samples.take(2).toList();
-        messenger.setMockMethodCallHandler(
-          PlatformBridge.channel,
-          (call) async => call.method == 'pickFiles' ? pick : null,
-        );
+        final dragged = <String>[];
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, (
+          call,
+        ) async {
+          if (call.method == 'dragFile') {
+            dragged.add(call.arguments['path'] as String);
+            return true;
+          }
+          return call.method == 'pickFiles' ? pick : null;
+        });
         addTearDown(
           () =>
               messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
@@ -653,6 +669,20 @@ void main() {
           ValueKey('album-photo-${client.messages[2].id}'),
         );
         final start = t.getRect(front);
+        if (desktop && Platform.isWindows) {
+          final drag = await t.startGesture(
+            start.center,
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(-2, 0));
+          await t.pump();
+          expect(dragged, isEmpty);
+          await drag.moveBy(const Offset(-50, 0));
+          await t.pump();
+          await drag.up();
+          await _until(t, () => dragged.isNotEmpty, '拖出叠放照片');
+          expect(dragged, [client.messages[2].path]);
+        }
         await t.tap(toggle);
         await t.pump();
         await t.pump(const Duration(milliseconds: 110));
@@ -1107,7 +1137,238 @@ void main() {
     });
   }
 
-  testWidgets('电脑左键长按划选、撤回范围、自动滚动、松手和退出', (t) async {
+  for (final desktop in [true, false]) {
+    testWidgets(
+      '普通消息长按选字，双击全选中文、表情和换行 desktop=$desktop',
+      (t) async {
+        await _paired(t, (pc, phone) async {
+          final c = desktop ? pc : phone;
+          t.view.physicalSize = desktop
+              ? const Size(1220, 810)
+              : const Size(414, 832);
+          const message = 'hello world 同频\n选字🙂结束';
+          c.messages.add(
+            Entry(
+              id: newId(),
+              mine: true,
+              text: message,
+              date: DateTime.now(),
+              peerKey: c.chatKey,
+            ),
+          );
+          String? copied;
+          final messenger = t.binding.defaultBinaryMessenger;
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = call.arguments['text'] as String;
+            }
+            return null;
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          await t.pumpWidget(AirSubApp(controller: c, autoStart: false));
+          await _advance(t);
+          final paragraph = t.renderObject<RenderParagraph>(
+            find.descendant(
+              of: find.text(message),
+              matching: find.byType(RichText),
+            ),
+          );
+          Offset at(int index, double fraction) {
+            final box = paragraph
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: index, extentOffset: index + 1),
+                )
+                .first
+                .toRect();
+            return paragraph.localToGlobal(
+              Offset(box.left + box.width * fraction, box.center.dy),
+            );
+          }
+
+          Future<void> copySelection() async {
+            if (desktop) {
+              await t.tapAt(
+                at(7, .5),
+                kind: PointerDeviceKind.mouse,
+                buttons: kSecondaryMouseButton,
+              );
+              await _advance(t, 4);
+            }
+            expect(find.text('复制'), findsOneWidget);
+            await t.tap(find.text('复制'));
+            await _advance(t, 6);
+          }
+
+          if (desktop) {
+            final gesture = await t.startGesture(
+              at(6, .1),
+              kind: PointerDeviceKind.mouse,
+            );
+            await t.pump(const Duration(milliseconds: 450));
+            expect(find.byKey(const ValueKey('selection-count')), findsNothing);
+            await gesture.moveTo(at(7, .1));
+            await t.pump();
+            await gesture.moveTo(at(10, .9));
+            await t.pump();
+            await gesture.up();
+          } else {
+            await t.longPressAt(at(8, .5));
+          }
+          await _advance(t, 4);
+          await copySelection();
+          expect(copied, 'world');
+          final kind = desktop
+              ? PointerDeviceKind.mouse
+              : PointerDeviceKind.touch;
+          await t.tapAt(at(7, .5), kind: kind);
+          await t.pump(const Duration(milliseconds: 85));
+          await t.tapAt(at(7, .5), kind: kind);
+          await _advance(t, 4);
+          await copySelection();
+          expect(copied, message);
+          expect(find.byKey(const ValueKey('selection-count')), findsNothing);
+          if (desktop) {
+            await t.tapAt(
+              at(7, .5),
+              kind: kind,
+              buttons: kSecondaryMouseButton,
+            );
+          } else {
+            await t.longPressAt(at(7, .5));
+          }
+          await _advance(t, 5);
+          expect(find.text('复制'), findsOneWidget);
+          await t.tapAt(const Offset(70, 205), kind: kind);
+          await _advance(t, 5);
+          expect(find.text('复制'), findsNothing);
+        });
+      },
+      variant: desktop
+          ? TargetPlatformVariant.only(TargetPlatform.windows)
+          : mobile,
+    );
+  }
+
+  testWidgets('电脑附件左击独立窗口、右键复制和鼠标向外拖动互不冲突', (t) async {
+    await _paired(t, (pc, _) async {
+      t.view.physicalSize = const Size(1400, 1800);
+      final calls = <MethodCall>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      final bytes = File('assets/avatar.png').readAsBytesSync();
+      messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+        if (call.method == 'videoThumbnail') return bytes;
+        calls.add(call);
+        return true;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      Entry attachment(String name, {bool burn = false}) {
+        final path = p.join(pc.home.path, name);
+        File(path).writeAsBytesSync(bytes);
+        return Entry(
+          id: newId(),
+          mine: true,
+          date: DateTime.now(),
+          fileName: burn ? null : name,
+          path: path,
+          peerKey: pc.chatKey,
+          burnSeconds: burn ? 60 : 0,
+          imageOnly: burn,
+        );
+      }
+
+      final photo = attachment('甲.png'), video = attachment('乙.mp4');
+      final doc = attachment('丙.txt'),
+          hidden = attachment('私密.png', burn: true);
+      pc.messages.addAll([hidden, photo, video, doc]);
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: false));
+      await _advance(t);
+      for (final e in [photo, video, doc]) {
+        final bubble = find.byKey(ValueKey('bubble-${e.id}'));
+        await t.ensureVisible(bubble);
+        await _advance(t);
+        await t.tap(
+          bubble,
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await _advance(t, 5);
+        final menu = find.byKey(const ValueKey('desktop-menu'));
+        expect(menu, findsOneWidget);
+        expect(find.text('用窗口打开'), e == doc ? findsNothing : findsOneWidget);
+        expect(find.text('另存为…'), findsOneWidget);
+        expect(find.text('打开方式…'), findsOneWidget);
+        expect(find.text('在文件夹中显示'), findsOneWidget);
+        await t.tap(find.text('复制'));
+        await _until(
+          t,
+          () => calls.any(
+            (v) =>
+                v.method == 'copyAttachment' && v.arguments['path'] == e.path,
+          ),
+          '复制附件',
+        );
+        await _advance(t);
+        final drag = await t.startGesture(
+          t.getCenter(bubble),
+          kind: PointerDeviceKind.mouse,
+        );
+        await t.pump(const Duration(milliseconds: 440));
+        await drag.moveBy(const Offset(-44, 10));
+        await t.pump();
+        await drag.up();
+        await _until(
+          t,
+          () => calls.any(
+            (v) => v.method == 'dragFile' && v.arguments['path'] == e.path,
+          ),
+          '外拖附件',
+        );
+        expect(find.byKey(const ValueKey('selection-count')), findsNothing);
+        expect(find.byType(Dialog), findsNothing);
+      }
+      expect(calls.where((v) => v.method == 'openMediaWindow'), isEmpty);
+      final b = find.byKey(ValueKey('bubble-${photo.id}'));
+      await t.ensureVisible(b);
+      await _advance(t);
+      await t.tap(b, kind: PointerDeviceKind.mouse);
+      await _until(
+        t,
+        () => calls.any((v) => v.method == 'openMediaWindow'),
+        '点击打开窗口',
+      );
+      final open = calls.singleWhere((v) => v.method == 'openMediaWindow');
+      expect(open.arguments['id'], photo.id);
+      expect((open.arguments['items'] as List).map((e) => e['path']), [
+        photo.path,
+        video.path,
+      ]);
+      expect(find.byType(Dialog), findsNothing);
+      expect(calls.where((v) => v.method == 'dragFile'), hasLength(3));
+      pc.onChatReset?.call();
+      await _advance(t, 3);
+      expect(calls.where((v) => v.method == 'closeMediaWindow'), isEmpty);
+      pc.onMediaRemoved?.call(video);
+      await _advance(t, 3);
+      expect(
+        calls.singleWhere((v) => v.method == 'discardMedia').arguments['id'],
+        video.id,
+      );
+      pc.onSealing?.call(photo);
+      await _advance(t, 3);
+      expect(calls.where((v) => v.method == 'closeMediaWindow'), hasLength(1));
+    });
+  }, skip: !Platform.isWindows);
+
+  testWidgets('电脑在气泡外长按划选、撤回范围、自动滚动、松手和退出', (t) async {
     await _paired(t, (pc, phone) async {
       t.view.physicalSize = const Size(1460, 900);
       await t.runAsync(() async {
@@ -1120,7 +1381,7 @@ void main() {
       await _advance(t, 16);
       final chat = find.byKey(const PageStorageKey('conversation'));
       final box = t.getRect(chat);
-      final start = t.getCenter(find.text('拖动范围 26'));
+      final start = Offset(box.center.dx, t.getCenter(find.text('拖动范围 26')).dy);
       final drag = await t.startGesture(
         start,
         kind: PointerDeviceKind.mouse,
@@ -1181,7 +1442,7 @@ void main() {
       Future<void> start() async {
         await t.longPress(find.byKey(ValueKey('bubble-${b.id}')));
         await _advance(t, 6);
-        await t.tap(find.text('选择'));
+        await t.tap(find.text('多选'));
         await _advance(t, 7);
         expect(find.text('已选 1 条'), findsOneWidget);
         await t.tap(find.byKey(ValueKey('message-row-${a.id}')));

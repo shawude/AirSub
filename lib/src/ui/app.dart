@@ -10,7 +10,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoDialogAction, CupertinoAlertDialog, showCupertinoDialog;
 import 'package:flutter/gestures.dart'
-    show EagerGestureRecognizer, LongPressGestureRecognizer, PointerScrollEvent;
+    show
+        EagerGestureRecognizer,
+        GestureBinding,
+        LongPressGestureRecognizer,
+        PanGestureRecognizer,
+        PointerScrollEvent,
+        kPrimaryMouseButton,
+        kSecondaryMouseButton,
+        kDoubleTapTimeout,
+        kDoubleTapSlop;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -53,6 +62,11 @@ part 'burn.dart';
 part 'bubble_menu.dart';
 part 'particle_veil.dart';
 part 'message_actions.dart';
+part 'desktop_actions.dart';
+part 'text_selection.dart';
+part 'viewer.dart';
+part 'viewer_photo.dart';
+part 'photo_markup.dart';
 part 'selection.dart';
 part 'expiry_motion.dart';
 part 'messages.dart';

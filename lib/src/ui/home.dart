@@ -57,6 +57,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
   int _viewerSession = 0;
   Set<Entry> _viewerItems = {};
+  final _photoEditors = <int, Entry>{};
+  int _nextEditor = 0;
   bool _secure = false;
   bool _parked = false, _windowIdle = false;
   Timer? _parkDelay;
@@ -110,6 +112,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         !c.systemLog.exporting;
     c.onLocalClear = () {
       if (!mounted) return;
+      closeEditorsFor((_) => true);
       closeMediaWindow();
       draftSave?.cancel();
       for (final e in {
@@ -150,6 +153,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.releaseVideo = _InlineVideoState.release;
     c.onGroupRetired = (key) {
       if (_viewerItems.firstOrNull?.peerKey == key) closeMediaWindow();
+      closeEditorsFor((entry) => entry.peerKey == key);
       discardAttachments(key);
     };
     c.onChatReset = () {
@@ -205,10 +209,16 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_globalKeys);
     if (widget.autoStart) {
+      if (c.desktop) MediaWindows.handler = _mediaMessage;
       PlatformBridge.channel.setMethodCallHandler((call) async {
-        if (call.method == 'viewerClosed' && call.arguments == _viewerSession) {
-          _viewerItems.clear();
-          return null;
+        if (const {
+          'editorClosed',
+          'viewerClosed',
+          'requestEditor',
+          'editorTargets',
+          'forwardEdited',
+        }.contains(call.method)) {
+          return _mediaMessage(call);
         }
         if (call.method == 'prepareStandby' && !_canStandby) return false;
         if (call.method == 'prepareQuit' || call.method == 'prepareStandby') {
@@ -216,6 +226,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
             if (_updates.installBlock != null) return false;
           }
           _updates.dispose();
+          closeEditorsFor((_) => true);
           draftSave?.cancel();
           _readTimer?.cancel();
           dismissDisclosures(rebuild: false);
@@ -523,6 +534,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (widget.autoStart && c.desktop) MediaWindows.handler = null;
+    closeEditorsFor((_) => true);
     closeMediaWindow();
     _updates.dispose();
     HardwareKeyboard.instance.removeHandler(_globalKeys);

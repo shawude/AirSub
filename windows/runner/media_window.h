@@ -16,10 +16,9 @@ class MediaWindow final : public Win32Window {
  public:
   using Value = flutter::EncodableValue;
   using Channel = flutter::MethodChannel<Value>;
-  MediaWindow(HWND chat, Channel* parent);
+  explicit MediaWindow(bool editor);
   ~MediaWindow() override;
-  bool Open(const Value& items);
-  void Discard(const Value& item);
+  int Run();
   void Close();
 
  protected:
@@ -33,15 +32,15 @@ class MediaWindow final : public Win32Window {
   void Dispatch(const flutter::MethodCall<Value>& call, Reply reply);
   void FinishShell();
   const HWND chat_;
-  Channel* parent_;
-  std::unique_ptr<Value> initial_;
+  const bool editor_;
+  HWND compare_ = nullptr;
   std::unique_ptr<flutter::FlutterViewController> view_;
   std::unique_ptr<Channel> channel_;
   std::unique_ptr<WindowChrome> chrome_;
   std::unique_ptr<VideoBridge> video_;
   ShellTask shell_;
   Reply reply_;
-  int32_t session_ = 0;
+  bool ready_ = false;
 };
 
 #endif  // RUNNER_MEDIA_WINDOW_H_

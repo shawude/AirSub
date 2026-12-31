@@ -16,8 +16,6 @@
 #include "window_chrome.h"
 #include "system_notices.h"
 
-class MediaWindow;
-
 // Owned by FlutterWindow. All Dart replies are sent on the platform thread.
 class DesktopBridge {
  public:
@@ -69,7 +67,6 @@ class DesktopBridge {
   Operation thumbnail_;
   Operation launch_;
   Operation policy_;
-  std::unique_ptr<MediaWindow> viewer_;
   std::wstring pending_drag_;
 };
 

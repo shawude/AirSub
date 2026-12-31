@@ -1368,6 +1368,134 @@ void main() {
     });
   }, skip: !Platform.isWindows);
 
+  testWidgets('编辑独立于原图，转发先暂存，仅发送编辑结果且关闭后拒收过期请求', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(1300, 850);
+      final original = File('assets/avatar.png').absolute;
+      final edited = File('assets/cat.png').readAsBytesSync();
+      final entry = Entry(
+        id: newId(),
+        mine: true,
+        date: DateTime.now(),
+        fileName: '原图.png',
+        path: original.path,
+        peerKey: pc.chatKey,
+      );
+      pc.messages.add(entry);
+      final calls = <MethodCall>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+        calls.add(call);
+        if ([
+          'isForeground',
+          'openPhotoEditor',
+          'openMediaWindow',
+        ].contains(call.method)) {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      await t.pumpWidget(AirSubApp(controller: pc, autoStart: true));
+      await _advance(t);
+      Future<Object?> signal(String method, Object args) async {
+        var ready = false;
+        Object? value;
+        const codec = StandardMethodCodec();
+        unawaited(
+          messenger.handlePlatformMessage(
+            PlatformBridge.channel.name,
+            codec.encodeMethodCall(MethodCall(method, args)),
+            (data) {
+              if (data != null) value = codec.decodeEnvelope(data);
+              ready = true;
+            },
+          ),
+        );
+        await _until(t, () => ready, method);
+        await _advance(t, 3);
+        return value;
+      }
+
+      final photo = find.byKey(ValueKey('media-bubble-${entry.id}'));
+      await t.tap(photo, kind: PointerDeviceKind.mouse);
+      await _until(
+        t,
+        () => calls.any((m) => m.method == 'openMediaWindow'),
+        '查看原图',
+      );
+      final session = calls
+          .singleWhere((m) => m.method == 'openMediaWindow')
+          .arguments['session'];
+      expect(
+        await signal('requestEditor', {
+          'session': session,
+          'id': entry.id,
+          'turns': 1,
+        }),
+        true,
+      );
+      final open = calls
+          .singleWhere((m) => m.method == 'openPhotoEditor')
+          .arguments;
+      expect(open['path'], original.path);
+      expect(open['turns'], 1);
+      await t.tap(
+        photo,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await _advance(t, 5);
+      await t.tap(find.text('编辑'));
+      await _until(
+        t,
+        () => calls.where((m) => m.method == 'openPhotoEditor').length == 2,
+        '同一图片重新激活编辑器',
+      );
+      expect(
+        calls
+            .lastWhere((m) => m.method == 'openPhotoEditor')
+            .arguments['session'],
+        open['session'],
+      );
+      final active = open['session'];
+      expect(
+        await signal('requestEditor', {
+          'session': -1,
+          'id': entry.id,
+          'turns': 0,
+        }),
+        false,
+      );
+      final targets =
+          await signal('editorTargets', {'session': active}) as List;
+      expect(targets.single['key'], pc.chatKey);
+      final args = {'session': active, 'target': pc.chatKey, 'png': edited};
+      expect(await signal('forwardEdited', args), true);
+      expect(phone.messages, hasLength(2));
+      expect(find.byKey(const ValueKey('attachment-tray')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('send-message')));
+      await _until(
+        t,
+        () =>
+            phone.messages.length == 3 &&
+            pc.messages.last.delivery == Delivery.sent,
+        '发送副本',
+      );
+      expect(phone.messages.last.fileName, '图片标注.png');
+      expect(File(phone.messages.last.path!).readAsBytesSync(), edited);
+      expect(pc.messages.last.path, isNot(original.path));
+      expect(File(pc.messages.last.path!).readAsBytesSync(), edited);
+      expect(original.readAsBytesSync(), isNot(edited));
+      await signal('editorClosed', active);
+      expect(await signal('forwardEdited', args), false);
+      expect(find.byKey(const ValueKey('attachment-tray')), findsNothing);
+      expect(calls.where((m) => m.method == 'closeMediaWindow'), isEmpty);
+    });
+  }, skip: !Platform.isWindows);
+
   testWidgets('电脑在气泡外长按划选、撤回范围、自动滚动、松手和退出', (t) async {
     await _paired(t, (pc, phone) async {
       t.view.physicalSize = const Size(1460, 900);

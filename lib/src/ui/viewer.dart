@@ -4,6 +4,7 @@ part of 'app.dart';
 /// connections are opened here.
 void runMediaViewer() {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaWindows._connect();
   runApp(
     MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -24,14 +25,16 @@ class MediaViewer extends StatefulWidget {
 }
 
 class _MediaViewerState extends State<MediaViewer> {
-  final _frame = WindowFrame(desktop: true);
+  final _frame = WindowFrame(desktop: true, captionHeight: 40);
   final _tools = GlobalKey();
   final _photo = GlobalKey<_ViewerPhotoState>();
-  var _markup = GlobalKey<_PhotoMarkupState>();
+  final _editor = GlobalKey<_PhotoEditorState>();
   var _player = GlobalKey<_InlineVideoState>();
   List<_ViewerItem> _items = [];
   int _index = 0, _width = -1;
-  bool _grid = false, _pinned = false, _editing = false;
+  bool _grid = false, _pinned = false;
+  int _session = 0, _turns = 0;
+  _ViewerItem? _editorSource;
   Timer? _feedbackTimer;
   String? _feedback;
   _ViewerItem get _current => _items[_index];
@@ -39,40 +42,70 @@ class _MediaViewerState extends State<MediaViewer> {
   @override
   void initState() {
     super.initState();
-    PlatformBridge.channel.setMethodCallHandler((call) async {
-      if (!mounted) return;
-      if (call.method == 'frameState') _frame.update(call.arguments);
-      if (call.method == 'showMedia') _show(call.arguments);
-      if (call.method == 'discardMedia' && _items.isNotEmpty) {
-        final id = (call.arguments as Map)['id'];
-        final current = _current;
-        if (current.id == id) {
-          if (ModalRoute.of(context)?.isCurrent == false) {
-            Navigator.of(context).popUntil((route) => route.isFirst);
-          }
-          setState(() => _items = []);
-          await _frame.action('close');
-        } else {
-          setState(() {
-            _items.removeWhere((item) => item.id == id);
-            _index = _items.indexOf(current);
-          });
-        }
-      }
-    });
+    MediaWindows.handler = _receive;
+    PlatformBridge.channel.setMethodCallHandler(_receive);
     unawaited(_ready());
+  }
+
+  Future<Object?> _receive(MethodCall call) async {
+    if (!mounted) return null;
+    if (call.method == 'frameState') _frame.update(call.arguments);
+    if (call.method == 'editorCloseRequested') {
+      final editor = _editor.currentState;
+      if (editor == null) {
+        await _frame.action('finishEditor');
+      } else {
+        await editor.requestClose();
+      }
+      return null;
+    }
+    if (call.method == 'showMedia' || call.method == 'activate') {
+      if (call.method == 'showMedia') _show(call.arguments);
+      await _frame.action('activate');
+      return true;
+    }
+    if (call.method == 'discardMedia' && _items.isNotEmpty) {
+      final id = (call.arguments as Map)['id'];
+      final current = _current;
+      if (current.id == id) {
+        if (ModalRoute.of(context)?.isCurrent == false) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
+        setState(() => _items = []);
+        await _frame.action('close');
+      } else {
+        setState(() {
+          _items.removeWhere((item) => item.id == id);
+          _index = _items.indexOf(current);
+        });
+      }
+    }
+    return true;
   }
 
   Future<void> _ready() async {
     await _frame.attach();
     if (!mounted) return;
-    final data = await PlatformBridge.channel.invokeMethod<Object?>(
-      'viewerReady',
-    );
+    final data = await MediaWindows.request('viewerReady');
     if (mounted && _items.isEmpty) _show(data);
   }
 
   void _show(Object? data) {
+    if (data case {
+      'edit': true,
+      'session': int session,
+      'id': String id,
+      'path': String path,
+      'name': String name,
+      'turns': int turns,
+    }) {
+      setState(() {
+        _session = session;
+        _turns = turns;
+        _editorSource = (id: id, path: path, name: name, video: false);
+      });
+      return;
+    }
     if (data case {'id': String current, 'items': List entries}) {
       final items = <_ViewerItem>[
         for (final row in entries)
@@ -96,14 +129,14 @@ class _MediaViewerState extends State<MediaViewer> {
         _items = items;
         _index = index;
         _grid = false;
-        _editing = !items[index].video && data['edit'] == true;
-        _markup = GlobalKey<_PhotoMarkupState>();
+        _session = data['session'] as int? ?? 0;
       });
     }
   }
 
   @override
   void dispose() {
+    MediaWindows.handler = null;
     _feedbackTimer?.cancel();
     PlatformBridge.channel.setMethodCallHandler(null);
     _frame.dispose();
@@ -111,7 +144,7 @@ class _MediaViewerState extends State<MediaViewer> {
   }
 
   void _go(int i) {
-    if (_editing || i < 0 || i >= _items.length) return;
+    if (i < 0 || i >= _items.length) return;
     setState(() {
       if (i != _index) _player = GlobalKey<_InlineVideoState>();
       _index = i;
@@ -121,7 +154,23 @@ class _MediaViewerState extends State<MediaViewer> {
   }
 
   void _toggleGrid() => setState(() => _grid = !_grid);
-  void _toggleEdit() => setState(() => _editing = !_editing);
+  Future<void> _edit() async {
+    if (_grid || _items.isEmpty || _current.video) return;
+    try {
+      if (await MediaWindows.accepted('requestEditor', {
+        'id': _current.id,
+        'session': _session,
+        'turns': _photo.currentState?._turns ?? 0,
+      })) {
+        return;
+      }
+    } on PlatformException {
+      // The original remains open, including its zoom and rotation.
+    } on MissingPluginException {
+      // Running on a host without an independent editing window.
+    }
+    if (mounted) _notice('无法打开编辑窗口');
+  }
 
   void _notice(String text) {
     _feedbackTimer?.cancel();
@@ -161,7 +210,7 @@ class _MediaViewerState extends State<MediaViewer> {
   }
 
   Future<void> _menu(Offset at) async {
-    if (_grid || _editing || _items.isEmpty) return;
+    if (_grid || _items.isEmpty) return;
     final item = _current;
     final action = await showBubbleMenu(
       context,
@@ -196,7 +245,7 @@ class _MediaViewerState extends State<MediaViewer> {
     }
     switch (action) {
       case 'edit':
-        _toggleEdit();
+        await _edit();
       case 'actual':
         _photo.currentState?.actual();
       case 'fit':
@@ -255,7 +304,7 @@ class _MediaViewerState extends State<MediaViewer> {
       return ColoredBox(
         color: const Color(0xff363638),
         child: SizedBox(
-          height: WindowFrame.height.toDouble(),
+          height: _frame.captionHeight.toDouble(),
           child: Row(
             children: [
               Row(
@@ -272,91 +321,75 @@ class _MediaViewerState extends State<MediaViewer> {
                     ),
                     line,
                   ],
-                  if (_editing) ...[
-                    tool('退出编辑', Icons.arrow_back_rounded, _toggleEdit),
+                  tool(
+                    '上一个',
+                    Icons.arrow_back_rounded,
+                    _grid || _index == 0 ? null : () => _go(_index - 1),
+                  ),
+                  tool(
+                    '下一个',
+                    Icons.arrow_forward_rounded,
+                    _grid || _index == _items.length - 1
+                        ? null
+                        : () => _go(_index + 1),
+                  ),
+                  tool(
+                    _grid ? '返回查看' : '全部图片和视频',
+                    Icons.grid_view_rounded,
+                    _toggleGrid,
+                    active: _grid,
+                  ),
+                  if (photo) ...[
+                    line,
                     tool(
-                      '撤销',
-                      Icons.undo_rounded,
-                      () => _markup.currentState?.undo(),
+                      '放大',
+                      Icons.zoom_in_rounded,
+                      () => _photo.currentState?.zoom(1.25),
                     ),
                     tool(
-                      '保存标注副本',
-                      Icons.save_outlined,
-                      () => _markup.currentState?.save(),
+                      '缩小',
+                      Icons.zoom_out_rounded,
+                      () => _photo.currentState?.zoom(.8),
                     ),
-                  ] else ...[
-                    tool(
-                      '上一个',
-                      Icons.arrow_back_rounded,
-                      _grid || _index == 0 ? null : () => _go(_index - 1),
-                    ),
-                    tool(
-                      '下一个',
-                      Icons.arrow_forward_rounded,
-                      _grid || _index == _items.length - 1
-                          ? null
-                          : () => _go(_index + 1),
-                    ),
-                    tool(
-                      _grid ? '返回查看' : '全部图片和视频',
-                      Icons.grid_view_rounded,
-                      _toggleGrid,
-                      active: _grid,
-                    ),
-                    if (photo) ...[
-                      line,
+                    if (wide) ...[
                       tool(
-                        '放大',
-                        Icons.zoom_in_rounded,
-                        () => _photo.currentState?.zoom(1.25),
+                        '原始大小 / 适应窗口',
+                        Icons.fit_screen_outlined,
+                        () => _photo.currentState?.toggleFit(),
                       ),
                       tool(
-                        '缩小',
-                        Icons.zoom_out_rounded,
-                        () => _photo.currentState?.zoom(.8),
+                        '向右旋转',
+                        Icons.rotate_right_rounded,
+                        () => _photo.currentState?.rotate(),
                       ),
-                      if (wide) ...[
-                        tool(
-                          '原始大小 / 适应窗口',
-                          Icons.fit_screen_outlined,
-                          () => _photo.currentState?.toggleFit(),
-                        ),
-                        tool(
-                          '向右旋转',
-                          Icons.rotate_right_rounded,
-                          () => _photo.currentState?.rotate(),
-                        ),
-                        tool('编辑', Icons.edit_outlined, _toggleEdit),
-                      ],
+                      tool('编辑', Icons.edit_outlined, _edit),
                     ],
-                    if (!_grid) ...[
-                      line,
-                      if (wide)
-                        tool(
-                          '复制',
-                          Icons.copy_outlined,
-                          () => _command('copyAttachment'),
-                        ),
+                  ],
+                  if (!_grid) ...[
+                    line,
+                    if (wide)
                       tool(
-                        '另存为',
-                        Icons.download_outlined,
-                        () => _command('saveAs'),
+                        '复制',
+                        Icons.copy_outlined,
+                        () => _command('copyAttachment'),
                       ),
-                      Builder(
-                        builder: (ctx) => tool(
-                          '更多',
-                          Icons.more_horiz_rounded,
-                          () {
-                            final render = ctx.findRenderObject()! as RenderBox;
-                            _menu(
-                              render.localToGlobal(
-                                Offset(0, render.size.height),
-                              ),
-                            );
-                          },
-                        ),
+                    tool(
+                      '另存为',
+                      Icons.download_outlined,
+                      () => _command('saveAs'),
+                    ),
+                    Builder(
+                      builder: (ctx) => tool(
+                        '更多',
+                        Icons.more_horiz_rounded,
+                        () {
+                          final render = ctx.findRenderObject()! as RenderBox;
+                          _menu(
+                            render.localToGlobal(Offset(0, render.size.height)),
+                          );
+                        },
                       ),
-                    ],
+                    ),
                   ],
                   const SizedBox(width: 4),
                 ],
@@ -364,9 +397,7 @@ class _MediaViewerState extends State<MediaViewer> {
               Expanded(
                 child: Center(
                   child: Text(
-                    _editing
-                        ? '图片标注'
-                        : _grid
+                    _grid
                         ? '${_items.length} 项'
                         : '${_index + 1} / ${_items.length}',
                     style: TextStyle(fontSize: 12, color: gray(190)),
@@ -442,44 +473,44 @@ class _MediaViewerState extends State<MediaViewer> {
 
   @override
   Widget build(BuildContext context) {
+    if (_editorSource case final source?) {
+      return _PhotoEditor(
+        key: _editor,
+        item: source,
+        session: _session,
+        turns: _turns,
+        frame: _frame,
+      );
+    }
     if (_items.isEmpty) return const ColoredBox(color: Color(0xff202020));
     final item = _current;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_editing) {
-            _toggleEdit();
-          } else if (_grid) {
+          if (_grid) {
             _toggleGrid();
           } else {
             _frame.action('close');
           }
         },
-        if (_editing) ...{
-          const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-              _markup.currentState?.save(),
-          const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-              _markup.currentState?.undo(),
-        } else ...{
-          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-              _go(_index - 1),
-          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-              _go(_index + 1),
-          const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-              _command('saveAs'),
-          const SingleActivator(LogicalKeyboardKey.keyC, control: true): () =>
-              _command('copyAttachment'),
-          const SingleActivator(LogicalKeyboardKey.keyR): () =>
-              _photo.currentState?.rotate(),
-          const SingleActivator(LogicalKeyboardKey.equal): () =>
-              _photo.currentState?.zoom(1.25),
-          const SingleActivator(LogicalKeyboardKey.minus): () =>
-              _photo.currentState?.zoom(.8),
-          const SingleActivator(LogicalKeyboardKey.digit0): () =>
-              _photo.currentState?.fit(),
-          const SingleActivator(LogicalKeyboardKey.space): () =>
-              _player.currentState?.toggle(),
-        },
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _go(_index - 1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _go(_index + 1),
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+            _command('saveAs'),
+        const SingleActivator(LogicalKeyboardKey.keyC, control: true): () =>
+            _command('copyAttachment'),
+        const SingleActivator(LogicalKeyboardKey.keyR): () =>
+            _photo.currentState?.rotate(),
+        const SingleActivator(LogicalKeyboardKey.equal): () =>
+            _photo.currentState?.zoom(1.25),
+        const SingleActivator(LogicalKeyboardKey.minus): () =>
+            _photo.currentState?.zoom(.8),
+        const SingleActivator(LogicalKeyboardKey.digit0): () =>
+            _photo.currentState?.fit(),
+        const SingleActivator(LogicalKeyboardKey.space): () =>
+            _player.currentState?.toggle(),
       },
       child: Focus(
         autofocus: true,
@@ -508,11 +539,7 @@ class _MediaViewerState extends State<MediaViewer> {
                                       windowed: true,
                                     ),
                                   )
-                                : _ViewerPhoto(
-                                    key: _photo,
-                                    item: item,
-                                    editor: _editing ? _markup : null,
-                                  ),
+                                : _ViewerPhoto(key: _photo, item: item),
                           ),
                   ),
                 ],

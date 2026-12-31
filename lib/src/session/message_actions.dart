@@ -71,12 +71,9 @@ extension PrivateActions on TransferController {
               onSealing?.call(e);
               _refresh();
               if (inform) unawaited(_flushReceipts());
-              // Only retire the Android copy we made for the normal message.
+              // Retire the app-owned copy, including forwarded photo edits.
               // Downloads and user-selected original files remain the user's files.
-              if (!desktop &&
-                  e.mine &&
-                  e.path != null &&
-                  p.isWithin(p.join(home.path, 'outbox', e.id), e.path!)) {
+              if (_ownsOutboxCopy(e, home, desktop)) {
                 try {
                   await File(e.path!).delete();
                 } on FileSystemException {

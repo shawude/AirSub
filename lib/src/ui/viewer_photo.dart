@@ -1,9 +1,8 @@
 part of 'app.dart';
 
 class _ViewerPhoto extends StatefulWidget {
-  const _ViewerPhoto({super.key, required this.item, this.editor});
+  const _ViewerPhoto({super.key, required this.item});
   final _ViewerItem item;
-  final GlobalKey<_PhotoMarkupState>? editor;
 
   @override
   State<_ViewerPhoto> createState() => _ViewerPhotoState();
@@ -158,14 +157,6 @@ class _ViewerPhotoState extends State<_ViewerPhoto> {
           dimension: 24,
           child: CircularProgressIndicator(strokeWidth: 2),
         ),
-      );
-    }
-    if (widget.editor case final editor?) {
-      return _PhotoMarkup(
-        key: editor,
-        image: _image!.image,
-        item: widget.item,
-        turns: _turns,
       );
     }
     _ratio = MediaQuery.devicePixelRatioOf(context);

@@ -11,7 +11,10 @@ class WindowChrome {
   WindowChrome(HWND window, HWND view, Observer observer);
   ~WindowChrome();
   bool SetCustom(bool enabled, int height, int button_width);
-  void SetToolbarWidth(int width) { toolbar_width_ = width; }
+  void SetToolbarWidth(int width, int trailing = 0) {
+    toolbar_width_ = width;
+    trailing_width_ = trailing;
+  }
   std::optional<LRESULT> Handle(UINT message, WPARAM wparam, LPARAM lparam);
 
  private:
@@ -30,5 +33,6 @@ class WindowChrome {
   int height_ = 0;
   int button_width_ = 0;
   int toolbar_width_ = 0;
+  int trailing_width_ = 0;
 };
 #endif  // RUNNER_WINDOW_CHROME_H_

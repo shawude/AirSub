@@ -5,6 +5,8 @@
 #include <objidl.h>
 
 #include <string>
+#include <cstdint>
+#include <vector>
 
 namespace FileExchange {
 HRESULT DragData(const std::wstring& path, IDataObject** data);
@@ -12,6 +14,7 @@ HRESULT DragData(const std::wstring& path, IDataObject** data);
 // ShellTask's STA worker, so decoding a large photo cannot stall the window.
 HRESULT Drag(HWND owner, const std::wstring& path);
 HRESULT Copy(HWND owner, const std::wstring& path, bool image);
+HRESULT CopyPng(HWND owner, const std::vector<uint8_t>& png);
 HRESULT Reveal(const std::wstring& path);
 }  // namespace FileExchange
 

@@ -15,55 +15,75 @@ using platform_value::Field;
 using platform_value::Wide;
 using Kind = ShellTask::Kind;
 constexpr UINT_PTR kShellTimer = 0xA519;
+constexpr UINT kCloseEditor = WM_APP + 0x433;
+
+// If the viewer is snapped to one side, use the other half of the work area.
+// Never resize or move the user's viewer to make space for the editor.
+RECT InitialRect(HWND chat, HWND viewer, const RECT& work) {
+  const auto dpi = GetDpiForWindow(viewer ? viewer : chat);
+  const LONG w = std::min<LONG>(MulDiv(960, dpi, 96), work.right - work.left);
+  const LONG h = std::min<LONG>(MulDiv(760, dpi, 96), work.bottom - work.top);
+  LONG x = (work.left + work.right - w) / 2;
+  LONG y = (work.top + work.bottom - h) / 2;
+  RECT other{};
+  if (viewer && GetWindowRect(viewer, &other)) {
+    const LONG sw = other.right - other.left;
+    const LONG left = other.left - work.left;
+    const LONG right = work.right - other.right;
+    const LONG minimum = MulDiv(440, dpi, 96);
+    if (std::max(left, right) >= std::max(minimum, sw * 3 / 4)) {
+      LONG width = std::min(std::max(left, right), sw);
+      x = left >= right ? other.left - width : other.right;
+      return {x, std::max(work.top, other.top), x + width, std::min(work.bottom, other.bottom)};
+    }
+    const LONG offset = MulDiv(36, dpi, 96);
+    x = std::clamp(other.left + offset, work.left, work.right - w);
+    y = std::clamp(other.top + offset, work.top, work.bottom - h);
+  }
+  return {x, y, x + w, y + h};
+}
 }  // namespace
 
-MediaWindow::MediaWindow(HWND chat, Channel* parent)
-    : chat_(chat), parent_(parent) {}
+MediaWindow::MediaWindow(bool editor)
+    : chat_(FindWindowW(L"AirSubDesktopWindow", nullptr)), editor_(editor) {}
 
-MediaWindow::~MediaWindow() {
-  parent_ = nullptr;
-  Close();
-}
+MediaWindow::~MediaWindow() { Close(); }
 
-bool MediaWindow::Open(const Value& items) {
-  session_ = Field<int32_t>(&items, "session");
-  if (GetHandle() && channel_ && !initial_) {
-    channel_->InvokeMethod("showMedia", std::make_unique<Value>(items));
-    if (IsIconic(GetHandle())) ShowWindow(GetHandle(), SW_RESTORE);
-    SetForegroundWindow(GetHandle());
-    return true;
+int MediaWindow::Run() {
+  if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
+      GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) {
+    return EXIT_FAILURE;
   }
-  initial_ = std::make_unique<Value>(items);
-  if (GetHandle()) return true;
-  if (Create(L"同频 · 图片与视频", Point(0, 0), Size(960, 760), true)) return true;
-  Close();
-  return false;
+  if (editor_) {
+    const HWND other = FindWindowW(L"AirSubMediaWindow", nullptr);
+    if (other && IsWindowVisible(other) && !IsIconic(other)) compare_ = other;
+  }
+  SetQuitOnClose(true);
+  if (!Create(editor_ ? L"同频 · 编辑图片" : L"同频 · 图片与视频",
+              Point(0, 0), Size(960, 760), editor_ ? Role::editor : Role::viewer)) {
+    return EXIT_FAILURE;
+  }
+  MSG message{};
+  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+  return EXIT_SUCCESS;
 }
 
 void MediaWindow::Close() {
   if (GetHandle()) DestroyWindow(GetHandle());
 }
 
-void MediaWindow::Discard(const Value& item) {
-  if (!GetHandle() || Field<int32_t>(&item, "session") != session_) return;
-  if (initial_ || !channel_) {
-    Close();
-  } else {
-    channel_->InvokeMethod("discardMedia", std::make_unique<Value>(item));
-  }
-}
-
 bool MediaWindow::OnCreate() {
   const auto hwnd = GetHandle();
   MONITORINFO info{};
   info.cbSize = sizeof(info);
-  if (GetMonitorInfoW(MonitorFromWindow(chat_, MONITOR_DEFAULTTONEAREST), &info)) {
-    const auto& work = info.rcWork;
-    const auto dpi = GetDpiForWindow(chat_);
-    const LONG w = std::min<LONG>(MulDiv(960, dpi, 96), work.right - work.left);
-    const LONG h = std::min<LONG>(MulDiv(760, dpi, 96), work.bottom - work.top);
-    SetWindowPos(hwnd, nullptr, (work.left + work.right - w) / 2,
-                 (work.top + work.bottom - h) / 2, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+  const HWND anchor = compare_ ? compare_ : chat_;
+  if (GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &info)) {
+    const auto bounds = InitialRect(chat_, compare_, info.rcWork);
+    SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                 bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
   }
   const BOOL dark = TRUE;
   DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
@@ -75,7 +95,7 @@ bool MediaWindow::OnCreate() {
   if (!view_->engine() || !view_->view()) return false;
   const auto child = view_->view()->GetNativeWindow();
   SetChildContent(child);
-  video_ = std::make_unique<VideoBridge>(hwnd, view_->engine());
+  if (!editor_) video_ = std::make_unique<VideoBridge>(hwnd, view_->engine());
   channel_ = std::make_unique<Channel>(view_->engine()->messenger(), "airsub/platform",
                                      &flutter::StandardMethodCodec::GetInstance());
   channel_->SetMethodCallHandler([this](const auto& call, Reply reply) {
@@ -98,7 +118,6 @@ bool MediaWindow::OnCreate() {
 
 void MediaWindow::OnDestroy() {
   if (!view_) return;
-  if (parent_) parent_->InvokeMethod("viewerClosed", std::make_unique<Value>(session_));
   shell_.CancelDialog();
   if (reply_) {
     reply_->Success(Value(false));
@@ -115,10 +134,8 @@ void MediaWindow::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) 
   const auto& method = call.method_name();
   const auto* args = call.arguments();
   const auto hwnd = GetHandle();
-  if (method == "viewerReady") {
-    reply->Success(initial_ ? *initial_ : Value());
-    initial_.reset();
-  } else if (method == "customFrame") {
+  if (method == "customFrame") {
+    ready_ = true;
     const bool ok = chrome_->SetCustom(true, Field<int32_t>(args, "height"),
                                       Field<int32_t>(args, "buttonWidth"));
     if (!ok) {
@@ -127,11 +144,16 @@ void MediaWindow::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) 
       reply->Success(Value(IsZoomed(hwnd) != FALSE));
     }
   } else if (method == "toolbarWidth") {
-    chrome_->SetToolbarWidth(Field<int32_t>(args, "width"));
+    chrome_->SetToolbarWidth(Field<int32_t>(args, "width"), Field<int32_t>(args, "trailing"));
     reply->Success();
   } else if (method == "windowAction") {
     const auto action = Field<std::string>(args, "action");
-    if (action == "close") {
+    if (action == "finishEditor" || action == "dismissMedia") {
+      PostMessageW(hwnd, kCloseEditor, 0, 0);
+    } else if (action == "activate") {
+      if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+      SetForegroundWindow(hwnd);
+    } else if (action == "close") {
       PostMessageW(hwnd, WM_CLOSE, 0, 0);
     } else if (action == "minimize") {
       PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
@@ -142,7 +164,8 @@ void MediaWindow::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) 
   } else if (method == "pinViewer") {
     reply->Success(Value(SetWindowPos(hwnd, Field<bool>(args, "pinned") ?
         HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) != FALSE));
-  } else if (method == "saveAs" || method == "openWith" || method == "revealFile" ||
+  } else if ((editor_ && method == "copyEdited") ||
+             method == "saveAs" || method == "openWith" || method == "revealFile" ||
              method == "copyAttachment" || method == "videoThumbnail") {
     if (shell_.busy()) {
       if (method == "videoThumbnail") {
@@ -153,14 +176,21 @@ void MediaWindow::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) 
       }
       return;
     }
-    const auto kind = method == "saveAs" ? Kind::save :
+    const auto kind = method == "copyEdited" ? Kind::copyPng :
+                      method == "saveAs" ? Kind::save :
                       method == "openWith" ? Kind::openWith :
                       method == "revealFile" ? Kind::revealFile :
                       method == "videoThumbnail" ? Kind::thumbnail :
                       Field<bool>(args, "image") ? Kind::copyImage : Kind::copyFile;
     ShellTask::Request request{kind, Wide(Field<std::string>(args, "path")),
                                     Wide(Field<std::string>(args, "name"))};
-    if (kind == Kind::save) request.png = Field<std::vector<uint8_t>>(args, "png");
+    if (kind == Kind::save || kind == Kind::copyPng) {
+      request.png = Field<std::vector<uint8_t>>(args, "png");
+      if (editor_ && request.png.empty()) {
+        reply->Error("image", "编辑结果为空");
+        return;
+      }
+    }
     if (!shell_.Start(hwnd, std::move(request))) {
       reply->Error("shell-start", "无法启动文件操作");
       return;
@@ -190,9 +220,15 @@ void MediaWindow::FinishShell() {
 
 LRESULT MediaWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam,
                                    LPARAM lparam) noexcept {
+  if (message == kCloseEditor) {
+    Close();
+    return 0;
+  }
   if (message == WM_CLOSE) {
     if (shell_.busy() && !IsWindowEnabled(hwnd)) {
       shell_.ActivateDialog();
+    } else if (editor_ && channel_ && ready_) {
+      channel_->InvokeMethod("editorCloseRequested", nullptr);
     } else {
       Close();
     }

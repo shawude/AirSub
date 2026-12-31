@@ -1168,10 +1168,7 @@ class TransferController extends SessionEvents {
       }
       return;
     }
-    if (!desktop &&
-        e.mine &&
-        e.path != null &&
-        p.isWithin(p.join(home.path, 'outbox', e.id), e.path!)) {
+    if (_ownsOutboxCopy(e, home, desktop)) {
       try {
         await File(e.path!).delete();
       } on FileSystemException {
@@ -1189,6 +1186,9 @@ class TransferController extends SessionEvents {
     await _cleanupTask;
     _cleanupTimer?.cancel();
     await _outboxIdle?.future;
+    if (desktop && _editedDrafts.isNotEmpty) {
+      await discardPickerFiles(_editedDrafts.toList(), home);
+    }
     for (final e in _playback.keys.toList()) {
       await closeVideo(e);
     }

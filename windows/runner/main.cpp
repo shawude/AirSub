@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "flutter_window.h"
+#include "media_window.h"
 #include "portable_update.h"
 #include "standby_launcher.h"
 #include "utils.h"
@@ -13,6 +14,17 @@
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   auto command_line_arguments = GetCommandLineArguments();
+  // Keep one ANGLE renderer per process. Auxiliary windows receive content
+  // only through their parent's private pipes. Never start a second chat.
+  if (command_line_arguments.size() == 1 &&
+      (command_line_arguments.front() == "--media-viewer" ||
+       command_line_arguments.front() == "--photo-editor")) {
+    const auto com = OleInitialize(nullptr);
+    SetCurrentProcessExplicitAppUserModelID(L"AirSub.TongPin");
+    const int result = MediaWindow(command_line_arguments.front() == "--photo-editor").Run();
+    if (SUCCEEDED(com)) OleUninitialize();
+    return result;
+  }
   const bool tray_only = command_line_arguments.size() == 1 &&
                          command_line_arguments.front() == "--tray";
   const bool restoring = command_line_arguments.size() == 1 &&

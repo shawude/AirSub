@@ -254,6 +254,7 @@ extension _DesktopActions on _Home {
 
   Future<bool> openMediaWindow(Entry e, {bool edit = false}) async {
     if (!_available(e)) return false;
+    if (edit && e.picture) return openPhotoEditor(e, 0);
     final items = c.messages
         .where((m) => !m.ephemeral && m.path != null && (m.picture || m.video))
         .toSet();
@@ -261,9 +262,8 @@ extension _DesktopActions on _Home {
     final session = ++_viewerSession;
     _viewerItems = items;
     try {
-      if (await PlatformBridge.accepted('openMediaWindow', {
+      if (await MediaWindows.accepted('openMediaWindow', {
         'session': session,
-        'edit': edit,
         'id': e.id,
         'items': [
           for (final m in items)
@@ -289,12 +289,11 @@ extension _DesktopActions on _Home {
   void closeMediaWindow() {
     if (_viewerItems.isEmpty) return;
     _viewerItems = {};
-    unawaited(
-      PlatformBridge.call('closeMediaWindow').catchError((Object _) {}),
-    );
+    unawaited(MediaWindows.send('closeMediaWindow').catchError((Object _) {}));
   }
 
   void invalidateMedia(Entry entry) {
+    closeEditorsFor((source) => identical(source, entry));
     if (!_viewerItems.contains(entry)) return;
     if (_viewerItems.length == 1) {
       closeMediaWindow();
@@ -302,12 +301,120 @@ extension _DesktopActions on _Home {
     }
     _viewerItems.remove(entry);
     unawaited(
-      PlatformBridge.call('discardMedia', {
+      MediaWindows.send('discardMedia', {
         'session': _viewerSession,
         'id': entry.id,
       }).catchError((Object _) {
         if (mounted) closeMediaWindow();
       }),
     );
+  }
+
+  void closeEditorsFor(bool Function(Entry) shouldClose) {
+    for (final pair in _photoEditors.entries.toList()) {
+      if (!shouldClose(pair.value)) continue;
+      _photoEditors.remove(pair.key);
+      unawaited(
+        MediaWindows.send('closePhotoEditor', {
+          'session': pair.key,
+        }).catchError((Object _) {}),
+      );
+    }
+  }
+
+  Future<bool> openPhotoEditor(Entry source, int turns) async {
+    if (!mounted ||
+        source.ephemeral ||
+        !source.picture ||
+        source.path == null ||
+        c.clearing ||
+        !_windows) {
+      return false;
+    }
+    final current = _photoEditors.entries
+        .where((p) => identical(p.value, source))
+        .firstOrNull;
+    final session = current?.key ?? ++_nextEditor;
+    _photoEditors[session] = source;
+    try {
+      final opened = await MediaWindows.accepted('openPhotoEditor', {
+        'session': session,
+        'edit': true,
+        'turns': turns % 4,
+        'id': source.id,
+        'path': source.path!,
+        'name': source.fileName!,
+      });
+      if (opened) return true;
+    } on PlatformException {
+      // The original photo remains available in the viewer.
+    } on MissingPluginException {
+      // Older hosts do not provide an editor.
+    }
+    _photoEditors.remove(session);
+    return false;
+  }
+
+  Future<Object?> _mediaMessage(MethodCall call) async {
+    if (!mounted) return null;
+    if (call.method == 'editorClosed') {
+      _photoEditors.remove(call.arguments);
+      return null;
+    }
+    if (call.method == 'viewerClosed') {
+      if (call.arguments == _viewerSession) _viewerItems.clear();
+      return null;
+    }
+    if (!mounted || !c.desktop || c.clearing || call.arguments is! Map) {
+      return false;
+    }
+    final args = call.arguments as Map;
+    final session = args['session'];
+    if (call.method == 'requestEditor') {
+      if (session != _viewerSession) return false;
+      final source = _viewerItems.where((e) => e.id == args['id']).firstOrNull;
+      if (source == null || !source.picture || source.ephemeral) return false;
+      final opened = await openPhotoEditor(source, args['turns'] as int? ?? 0);
+      if (!opened && mounted) notice('无法打开编辑窗口');
+      return opened;
+    }
+    final source = _photoEditors[session];
+    if (source == null || !source.picture || source.ephemeral) return false;
+    final chats = [
+      for (final room in c.groups)
+        {'key': room.key, 'name': room.name, 'group': true},
+      for (final peer in c.link.pairedDevices)
+        {'key': peer.key, 'name': peer.name, 'group': false},
+    ];
+    if (call.method == 'editorTargets') return chats;
+    if (args case {'target': String target, 'png': Uint8List png}) {
+      if (!chats.any((row) => row['key'] == target) ||
+          choosing ||
+          _submitting ||
+          c.switching ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          (c.burnMode &&
+              target != c.chatKey &&
+              (editor.text.isNotEmpty || sharedFiles.isNotEmpty))) {
+        return false;
+      }
+      if (target != c.chatKey) await _switchDevice(target);
+      if (!_canAcceptFiles(target) || _photoEditors[session] != source) {
+        return false;
+      }
+      final home = c.home;
+      final draft = await stageEditedPhoto(home, png);
+      if (!_canAcceptFiles(target) || _photoEditors[session] != source) {
+        await discardPickerFiles([draft], home);
+        return false;
+      }
+      await receiveFiles([draft]);
+      if (mounted) {
+        await PlatformBridge.call('activateChat');
+        if (mounted) inputFocus.requestFocus();
+      }
+      return true;
+    }
+    return false;
   }
 }

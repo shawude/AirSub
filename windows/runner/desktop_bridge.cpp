@@ -10,7 +10,6 @@
 
 #include "desktop_environment.h"
 #include "file_exchange.h"
-#include "media_window.h"
 #include "key_protection.h"
 #include "lan_interfaces.h"
 #include "nearby_service.h"
@@ -422,16 +421,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
   } else if (method == "openWith" || method == "revealFile") {
     StartShell(launch_, {method == "openWith" ? Kind::openWith : Kind::revealFile,
                          text("path")}, std::move(reply));
-  } else if (method == "openMediaWindow" && args) {
-    if (!viewer_ || !viewer_->GetHandle()) {
-      viewer_ = std::make_unique<MediaWindow>(window_, &channel_);
-    }
-    reply->Success(Value(viewer_->Open(*args)));
-  } else if (method == "closeMediaWindow") {
-    if (viewer_) viewer_->Close();
-    reply->Success();
-  } else if (method == "discardMedia" && args) {
-    if (viewer_) viewer_->Discard(*args);
+  } else if (method == "activateChat") {
+    ShowWindowAgain();
     reply->Success();
   } else if (method == "pickFiles") {
     const Kind kind = Field<bool>(args, "media") ? Kind::media :

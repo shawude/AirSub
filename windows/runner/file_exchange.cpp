@@ -53,16 +53,10 @@ WICBitmapTransformOptions Orientation(IWICBitmapFrameDecode* frame) {
   }
 }
 
-Memory Bitmap(const std::wstring& path) {
+Memory BitmapFromDecoder(IWICImagingFactory* factory, IWICBitmapDecoder* decoder) {
   Memory none(nullptr, GlobalFree);
-  ComPtr<IWICImagingFactory> factory;
-  ComPtr<IWICBitmapDecoder> decoder;
   ComPtr<IWICBitmapFrameDecode> frame;
-  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
-      FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-          WICDecodeMetadataCacheOnDemand, &decoder)) ||
-      FAILED(decoder->GetFrame(0, &frame))) return none;
+  if (FAILED(decoder->GetFrame(0, &frame))) return none;
   UINT w = 0, h = 0;
   if (FAILED(frame->GetSize(&w, &h)) || !w || !h ||
       static_cast<UINT64>(w) * h > 25000000) return none;
@@ -96,9 +90,59 @@ Memory Bitmap(const std::wstring& path) {
   if (FAILED(hr)) return none;
   return block;
 }
+
+Memory Bitmap(const std::wstring& path) {
+  ComPtr<IWICImagingFactory> factory;
+  ComPtr<IWICBitmapDecoder> decoder;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+          WICDecodeMetadataCacheOnDemand, &decoder))) return Memory(nullptr, GlobalFree);
+  return BitmapFromDecoder(factory.Get(), decoder.Get());
+}
 }  // namespace
 
 namespace FileExchange {
+// An edit is a flattened image. Do not also offer CF_HDROP for its source:
+// file-aware targets must never receive the uncropped or unredacted original.
+HRESULT CopyPng(HWND owner, const std::vector<uint8_t>& png) {
+  if (png.empty() || png.size() > MAXDWORD) return E_INVALIDARG;
+  ComPtr<IWICImagingFactory> factory;
+  ComPtr<IWICStream> stream;
+  ComPtr<IWICBitmapDecoder> decoder;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->CreateStream(&stream)) ||
+      FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(png.data()),
+                                         static_cast<DWORD>(png.size()))) ||
+      FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
+                        WICDecodeMetadataCacheOnDemand, &decoder))) return E_INVALIDARG;
+  auto bitmap = BitmapFromDecoder(factory.Get(), decoder.Get());
+  if (!bitmap) return E_FAIL;
+  const UINT format = RegisterClipboardFormatW(L"PNG");
+  auto encoded = Allocate(png.size());
+  if (auto* bytes = GlobalLock(encoded.get())) {
+    std::memcpy(bytes, png.data(), png.size());
+    GlobalUnlock(encoded.get());
+  } else {
+    return E_OUTOFMEMORY;
+  }
+  if (!IsWindow(owner) || !OpenClipboard(owner)) return E_ACCESSDENIED;
+  bool copied = false;
+  if (EmptyClipboard()) {
+    if (format && SetClipboardData(format, encoded.get())) {
+      encoded.release();
+      copied = true;
+    }
+    if (SetClipboardData(CF_DIB, bitmap.get())) {
+      bitmap.release();
+      copied = true;
+    }
+  }
+  CloseClipboard();
+  return copied ? S_OK : E_FAIL;
+}
+
 HRESULT DragData(const std::wstring& path, IDataObject** data) {
   if (path.empty() || !data) return E_INVALIDARG;
   *data = nullptr;

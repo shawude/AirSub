@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:airsub/src/data/platform_bridge.dart';
 import 'package:airsub/src/ui/app.dart';
@@ -92,47 +91,11 @@ void main() {
     expect(t.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 1);
     await t.tap(find.byTooltip('编辑'));
     await t.pump();
-    final canvas = find.byKey(const ValueKey('markup-canvas'));
-    await t.tap(find.byTooltip('椭圆'));
-    await t.pump();
-    await t.drag(canvas, const Offset(90, 70), kind: PointerDeviceKind.mouse);
-    await t.tap(find.byTooltip('撤销'));
-    await t.tap(find.byTooltip('画笔'));
-    await t.pump();
-    final start = t.getCenter(canvas) - const Offset(60, 0);
-    final pen = await t.startGesture(start, kind: PointerDeviceKind.mouse);
-    await pen.moveBy(const Offset(30, 0));
-    await pen.moveBy(const Offset(90, 0));
-    await pen.up();
-    await t.pump();
-    await t.tap(find.text('保存副本'));
-    for (
-      var i = 0;
-      i < 100 && !operations.any((m) => m.method == 'saveAs');
-      ++i
-    ) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await t.pump(const Duration(milliseconds: 16));
-    }
-    final saved = operations.singleWhere((m) => m.method == 'saveAs').arguments;
-    expect(saved['name'], 'listener_online-标注.png');
-    expect(saved['path'], items[0]['path']);
-    await t.runAsync(() async {
-      final codec = await ui.instantiateImageCodec(saved['png'] as Uint8List);
-      final result = (await codec.getNextFrame()).image;
-      expect((result.width, result.height), (1032, 990));
-      final rgba = await result.toByteData();
-      final center =
-          ((result.height ~/ 2) * result.width + result.width ~/ 2) * 4;
-      expect(rgba!.getUint8(center), 255);
-      expect(rgba.getUint8(center + 1), 69);
-      result.dispose();
-      codec.dispose();
-    });
-    await t.tap(find.byTooltip('退出编辑'));
-    await t.pump();
+    final edit = operations.singleWhere((op) => op.method == 'requestEditor');
+    expect(edit.arguments, {'session': 1, 'id': '0', 'turns': 1});
+    expect(find.byKey(const ValueKey('markup-canvas')), findsNothing);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(t.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 1);
     await t.tap(find.byTooltip('置顶'));
     await t.pump();
     expect(find.byTooltip('取消置顶'), findsOneWidget);

@@ -235,6 +235,8 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       return PickFiles(owner, request.kind, &result->paths, cancelled);
     case Kind::save:
       return SaveFile(owner, request, cancelled);
+    case Kind::copyPng:
+      return FileExchange::CopyPng(owner, request.png);
     case Kind::copyFile:
     case Kind::copyImage:
       return FileExchange::Copy(owner, request.path, request.kind == Kind::copyImage);

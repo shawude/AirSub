@@ -17,7 +17,7 @@ class ShellTask {
  public:
   static constexpr UINT kFinished = WM_APP + 0x423;
   enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder,
-                    copyFile, copyImage, openWith, revealFile,
+                    copyFile, copyImage, copyPng, openWith, revealFile,
                     firewall, update, release };
   struct Request {
     Kind kind;

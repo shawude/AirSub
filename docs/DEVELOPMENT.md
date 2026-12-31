@@ -64,11 +64,11 @@ Flutter 按构建机架构输出到 `build\windows\x64\runner\Release` 或 `buil
 .\tool\windows\build_packages.ps1
 ```
 
-如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.3 为例，`-Architecture` 用于校验产物，不会跨架构编译。
+如需验证文件选择、另存为和防火墙状态查询，可在上面的命令后加 `-CheckFileDialogs`。已有干净的原生 Release 目录时，也可直接运行[打包脚本](../tool/windows/package.ps1)。以下以 x64 和版本 0.1.4 为例，`-Architecture` 用于校验产物，不会跨架构编译。
 
 ```powershell
 .\tool\windows\package.ps1 -Architecture x64 -IncludeRuntime
-.\dist\v0.1.3\Windows\AirSub-v0.1.3-windows-x64.exe --verify
+.\dist\v0.1.4\Windows\AirSub-v0.1.4-windows-x64.exe --verify
 ```
 
 脚本从 Visual Studio 选择目标架构的 VC++ 运行库，逐个校验程序、DLL 和 Dart 快照，每种架构只输出单文件 EXE 和同名 `.sha256`，运行文件内嵌在 EXE 中。单文件启动器依赖 .NET Framework，ARM64 使用支持原生 Arm64 的 [4.8.1](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/)。`--verify` 只测试解包，不启动聊天会话，也不访问本机运行缓存。
@@ -114,27 +114,27 @@ Flutter 在首次构建时按需生成 Gradle 启动脚本、包装器 JAR 和 `
 
 版本来自 [pubspec.yaml](../pubspec.yaml)。本机临时文件放在 `build/`，归档和本机工具分别放在 `artifacts/` 和 `work/`。这三个目录和 `dist/` 都由 Git 忽略。`flutter clean` 会清理构建目录，先把需要的包整理到 `dist/`。
 
-[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 6 个包。以版本 0.1.3 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将直接包含 ARM64 EXE 和同名 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
+[整理工具](../tool/packages.py)使用 Python 3。首次整理需要同一版本的全部 6 个包。以版本 0.1.4 为例，先完成上面的 Windows x64 打包和 Android 两次构建。将直接包含 ARM64 EXE 和同名 `.sha256` 的目录传给 `--windows-arm64`。将未签名 IPA 和同名 `.sha256` 放在一起。按实际路径调整参数，在仓库根目录执行以下命令。
 
 ```powershell
-python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.3/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
+python -B tool/packages.py --windows-arm64 build/imports/arm64/v0.1.4/Windows --android-dir build/app/outputs/flutter-apk --ios-unsigned build/imports/ios/AirSub-iOS-unsigned.ipa
 python -B tool/packages.py --check
 ```
 
-| `dist/v0.1.3/` 内的相对路径 | 用途 |
+| `dist/v0.1.4/` 内的相对路径 | 用途 |
 | --- | --- |
-| `Windows/AirSub-v0.1.3-windows-x64.exe` | x64 Windows 单文件程序 |
-| `Windows/AirSub-v0.1.3-windows-arm64.exe` | ARM64 Windows 单文件程序 |
-| `Android/AirSub-v0.1.3-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
-| `Android/AirSub-v0.1.3-android-arm64-v8a-test.apk` | Android ARM64 分包 |
-| `Android/AirSub-v0.1.3-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
-| `iOS/AirSub-v0.1.3-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
+| `Windows/AirSub-v0.1.4-windows-x64.exe` | x64 Windows 单文件程序 |
+| `Windows/AirSub-v0.1.4-windows-arm64.exe` | ARM64 Windows 单文件程序 |
+| `Android/AirSub-v0.1.4-android-armeabi-v7a-test.apk` | Android ARMv7 分包 |
+| `Android/AirSub-v0.1.4-android-arm64-v8a-test.apk` | Android ARM64 分包 |
+| `Android/AirSub-v0.1.4-android-all-test.apk` | Android 通用包，包含 ARM64、ARMv7 和 x86_64 |
+| `iOS/AirSub-v0.1.4-ios-arm64-unsigned.ipa` | iOS 真机构建，需要自行签名 |
 
 每个包旁有一份同名 `.sha256`，版本目录中的 `SHA256SUMS.txt` 汇总 6 个包的相对路径和摘要。整理工具还会创建预留的 `Linux/` 目录，其中的文件不计入清单。更新单个平台时只传该平台的参数，其余包从当前版本目录读取。只在本机打包 Windows 时，无需运行跨平台整理工具。
 
 导入 Android 包时，如果 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指向的 SDK 包含可用的 Build Tools，工具会调用 Android Build Tools 和 Java 核对包名、版本及调试签名，并检查三个 APK 的签名证书是否一致。缺少这些工具时需另行核对。`--check` 仅读取已整理目录，检查包结构、平台目录和校验值，不执行导入或上传。
 
-在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.3-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
+在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.4-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
 
 ## 发布客户端更新
 

@@ -18,6 +18,10 @@
 
 **源码库不存放安装包和个人数据。** 本机构建使用 `build/`，分发包按[归档约定](docs/DEVELOPMENT.md#统一整理和校验安装包)放在 `dist/v<版本号>/<平台>/`。签名证书、私钥、描述文件、环境变量文件、聊天库、配对材料和运行日志留在本地。文档图片只使用示例数据。
 
+## 应用内 Emoji
+
+三端统一使用 Apple Emoji 图稿。普通文字、输入框、消息选区和引用继承全局主题。表情选择器和自绘标注使用 `AppEmoji.family`，混排使用 `AppEmoji.fallback`，保留原始 Unicode 序列。配对页沿用同源高清图和固定顺序。新增界面遵守 [Emoji 规范](docs/DEVELOPMENT.md#emoji-规范)。
+
 ## 提交方式
 
 采用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。一次提交解决一个可以单独说明和验证的问题。标题写明范围与改动，正文交代原因、影响和验证结果，有未验证的平台时直接注明。

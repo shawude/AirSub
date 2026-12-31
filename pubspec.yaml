@@ -28,3 +28,7 @@ flutter:
     - shaders/glass.frag
   assets:
     - assets/
+  fonts:
+    - family: AirSub Emoji
+      fonts:
+        - asset: assets/airsub-emoji.ttf

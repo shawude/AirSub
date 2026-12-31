@@ -1,4 +1,4 @@
-"""Prepare the ten Apple pairing symbols offline after the initial fetch.
+"""Prepare the shared color emoji fallback and ten high-resolution pairing symbols.
 
 Artwork © Apple Inc. See https://github.com/iamcal/emoji-data#image-sets
 for usage restrictions. Do not commit these assets to the public repository.
@@ -10,6 +10,8 @@ from hashlib import sha256
 from pathlib import Path
 from time import sleep
 from urllib.request import urlopen
+
+from emoji_font import prepare_font
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 REVISION = "e77759c296ed37beb0dbd63908b43d8619509c6d"
@@ -53,10 +55,13 @@ def prepare(code, offline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="only verify local artwork")
+    parser.add_argument("--dart", help="Dart executable, defaults to the SDK on PATH")
     args = parser.parse_args()
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda code: prepare(code, args.offline), DIGESTS))
     print(f"Verified {len(DIGESTS)} pairing symbols.")
+    prepare_font(REVISION, args.offline, args.dart)
+    print("Verified AirSub Emoji.")
 
 
 if __name__ == "__main__":

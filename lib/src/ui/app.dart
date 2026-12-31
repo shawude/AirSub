@@ -96,6 +96,18 @@ extension Palette on BuildContext {
   }
 }
 
+/// Shared by both desktop engines and mobile. Keep Unicode intact for input,
+/// selection, copying and transfer. Pairing uses the matching 160 px artwork.
+abstract final class AppEmoji {
+  static const family = 'AirSub Emoji';
+  static const fallback = [
+    family,
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ];
+}
+
 ThemeData makeTheme(bool dark) {
   final fg = gray(dark ? 237 : 24),
       bg = gray(dark ? 21 : 255),
@@ -123,12 +135,14 @@ ThemeData makeTheme(bool dark) {
     useMaterial3: true,
     colorScheme: palette,
     scaffoldBackgroundColor: bg,
-    fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
-    fontFamilyFallback: const [
-      'Microsoft YaHei',
-      'Noto Sans CJK SC',
-      'sans-serif',
-    ],
+    // Keep a concrete primary text family before the keycap components in
+    // the emoji fallback. Android's generic "Roboto" alias is not universal.
+    fontFamily: Platform.isWindows
+        ? 'Microsoft YaHei UI'
+        : Platform.isIOS || Platform.isMacOS
+        ? 'CupertinoSystemText'
+        : 'sans-serif',
+    fontFamilyFallback: AppEmoji.fallback,
     dividerColor: gray(dark ? 54 : 231),
     iconTheme: IconThemeData(color: fg, size: 21),
     textSelectionTheme: TextSelectionThemeData(

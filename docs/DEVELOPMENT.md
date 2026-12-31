@@ -19,7 +19,12 @@ flutter test --no-pub --concurrency=1
 
 如果 Git 设置过地址重写，先用 `git ls-remote --get-url https://github.com/shawude/AirSub.git` 检查实际目标，避免把私有仓库交给第三方镜像。
 
-首次编译或测试前运行 [配对表情准备脚本](../tool/prepare_emoji.py)。它从 [emoji-data](https://github.com/iamcal/emoji-data/tree/e77759c296ed37beb0dbd63908b43d8619509c6d/img-apple-160) 下载十个 160 × 160 的 Apple 图案并逐个校验 SHA-256，之后可用 `--offline` 离线检查。`assets/pairing-*.png` 随应用打包，不提交到仓库。图案版权归 Apple Inc. 所有，[上游说明](https://github.com/iamcal/emoji-data#image-sets)未授权商用。
+### Emoji 规范
+
+- Windows、Android 和 iOS 的应用界面统一使用同版 Apple Emoji 图稿。聊天、输入、引用、搜索、收藏和图片编辑使用同一个主题字体栈。普通数字和文字优先由正文主字体渲染，Emoji 使用 `AppEmoji.fallback`，单独绘制的表情使用 `AppEmoji.family`。系统通知、键盘和文件选择器的样式由系统决定。
+- 普通消息原样保留 Unicode，包含肤色修饰符、区域指示符、变体选择符和零宽连接符。选字、复制、搜索、存储及传输都保留原文。图片标注在导出时合成像素。配对码使用相同来源的十个高清图案，保留数字映射、顺序和读屏标签。
+- 首次构建需要 Python 3.9 或以上版本及 Flutter 自带的 Dart。运行 [准备脚本](../tool/prepare_emoji.py) 会校验并缓存 [固定版本数据和图集](https://github.com/iamcal/emoji-data/tree/e77759c296ed37beb0dbd63908b43d8619509c6d) 及 [FontTools 4.59.1](https://pypi.org/project/fonttools/4.59.1/)，将 3,946 个表情和组合打进本地彩色字体。脚本支持 `--dart <路径>` 与 `--offline`。`assets/airsub-emoji.ttf` 和 `assets/pairing-*.png` 随包使用，源码仓库只保存构建逻辑。
+- 图稿版权归 Apple Inc. 所有。[Apple 审核指南第 4.5.6、5.2.5 条](https://developer.apple.com/app-store/review/guidelines/#apple-sites-and-services) 区分系统渲染的 Unicode 和随包内嵌的图稿，并限制在其他平台使用 Apple Emoji。[上游项目](https://github.com/iamcal/emoji-data#image-sets)提供的代码许可不涵盖 Apple 图稿。本地构建和校验不代表获得分发许可。
 
 开发和云端构建使用 Flutter **3.50.4**，对应 Dart **3.14.4**。优先使用 Flutter 自带的 Dart。版本约束见 [pubspec.yaml](../pubspec.yaml)，已解析的依赖版本见 [pubspec.lock](../pubspec.lock)。
 

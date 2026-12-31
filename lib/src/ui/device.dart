@@ -94,9 +94,16 @@ extension _Devices on _Home {
     if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState?.closeDrawer();
     }
-    final form = _PreferenceForm(c, folder);
+    final form = _PreferenceForm(c, folder, _updates);
     final saved = await showDialog<bool>(context: context, builder: form.build);
     if (!mounted) return;
-    if (saved == true) await form.save();
+    if (saved == true) {
+      try {
+        await form.save();
+      } catch (_) {
+        if (mounted) notice('设置未完全保存，请重试');
+      }
+    }
+    if (mounted) _updates.schedule();
   }
 }

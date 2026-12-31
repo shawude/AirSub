@@ -12,6 +12,7 @@
 #include "key_protection.h"
 #include "lan_interfaces.h"
 #include "nearby_service.h"
+#include "portable_update.h"
 #include "resource.h"
 #include "standby_launcher.h"
 #include "utils.h"
@@ -300,7 +301,19 @@ void DesktopBridge::FinishShell(Operation& op) {
   const HRESULT hr = result->status;
   const bool cancelled = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
   const auto kind = result->kind;
-  if (kind == Kind::firewall) {
+  if (kind == Kind::update) {
+    if (quit_pending_ || quitting_ || cancelled || !IsForeground()) {
+      reply->Error("busy", "请回到同频并完成其他操作后重试");
+    } else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
+      reply->Error("update-manual", "找不到原版单文件程序或无法写入，请手动更新");
+    } else if (hr == E_INVALIDARG) {
+      reply->Error("update-invalid", "更新包的摘要、架构或版本不匹配");
+    } else if (FAILED(hr) || !result->update) {
+      reply->Error("update-failed", "更新准备失败，原程序已保留");
+    } else {
+      PrepareUpdate(std::move(reply), std::move(result->update));
+    }
+  } else if (kind == Kind::firewall) {
     reply->Success(Value(result->policy));
   } else if (kind == Kind::thumbnail) {
     reply->Success(Value(std::move(result->preview)));
@@ -308,7 +321,8 @@ void DesktopBridge::FinishShell(Operation& op) {
     const Value code(static_cast<int64_t>(hr));
     if (kind == Kind::save) {
       reply->Error("save", "无法保存文件，请检查保存位置", code);
-    } else if (kind == Kind::openFile || kind == Kind::openFolder) {
+    } else if (kind == Kind::openFile || kind == Kind::openFolder ||
+               kind == Kind::release) {
       reply->Error("open", "系统无法打开此项目", code);
     } else {
       reply->Error("picker", "无法打开或读取所选文件", code);
@@ -326,6 +340,32 @@ void DesktopBridge::FinishShell(Operation& op) {
     reply->Success(Value(!cancelled));
   }
   if (&op == &dialog_) PostMessageW(window_, kCheckForeground, 0, 0);
+}
+
+void DesktopBridge::PrepareUpdate(Reply reply, std::shared_ptr<PortableUpdate> update) {
+  quit_pending_ = true;
+  auto response = std::shared_ptr<flutter::MethodResult<Value>>(std::move(reply));
+  const auto cancel = [this, response]() {
+    quit_pending_ = false;
+    response->Error("busy", "当前操作尚未完成，已取消本次安装");
+  };
+  // A timer-based normal quit must never commit an update. Only an explicit
+  // successful reply from Dart authorizes the restart.
+  channel_.InvokeMethod("prepareQuit",
+      std::make_unique<Value>(flutter::EncodableMap{{Value("update"), Value(true)}}),
+      std::make_unique<flutter::MethodResultFunctions<Value>>(
+          [this, update, response, cancel](const Value* result) {
+            const auto* ready = result ? std::get_if<bool>(result) : nullptr;
+            if (!ready || !*ready) {
+              cancel();
+              return;
+            }
+            PortableUpdate::Schedule(update);
+            response->Success(Value(true));
+            PostMessageW(window_, kFinishQuit, 0, 0);
+          },
+          [cancel](const std::string&, const std::string&, const Value*) { cancel(); },
+          cancel));
 }
 
 void DesktopBridge::DrainShell() {
@@ -393,6 +433,14 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     StartShell(dialog_, {kind}, std::move(reply));
   } else if (method == "saveAs") {
     StartShell(dialog_, {Kind::save, text("path"), text("name")}, std::move(reply));
+  } else if (method == "canInstallUpdate") {
+    reply->Success(Value(PortableUpdate::Available()));
+  } else if (method == "openUpdateUrl") {
+    StartShell(launch_, {Kind::release, text("url")}, std::move(reply));
+  } else if (method == "installUpdate") {
+    // Verification has no modal file dialog. Using dialog_ would mark the
+    // window as hidden while Dart rechecks foreground before shutdown.
+    StartShell(launch_, {Kind::update, text("path"), text("sha256")}, std::move(reply));
   } else if (method == "openFile" || method == "openFolder") {
     StartShell(launch_, {method == "openFile" ? Kind::openFile : Kind::openFolder,
                          text("path")}, std::move(reply));
@@ -420,7 +468,8 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     // Minimized taskbar windows remain live. Only a true tray hide can enter
     // standby, and only after both the host and Dart recheck eligibility.
     if (!hidden_ || IsWindowVisible(window_) || quit_pending_ || quitting_ ||
-        tray_menu_open_ || dialog_.task.busy() || !standby::Available()) {
+        tray_menu_open_ || dialog_.task.busy() || launch_.task.busy() ||
+        !standby::Available()) {
       reply->Success(Value(false));
       return;
     }

@@ -1,6 +1,7 @@
 #include "shell_task.h"
 
 #include "firewall_status.h"
+#include "portable_update.h"
 
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -167,11 +168,15 @@ HRESULT SaveFile(HWND owner, const ShellTask::Request& request,
 }
 
 HRESULT Launch(HWND owner, const ShellTask::Request& request) {
-  const DWORD attr = GetFileAttributesW(request.path.c_str());
-  if (attr == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(GetLastError());
-  if (((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) !=
-      (request.kind == Kind::openFolder)) {
-    return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+  if (request.kind == Kind::release) {
+    if (!PortableUpdate::IsReleaseUrl(request.path)) return E_INVALIDARG;
+  } else {
+    const DWORD attr = GetFileAttributesW(request.path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(GetLastError());
+    if (((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) !=
+        (request.kind == Kind::openFolder)) {
+      return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
   }
   SHELLEXECUTEINFOW info{};
   info.cbSize = sizeof(info);
@@ -193,6 +198,8 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       return PickFiles(owner, request.kind, &result->paths, cancelled);
     case Kind::save:
       return SaveFile(owner, request, cancelled);
+    case Kind::update:
+      return PortableUpdate::Prepare(request.path, request.name, &result->update);
     case Kind::firewall:
       result->policy = ReadApplicationFirewallStatus();
       return S_OK;
@@ -201,6 +208,7 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       return S_OK;
     case Kind::openFile:
     case Kind::openFolder:
+    case Kind::release:
       return Launch(owner, request);
   }
   return E_INVALIDARG;

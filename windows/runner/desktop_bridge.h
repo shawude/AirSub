@@ -47,6 +47,7 @@ class DesktopBridge {
   };
   void StartShell(Operation& op, ShellTask::Request request, Reply reply);
   void FinishShell(Operation& op);
+  void PrepareUpdate(Reply reply, std::shared_ptr<PortableUpdate> update);
   void DrainShell();
 
   HWND window_;

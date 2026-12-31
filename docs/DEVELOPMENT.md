@@ -136,6 +136,24 @@ python -B tool/packages.py --check
 
 在版本目录中执行 `Get-FileHash -Algorithm SHA256 .\Windows\AirSub-v0.1.3-windows-x64.exe` 可与对应摘要比对。在支持 `sha256sum` 的环境下，可运行 `sha256sum -c SHA256SUMS.txt` 一次核验全部 6 个包。
 
+## 发布客户端更新
+
+[更新客户端](../lib/src/data/release_client.dart)请求 `https://api.github.com/repos/shawude/AirSub/releases/latest`。只接受正式版，逐段比较三段数字版本，不把内部构建号作为新版本提示的依据。404 表示当前没有可用发布。仅推送提交、创建 Git 标签或上传 Actions 临时产物不会触发客户端更新。
+
+1. 同步提高 [pubspec.yaml](../pubspec.yaml) 和 [app_version.dart](../lib/src/data/app_version.dart) 中的版本号、构建号。Android 保持包名和签名一致。更换通用包与分架构包时，检查设备上实际的 versionCode，注意 Gradle 分架构构建可能附加偏移值。
+2. 生成并校验安装包。使用 [GitHub Releases](https://github.com/shawude/AirSub/releases) 建立草稿，标签用 `vX.Y.Z`，把面向用户的更新内容写在发布正文。客户端按纯文本显示，建议每条改动单独一行。
+3. 把下表中需要分发的安装包作为单独附件上传，保留精确文件名。优先使用 GitHub 返回的 SHA-256 摘要。若该字段缺失，需提供与安装包同名、追加 `.sha256` 的附件或归档工具生成的 `SHA256SUMS.txt`。上传完毕再发布为最新正式版。
+
+| 系统 | 发布附件命名 |
+| --- | --- |
+| Windows | `AirSub-vX.Y.Z-windows-x64.exe` 或 `AirSub-vX.Y.Z-windows-arm64.exe` |
+| Android | `AirSub-vX.Y.Z-android-arm64-v8a.apk`、`AirSub-vX.Y.Z-android-armeabi-v7a.apk`、`AirSub-vX.Y.Z-android-all.apk`，也兼容仓库当前带 `-test.apk` 后缀的包 |
+| iOS | 打开该版本发布页，由用户按说明下载及签名 |
+
+客户端只从指定仓库及 GitHub 的发布资源域名取包，单个安装包最大 256 MiB。直接安装会再次检查本地文件。Windows 核对原启动器、目标架构、版本和启动包完整性，先暂存新版再请求退出，替换或启动失败时尝试恢复。Android 额外核对包名、签名和构建号。校验摘要与发布包同源，发布权限和签名密钥都需要妥善保管。
+
+在仓库根目录运行 `flutter test --no-pub --concurrency=1 test/data/release_client_test.dart test/session/update_preferences_test.dart test/ui/update_ui_test.dart`。Windows 的 x64 Visual Studio Developer PowerShell 可运行 `.\tool\windows\test_update.ps1`，用隔离测试程序检查替换、回滚和版本拒绝。正式发布前另用独立的测试设备验证真实安装与数据保留。
+
 ## 系统日志约定
 
 [SystemLog](../lib/src/data/system_log.dart) 供 Flutter 客户端与独立托盘共用。用 `record` 记录事件，异常走 `failure`。事件与结果使用 `LogEvent` 和 `LogCode` 的固定值，不传入自由文本。新增事件时保持已发布的枚举名稳定，中文展示名可单独调整。高频事件可指定 `throttle: true`，同一事件和结果在 30 秒内只记录一次。记录条数不能用于统计消息数量。

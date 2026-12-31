@@ -116,11 +116,19 @@ internal static class Portable
                 }
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (String.IsNullOrEmpty(local)) throw new IOException("找不到本机应用数据目录。");
-                Launch(zip, Path.Combine(local, "AirSub", "runtime"), folder =>
-                    Process.Start(new ProcessStartInfo(Path.Combine(folder, "airsub.exe")) {
+                Launch(zip, Path.Combine(local, "AirSub", "runtime"), folder => {
+                    var start = new ProcessStartInfo(Path.Combine(folder, "airsub.exe")) {
                         Arguments = args.Length == 1 && args[0] == "--tray" ? "--tray" : "",
                         WorkingDirectory = folder, UseShellExecute = false
-                    }).Dispose());
+                    };
+                    // The portable launcher exits before the chat session. Pass
+                    // its exact identity to the runner and its tray descendants.
+                    var launcher = Assembly.GetExecutingAssembly().Location;
+                    using (var current = File.OpenRead(launcher))
+                        start.EnvironmentVariables["AIRSUB_PORTABLE_SHA256"] = Digest(current);
+                    start.EnvironmentVariables["AIRSUB_PORTABLE_PATH"] = launcher;
+                    Process.Start(start).Dispose();
+                });
             }
             return 0;
         }

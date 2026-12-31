@@ -132,6 +132,12 @@ final class AirSubHost: NSObject {
       result(nil)
     case "takeNotification":
       result(notices.take())
+    case "openUpdateUrl":
+      guard let value = args["url"] as? String, let url = Self.releaseURL(value) else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
     case "notificationSettings":
       if #available(iOS 16.0, *) {
         openSettings(UIApplication.openNotificationSettingsURLString, result: result)
@@ -143,6 +149,13 @@ final class AirSubHost: NSObject {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  static func releaseURL(_ value: String) -> URL? {
+    let pattern = #"\Ahttps://github\.com/shawude/AirSub/releases/(?:latest|tag/v?[0-9]+\.[0-9]+\.[0-9]+)\z"#
+    guard value.utf8.count <= 160, value.range(of: pattern, options: .regularExpression) != nil
+    else { return nil }
+    return URL(string: value)
   }
 
   func openSettings(_ value: String, result: @escaping FlutterResult) {

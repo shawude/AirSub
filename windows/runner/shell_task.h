@@ -9,12 +9,15 @@
 #include <string>
 #include <vector>
 
+class PortableUpdate;
+
 // A single outstanding Shell operation. The window owns this handle, never
 // the worker, and consumes results on its own message pump.
 class ShellTask {
  public:
   static constexpr UINT kFinished = WM_APP + 0x423;
-  enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder, firewall };
+  enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder,
+                    firewall, update, release };
   struct Request {
     Kind kind;
     std::wstring path{};
@@ -26,6 +29,7 @@ class ShellTask {
     std::vector<std::wstring> paths{};
     std::vector<uint8_t> preview{};
     std::string policy{};
+    std::shared_ptr<PortableUpdate> update{};
   };
 
   ShellTask() = default;

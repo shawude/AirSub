@@ -7,11 +7,12 @@ import 'platform_bridge.dart';
 
 /// A separate notifier keeps non-client mouse moves out of the chat tree.
 class WindowFrame extends ChangeNotifier {
-  WindowFrame({required bool desktop})
+  WindowFrame({required bool desktop, this.captionHeight = height})
     : available = desktop && Platform.isWindows;
 
   static const height = 36;
   static const buttonWidth = 46;
+  final int captionHeight;
   final bool available;
   bool _custom = true, _attached = false, _collapsed = false;
   bool get custom => available && _custom;
@@ -40,7 +41,7 @@ class WindowFrame extends ChangeNotifier {
       try {
         maximized = await PlatformBridge.accepted('customFrame', {
           'enabled': enabled,
-          'height': height,
+          'height': captionHeight,
           'buttonWidth': buttonWidth,
         });
       } on PlatformException {

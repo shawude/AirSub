@@ -13,6 +13,7 @@
 #include <flutter_texture_registrar.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <utility>
 
@@ -43,6 +44,7 @@ class MediaEvents final
         break;
       case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
       case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
+      case MF_MEDIA_ENGINE_EVENT_SEEKED:
       case MF_MEDIA_ENGINE_EVENT_ENDED:
       case MF_MEDIA_ENGINE_EVENT_ERROR:
       case MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR:
@@ -184,13 +186,13 @@ class VideoBridge::Player {
     return FAILED(hr) ? hr : media->Load();
   }
 
-  HRESULT Prepare(VideoSurface* surface) {
+  HRESULT Prepare(VideoSurface* surface, bool expanded) {
     DWORD w = 0, h = 0;
     HRESULT hr = media->GetNativeVideoSize(&w, &h);
     if (FAILED(hr)) return hr;
     if (w == 0 || h == 0 || w > 16384 || h > 16384) return MF_E_INVALIDMEDIATYPE;
     // Do not allocate a 4K or 8K surface to display a chat-sized preview.
-    const double scale = std::min(1.0, 1280.0 / std::max(w, h));
+    const double scale = std::min(1.0, (expanded ? 2560.0 : 1280.0) / std::max(w, h));
     width = std::max(2L, static_cast<LONG>(w * scale) & ~1L);
     height = std::max(2L, static_cast<LONG>(h * scale) & ~1L);
     if (FAILED(hr = surface->Create(device.Get(), width, height))) return hr;
@@ -295,6 +297,8 @@ void VideoBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply result)
       return;
     }
     Release();
+    const auto expanded = args->find(Value("expanded"));
+    expanded_ = expanded != args->end() && expanded->second == Value(true);
     pending_ = std::move(result);
     player_ = std::make_unique<Player>();
     ComPtr<IDXGIAdapter> adapter;
@@ -318,6 +322,20 @@ void VideoBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply result)
   HRESULT hr = S_OK;
   if (method == "dispose") {
     Release();
+  } else if (method == "position") {
+    result->Success(Value(player_->media->GetCurrentTime()));
+    return;
+  } else if (method == "seek" || method == "volume") {
+    const auto value = args->find(Value("value"));
+    const auto* seconds = value == args->end() ? nullptr : std::get_if<double>(&value->second);
+    if (!seconds || !std::isfinite(*seconds) || *seconds < 0) {
+      result->Success(Value(false));
+      return;
+    }
+    hr = method == "volume" ? player_->media->SetVolume(std::min(1.0, *seconds))
+                             : player_->media->SetCurrentTime(*seconds);
+    result->Success(Value(SUCCEEDED(hr)));
+    return;
   } else if (method == "pause") {
     KillTimer(window_, kFrameTimer);
     hr = player_->media->Pause();
@@ -362,7 +380,7 @@ bool VideoBridge::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA: {
       if (!pending_) break;
       auto surface = std::make_unique<VideoSurface>();
-      const HRESULT hr = player_->Prepare(surface.get());
+      const HRESULT hr = player_->Prepare(surface.get(), expanded_);
       if (FAILED(hr)) {
         Fail(hr);
         break;
@@ -386,11 +404,13 @@ bool VideoBridge::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
           {Value("id"), Value(texture_id_)},
           {Value("width"), Value(static_cast<int32_t>(player_->width))},
           {Value("height"), Value(static_cast<int32_t>(player_->height))},
+          {Value("duration"), Value(player_->media->GetDuration())},
       }));
       Present(true);
       break;
     }
     case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
+    case MF_MEDIA_ENGINE_EVENT_SEEKED:
       Present(true);
       break;
     case MF_MEDIA_ENGINE_EVENT_ENDED:

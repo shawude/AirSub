@@ -7,10 +7,20 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoDialogAction, CupertinoAlertDialog, showCupertinoDialog;
 import 'package:flutter/gestures.dart'
-    show EagerGestureRecognizer, LongPressGestureRecognizer, PointerScrollEvent;
+    show
+        EagerGestureRecognizer,
+        GestureBinding,
+        LongPressGestureRecognizer,
+        PanGestureRecognizer,
+        PointerScrollEvent,
+        kPrimaryMouseButton,
+        kSecondaryMouseButton,
+        kDoubleTapTimeout,
+        kDoubleTapSlop;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -53,6 +63,15 @@ part 'burn.dart';
 part 'bubble_menu.dart';
 part 'particle_veil.dart';
 part 'message_actions.dart';
+part 'desktop_actions.dart';
+part 'text_selection.dart';
+part 'viewer.dart';
+part 'media_process.dart';
+part 'viewer_photo.dart';
+part 'photo_markup.dart';
+part 'photo_editor.dart';
+part 'photo_tools.dart';
+part 'photo_crop.dart';
 part 'selection.dart';
 part 'expiry_motion.dart';
 part 'messages.dart';
@@ -79,6 +98,40 @@ extension Palette on BuildContext {
         ((Theme.of(this).platform == TargetPlatform.android ||
                 Theme.of(this).platform == TargetPlatform.iOS) &&
             size.shortestSide < 530);
+  }
+}
+
+/// Keep text as Unicode. Apple platforms have a native color emoji cascade.
+/// The custom bitmap face includes empty components for keycap ligatures
+/// (0-9, # and *), so never put it in the iOS fallback chain.
+abstract final class AppEmoji {
+  static const family = 'AirSub Emoji';
+  static const asset = 'assets/airsub-emoji.ttf';
+  static bool get usesAppleSystem =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+  static const fallback = [
+    family,
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ];
+
+  static Future<void>? _loaded;
+
+  static Future<void> prepare() async {
+    if (usesAppleSystem || !(Platform.isWindows || Platform.isAndroid)) return;
+    // Every independent Windows window has a separate Flutter engine.
+    await (_loaded ??= _register());
+  }
+
+  static Future<void> _register() async {
+    try {
+      await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
+    } catch (_) {
+      // A failed optional font load must not prevent chat from starting.
+      debugPrint('同频表情字体不可用，使用系统字体');
+    }
   }
 }
 
@@ -109,12 +162,14 @@ ThemeData makeTheme(bool dark) {
     useMaterial3: true,
     colorScheme: palette,
     scaffoldBackgroundColor: bg,
-    fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
-    fontFamilyFallback: const [
-      'Microsoft YaHei',
-      'Noto Sans CJK SC',
-      'sans-serif',
-    ],
+    // Keep a concrete primary text family before the keycap components in
+    // the emoji fallback. Android's generic "Roboto" alias is not universal.
+    fontFamily: AppEmoji.usesAppleSystem
+        ? null
+        : Platform.isWindows
+        ? 'Microsoft YaHei UI'
+        : 'sans-serif',
+    fontFamilyFallback: AppEmoji.usesAppleSystem ? null : AppEmoji.fallback,
     dividerColor: gray(dark ? 54 : 231),
     iconTheme: IconThemeData(color: fg, size: 21),
     textSelectionTheme: TextSelectionThemeData(

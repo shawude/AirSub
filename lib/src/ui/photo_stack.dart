@@ -176,84 +176,99 @@ class _PhotoStackState extends State<_PhotoStack> {
               onTap: () => home.view(entry),
               onSecondaryTapUp: (d) => home.actions(entry, d.globalPosition),
               onLongPress: home.c.desktop ? null : () => home.actions(entry),
-              onHorizontalDragStart: open ? null : (_) => _drag = 0,
-              onHorizontalDragUpdate: open
-                  ? null
-                  : (d) {
-                      setState(
-                        () => _drag = (_drag + d.delta.dx).clamp(-95.0, 95.0),
-                      );
-                    },
-              onHorizontalDragCancel: open ? null : () => _flip(0),
-              onHorizontalDragEnd: open
-                  ? null
-                  : (d) {
-                      final v = d.primaryVelocity ?? 0;
-                      final turn = _drag.abs() > 32 || v.abs() > 370;
-                      _flip(
-                        !turn
-                            ? 0
-                            : (_drag.abs() > 15 ? _drag : v) < 0
-                            ? 1
-                            : -1,
-                      );
-                    },
-              child: Container(
-                decoration: BoxDecoration(
-                  color: ctx.surface,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                foregroundDecoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: ctx.ink.withValues(alpha: .16),
-                    width: .8,
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RepaintBoundary(
-                      child: _MediaPreview(
-                        path: entry.path!,
-                        video: false,
-                        album: true,
+              child: GestureDetector(
+                // Keep a horizontal mouse drag for exporting the top file. The
+                // same gesture with a finger still turns the stack.
+                supportedDevices: home._windows
+                    ? const {
+                        ui.PointerDeviceKind.touch,
+                        ui.PointerDeviceKind.stylus,
+                        ui.PointerDeviceKind.invertedStylus,
+                        ui.PointerDeviceKind.trackpad,
+                      }
+                    : null,
+                onHorizontalDragStart: open ? null : (_) => _drag = 0,
+                onHorizontalDragUpdate: open
+                    ? null
+                    : (d) {
+                        setState(
+                          () => _drag = (_drag + d.delta.dx).clamp(-95.0, 95.0),
+                        );
+                      },
+                onHorizontalDragCancel: open ? null : () => _flip(0),
+                onHorizontalDragEnd: open
+                    ? null
+                    : (d) {
+                        final v = d.primaryVelocity ?? 0;
+                        final turn = _drag.abs() > 32 || v.abs() > 370;
+                        _flip(
+                          !turn
+                              ? 0
+                              : (_drag.abs() > 15 ? _drag : v) < 0
+                              ? 1
+                              : -1,
+                        );
+                      },
+                child: home.dragSource(
+                  entry,
+                  Container(
+                    decoration: BoxDecoration(
+                      color: ctx.surface,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: ctx.ink.withValues(alpha: .16),
+                        width: .8,
                       ),
                     ),
-                    if (visible &&
-                        entry.unread &&
-                        entry.peerKey == home.c.chatKey)
-                      _VisibleMessage(
-                        home: home,
-                        entry: entry,
-                        reserve: widget.reserve,
-                        child: const SizedBox.expand(),
-                      ),
-                    if (visible &&
-                        entry.mine &&
-                        entry.delivery != Delivery.sent)
-                      Positioned(
-                        top: 4,
-                        right: 4,
-                        child: _TransferAction(
-                          entry: entry,
-                          controller: home.c,
-                          overlay: true,
-                          small: open,
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RepaintBoundary(
+                          child: _MediaPreview(
+                            path: entry.path!,
+                            video: false,
+                            album: true,
+                          ),
                         ),
-                      ),
-                    if (visible && entry.delivery == Delivery.sending)
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: _Meter(
-                          bytes: entry.transferred,
-                          total: entry.size,
-                        ),
-                      ),
-                  ],
+                        if (visible &&
+                            entry.unread &&
+                            entry.peerKey == home.c.chatKey)
+                          _VisibleMessage(
+                            home: home,
+                            entry: entry,
+                            reserve: widget.reserve,
+                            child: const SizedBox.expand(),
+                          ),
+                        if (visible &&
+                            entry.mine &&
+                            entry.delivery != Delivery.sent)
+                          Positioned(
+                            top: 4,
+                            right: 4,
+                            child: _TransferAction(
+                              entry: entry,
+                              controller: home.c,
+                              overlay: true,
+                              small: open,
+                            ),
+                          ),
+                        if (visible && entry.delivery == Delivery.sending)
+                          Positioned(
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            child: _Meter(
+                              bytes: entry.transferred,
+                              total: entry.size,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),

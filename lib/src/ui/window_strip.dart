@@ -84,7 +84,7 @@ class _CaptionButton extends StatelessWidget {
         : Colors.black.withValues(alpha: .115);
     final highlighted = zoom && frame.hovered;
     return SizedBox(
-      height: WindowFrame.height.toDouble(),
+      height: frame.captionHeight.toDouble(),
       width: WindowFrame.buttonWidth.toDouble(),
       child: Tooltip(
         message: label,

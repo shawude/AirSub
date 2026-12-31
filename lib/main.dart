@@ -9,8 +9,13 @@ import 'src/data/platform_bridge.dart';
 import 'src/data/system_log.dart';
 import 'src/ui/app.dart';
 
+@pragma('vm:entry-point')
+void mediaViewerMain() => runMediaViewer();
+
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) MediaWindows.startHost();
+  await AppEmoji.prepare();
   SystemLog? log;
   try {
     final ephemeral = const bool.fromEnvironment('AIRSUB_LOOPBACK');

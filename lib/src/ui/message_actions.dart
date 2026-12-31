@@ -211,56 +211,137 @@ extension _MessageActions on _Home {
     );
   }
 
-  Future<void> actions(Entry e, [Offset? position]) async {
-    if (!c.messages.contains(e)) return;
-    final items = <BubbleAction>[
+  List<BubbleAction> messageActions(Entry e, {String? selection}) {
+    final desktop = _windows && !e.ephemeral;
+    final attachment = desktop && e.fileName != null && e.path != null;
+    final selectedText = selection != null && selection.isNotEmpty;
+    final partial = selectedText && selection != e.text;
+    return <BubbleAction>[
       if (!e.ephemeral) ...[
-        if (e.text != null)
+        if (e.text != null || attachment)
           const BubbleAction('copy', '复制', Icons.copy_rounded)
         else if (!e.active)
           const BubbleAction('save', '另存为', Icons.download_outlined),
-        BubbleAction(
-          'favorite',
-          e.star ? '取消收藏' : '收藏',
-          e.star ? Icons.star_rounded : Icons.star_border_rounded,
-        ),
-        if (c.canSeal(e))
+        if (attachment && e.picture)
+          const BubbleAction('edit', '编辑', Icons.edit_outlined),
+        if (partial)
+          const BubbleAction('allText', '全选', Icons.select_all_rounded),
+        if (selectedText && desktop)
+          const BubbleAction('find', '在聊天中搜索', Icons.search_rounded),
+        if (attachment &&
+            (c.link.pairedDevices.isNotEmpty || c.groups.isNotEmpty))
+          const BubbleAction(
+            'forward',
+            '转发…',
+            Icons.reply_rounded,
+            separate: true,
+          ),
+        if (!desktop || !selectedText)
+          BubbleAction(
+            'favorite',
+            e.star ? '取消收藏' : '收藏',
+            e.star ? Icons.star_rounded : Icons.star_border_rounded,
+          ),
+        if ((!desktop || !selectedText) && c.canSeal(e))
           const BubbleAction(
             'seal',
             '阅后即焚',
             Icons.local_fire_department_outlined,
           ),
       ],
-      if (e.mine && e.group != null)
+      if (!selectedText && e.mine && e.group != null)
         const BubbleAction('delivery', '发送详情', Icons.done_all_rounded),
-      if (c.hasChat) const BubbleAction('reply', '回复', Icons.reply_rounded),
       if (page == 0 && !searching)
-        const BubbleAction('select', '选择', Icons.check_circle_outline_rounded),
+        BubbleAction(
+          'select',
+          '多选',
+          Icons.check_circle_outline_rounded,
+          separate: desktop && selectedText,
+        ),
+      if (c.hasChat)
+        BubbleAction(
+          'reply',
+          desktop ? '引用' : '回复',
+          Icons.format_quote_rounded,
+        ),
+      if (attachment) ...[
+        if (e.picture || e.video)
+          const BubbleAction(
+            'view',
+            '用窗口打开',
+            Icons.open_in_new_rounded,
+            separate: true,
+          ),
+        BubbleAction(
+          'save',
+          '另存为…',
+          Icons.file_download_outlined,
+          separate: !e.picture && !e.video,
+        ),
+        if (e.picture || e.video || _safeToOpen(e))
+          const BubbleAction('openWith', '打开方式…', Icons.apps_rounded),
+        const BubbleAction('revealFile', '在文件夹中显示', Icons.folder_open_outlined),
+      ],
       if (e.active) const BubbleAction('cancel', '取消发送', Icons.cancel_outlined),
       if (e.delivery == Delivery.failed || e.delivery == Delivery.cancelled)
         const BubbleAction('retry', '重试', Icons.refresh_rounded),
-      const BubbleAction(
-        'delete',
-        '删除',
-        Icons.delete_outline_rounded,
-        danger: true,
-      ),
+      if (!desktop || !selectedText)
+        const BubbleAction(
+          'delete',
+          '删除',
+          Icons.delete_outline_rounded,
+          danger: true,
+        ),
     ];
+  }
+
+  Future<void> actions(Entry e, [Offset? position]) async {
+    if (!c.messages.contains(e)) return;
+    final anchor = _anchorFor(e, position);
     final selected = await showBubbleMenu(
       context,
-      anchor: _anchorFor(e, position),
+      anchor: anchor,
       mine: e.mine,
-      items: items,
+      items: messageActions(e),
+      desktopPosition: _windows && !e.ephemeral
+          ? position ?? anchor.center
+          : null,
       register: (route) => _viewRoutes[e] = route,
     );
     _viewRoutes.remove(e);
+    await performAction(e, selected);
+  }
+
+  Future<void> performAction(
+    Entry e,
+    String? selected, {
+    String? selection,
+  }) async {
     if (!mounted || !c.messages.contains(e)) return;
     try {
       switch (selected) {
         case 'delivery':
           await deliveryInfo(e);
         case 'copy':
-          if (!e.ephemeral && e.text != null) await copy(e.text!);
+          if (e.ephemeral) return;
+          if (e.text != null) {
+            await copy(selection?.isNotEmpty == true ? selection! : e.text!);
+          } else {
+            await fileAction(e, 'copyAttachment');
+          }
+        case 'find':
+          if (selection != null && !e.ephemeral) {
+            if (!searching) toggleSearch();
+            query.text = selection;
+          }
+        case 'view':
+          await view(e);
+        case 'edit':
+          if (e.picture) await view(e, edit: true);
+        case 'openWith' || 'revealFile':
+          await fileAction(e, selected!);
+        case 'forward':
+          await forwardAttachment(e);
         case 'favorite':
           await c.favorite(e);
         case 'save':
@@ -328,13 +409,16 @@ extension _MessageActions on _Home {
                   if (e.text != null)
                     _content(e)
                   else
-                    AnimatedSize(
-                      alignment: e.mine
-                          ? Alignment.topRight
-                          : Alignment.topLeft,
-                      duration: _duration(context, 185),
-                      curve: Curves.easeOutCubic,
-                      child: _content(e),
+                    dragSource(
+                      e,
+                      AnimatedSize(
+                        alignment: e.mine
+                            ? Alignment.topRight
+                            : Alignment.topLeft,
+                        duration: _duration(context, 185),
+                        curve: Curves.easeOutCubic,
+                        child: _content(e),
+                      ),
                     ),
                 ],
               ),

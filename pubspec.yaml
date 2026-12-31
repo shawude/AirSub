@@ -27,4 +27,22 @@ flutter:
   shaders:
     - shaders/glass.frag
   assets:
-    - assets/
+    - assets/avatar.png
+    - assets/cat.png
+    - assets/listener_offline.png
+    - assets/listener_offline_dark.png
+    - assets/listener_online.png
+    - assets/listener_online_dark.png
+    - assets/pairing-1f319.png
+    - assets/pairing-1f34e.png
+    - assets/pairing-1f43c.png
+    - assets/pairing-1f697.png
+    - assets/pairing-1f3b8.png
+    - assets/pairing-1f680.png
+    - assets/pairing-1f34c.png
+    - assets/pairing-1f422.png
+    - assets/pairing-1f388.png
+    - assets/pairing-1f349.png
+    # Do not register the bitmap font globally. iOS supplies its own emoji.
+    - path: assets/airsub-emoji.ttf
+      platforms: [android, windows]

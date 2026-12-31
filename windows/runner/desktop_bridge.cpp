@@ -9,9 +9,11 @@
 #include <utility>
 
 #include "desktop_environment.h"
+#include "file_exchange.h"
 #include "key_protection.h"
 #include "lan_interfaces.h"
 #include "nearby_service.h"
+#include "platform_value.h"
 #include "portable_update.h"
 #include "resource.h"
 #include "standby_launcher.h"
@@ -22,6 +24,7 @@ using Value = flutter::EncodableValue;
 constexpr UINT kTrayCallback = WM_APP + 0x422;
 constexpr UINT kCheckForeground = WM_APP + 0x424;
 constexpr UINT kFinishQuit = WM_APP + 0x429;
+constexpr UINT kDragFile = WM_APP + 0x431;
 constexpr UINT_PTR kQuitTimer = 0xA517;
 constexpr UINT_PTR kShellTimer = 0xA518;
 using Kind = ShellTask::Kind;
@@ -40,28 +43,8 @@ bool CanExcludeFromCapture() {
          SUCCEEDED(DwmIsCompositionEnabled(&enabled)) && enabled;
 }
 
-std::wstring Wide(const std::string& text) {
-  const int n = static_cast<int>(text.size());
-  const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                        text.data(), n, nullptr, 0);
-  if (!count) return {};
-  std::wstring value(count, L'\0');
-  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), n,
-                      value.data(), count);
-  return value;
-}
-
-template <class T>
-T Field(const Value* arg, const char* key) {
-  const auto* fields = std::get_if<flutter::EncodableMap>(arg);
-  if (fields) {
-    auto i = fields->find(Value(key));
-    if (i != fields->end()) {
-      if (const auto* value = std::get_if<T>(&i->second)) return *value;
-    }
-  }
-  return T{};
-}
+using platform_value::Field;
+using platform_value::Wide;
 
 NOTIFYICONDATAW TrayData(HWND window) {
   NOTIFYICONDATAW data{};
@@ -322,7 +305,8 @@ void DesktopBridge::FinishShell(Operation& op) {
     if (kind == Kind::save) {
       reply->Error("save", "无法保存文件，请检查保存位置", code);
     } else if (kind == Kind::openFile || kind == Kind::openFolder ||
-               kind == Kind::release) {
+               kind == Kind::openWith || kind == Kind::revealFile ||
+               kind == Kind::copyFile || kind == Kind::copyImage || kind == Kind::release) {
       reply->Error("open", "系统无法打开此项目", code);
     } else {
       reply->Error("picker", "无法打开或读取所选文件", code);
@@ -427,6 +411,19 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
     StartShell(policy_, {Kind::firewall}, std::move(reply));
   } else if (method == "videoThumbnail") {
     StartShell(thumbnail_, {Kind::thumbnail, text("path")}, std::move(reply));
+  } else if (method == "dragFile") {
+    pending_drag_ = text("path");
+    reply->Success(Value(!pending_drag_.empty() &&
+                         PostMessageW(window_, kDragFile, 0, 0) != FALSE));
+  } else if (method == "copyAttachment") {
+    StartShell(launch_, {Field<bool>(args, "image") ? Kind::copyImage : Kind::copyFile,
+                         text("path")}, std::move(reply));
+  } else if (method == "openWith" || method == "revealFile") {
+    StartShell(launch_, {method == "openWith" ? Kind::openWith : Kind::revealFile,
+                         text("path")}, std::move(reply));
+  } else if (method == "activateChat") {
+    ShowWindowAgain();
+    reply->Success();
   } else if (method == "pickFiles") {
     const Kind kind = Field<bool>(args, "media") ? Kind::media :
                       Field<bool>(args, "images") ? Kind::avatar : Kind::files;
@@ -537,6 +534,12 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(UINT message, WPARAM wparam,
     return 0;
   }
   switch (message) {
+    case kDragFile: {
+      // Enter the nested OLE loop only after returning to the message pump.
+      const auto path = std::exchange(pending_drag_, {});
+      if (!path.empty()) FileExchange::Drag(window_, path);
+      return 0;
+    }
     case kCheckForeground:
       ReportForeground(IsForeground());
       return 0;

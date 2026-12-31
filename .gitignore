@@ -8,6 +8,7 @@
 **/ephemeral/
 # Pinned pairing artwork is materialized locally by tool/prepare_emoji.py.
 /assets/pairing-*.png
+/assets/airsub-emoji.ttf
 **/GeneratedPluginRegistrant.*
 /build/
 /coverage/

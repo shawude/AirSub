@@ -33,6 +33,7 @@ class VideoBridge {
   std::unique_ptr<Player> player_;
   Reply pending_;
   int64_t texture_id_ = -1;
+  bool expanded_ = false;
   void* surface_ = nullptr;  // Released only after Flutter unregisters the texture.
   UINT_PTR generation_ = 0;
   ULONGLONG started_ = 0;

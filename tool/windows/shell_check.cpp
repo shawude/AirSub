@@ -1,8 +1,11 @@
 // Drive only dialogs created by this test process on its own invisible desktop.
 // No keyboard focus, physical input, downloads or existing user files are used.
 #include "../../windows/runner/shell_task.h"
+#include "../../windows/runner/file_exchange.h"
 
 #include <windows.h>
+#include <shellapi.h>
+#include <wrl/client.h>
 
 #include <filesystem>
 #include <fstream>
@@ -117,6 +120,22 @@ ShellTask::Result Exercise(HWND owner, ShellTask::Request request,
   throw std::runtime_error(answered ? "dialog did not return" : "dialog not shown");
 }
 
+void CheckDragData(const fs::path& file) {
+  Microsoft::WRL::ComPtr<IDataObject> data;
+  Require(SUCCEEDED(FileExchange::DragData(file.wstring(), &data)) && data,
+          "cannot create shell drag object");
+  FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+  STGMEDIUM medium{};
+  Require(SUCCEEDED(data->QueryGetData(&format)) &&
+          SUCCEEDED(data->GetData(&format, &medium)), "missing CF_HDROP");
+  const auto drop = static_cast<HDROP>(medium.hGlobal);
+  wchar_t name[MAX_PATH]{};
+  const bool ok = DragQueryFileW(drop, 0xffffffff, nullptr, 0) == 1 &&
+                  DragQueryFileW(drop, 0, name, MAX_PATH) && file == fs::path(name);
+  ReleaseStgMedium(&medium);
+  Require(ok, "drag path mismatch");
+}
+
 int Check(const fs::path& directory) {
   wchar_t desktop[120]{};
   DWORD length{};
@@ -148,6 +167,11 @@ int Check(const fs::path& directory) {
   }
   const auto video = directory / L"video.mp4";
   std::ofstream(video) << "AirSub";
+  Require(SUCCEEDED(OleInitialize(nullptr)), "OLE unavailable");
+  CheckDragData(file);
+  CheckDragData(video);
+  OleUninitialize();
+  std::cout << "Shell drag data passed for Unicode and video paths" << std::endl;
   const auto both = Exercise(window, {Kind::media},
       L"\"" + file.wstring() + L"\" \"" + video.wstring() + L"\"");
   Require(SUCCEEDED(both.status) && both.paths.size() == 2, "media multi-select failed");
@@ -157,6 +181,14 @@ int Check(const fs::path& directory) {
           "save cancellation failed");
   Require(SUCCEEDED(Exercise(window, save, copy.wstring()).status) &&
           fs::file_size(copy) == fs::file_size(file), "save failed");
+  const auto marked = directory / L"标注副本";
+  const ShellTask::Request markup{Kind::save, file.wstring(), L"标注副本.png",
+                                 {137, 80, 78, 71, 13, 10, 26, 10}};
+  Require(Exercise(window, markup).status == HRESULT_FROM_WIN32(ERROR_CANCELLED),
+          "markup cancellation failed");
+  Require(SUCCEEDED(Exercise(window, markup, marked.wstring()).status) &&
+          fs::file_size(directory / L"标注副本.png") == markup.png.size() &&
+          fs::file_size(file) == 6, "markup must save into a separate PNG");
   const auto report = directory / L"AirSub-log-20261230T123456Z.zip";
   const char empty_zip[22] = {'P', 'K', 5, 6};
   std::ofstream(report, std::ios::binary).write(empty_zip, sizeof(empty_zip));
@@ -209,6 +241,7 @@ int wmain(int argc, wchar_t** argv) {
     CloseDesktop(desktop);
     fs::remove(temp / L"测试 file.png");
     fs::remove(temp / L"另存为.txt");
+    fs::remove(temp / L"标注副本.png");
     fs::remove(temp / L"AirSub-log-20261230T123456Z.zip");
     fs::remove(temp / L"日志副本");
     fs::remove(temp / L"日志副本.zip");

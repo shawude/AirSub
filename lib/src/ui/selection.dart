@@ -1,5 +1,20 @@
 part of 'app.dart';
 
+// Give the inner text selection or file drag the entire press, including a
+// stationary hold. The row gutter remains available for range selection.
+class _RowHold extends LongPressGestureRecognizer {
+  _RowHold()
+    : super(
+        duration: const Duration(milliseconds: 300),
+        supportedDevices: const {ui.PointerDeviceKind.mouse},
+      );
+  late bool Function(Offset) allowed;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      allowed(event.position) && super.isPointerAllowed(event);
+}
+
 /// Keep the original range so dragging back can undo just the new entries.
 /// Each row is identified by message id, even when a new message arrives.
 class _DragRange {
@@ -194,19 +209,19 @@ extension _Selecting on _Home {
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
       gestures: {
-        LongPressGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(
-                duration: const Duration(milliseconds: 300),
-                supportedDevices: const {ui.PointerDeviceKind.mouse},
-              ),
-              (g) {
-                g.onLongPressStart = startDrag;
-                g.onLongPressMoveUpdate = moveDrag;
-                g.onLongPressEnd = (_) => endDrag();
-                g.onLongPressCancel = () => endDrag();
-              },
-            ),
+        _RowHold: GestureRecognizerFactoryWithHandlers<_RowHold>(_RowHold.new, (
+          g,
+        ) {
+          g.allowed = (at) =>
+              selecting ||
+              !_bubbles.values.any(
+                (bubble) => _box(bubble)?.contains(at) == true,
+              );
+          g.onLongPressStart = startDrag;
+          g.onLongPressMoveUpdate = moveDrag;
+          g.onLongPressEnd = (_) => endDrag();
+          g.onLongPressCancel = () => endDrag();
+        }),
       },
       child: child,
     );

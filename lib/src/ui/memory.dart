@@ -108,6 +108,8 @@ extension _WindowResources on _Home {
       page == 0 &&
       !_secure &&
       _viewRoutes.isEmpty &&
+      _viewerItems.isEmpty &&
+      _photoEditors.isEmpty &&
       _attachments.values.every((items) => items.isEmpty) &&
       !c.alerts.has(c.chatKey) &&
       ModalRoute.of(context)?.isCurrent == true;

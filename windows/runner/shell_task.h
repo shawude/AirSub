@@ -17,11 +17,13 @@ class ShellTask {
  public:
   static constexpr UINT kFinished = WM_APP + 0x423;
   enum class Kind { files, media, avatar, save, thumbnail, openFile, openFolder,
+                    copyFile, copyImage, copyPng, openWith, revealFile,
                     firewall, update, release };
   struct Request {
     Kind kind;
     std::wstring path{};
     std::wstring name{};
+    std::vector<uint8_t> png{};
   };
   struct Result {
     Kind kind;

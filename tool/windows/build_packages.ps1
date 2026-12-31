@@ -10,14 +10,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
+if (!$Flutter) { $Flutter = (Get-Command flutter.bat -CommandType Application).Source }
+$flutterBin = Split-Path -LiteralPath (Resolve-Path -LiteralPath $Flutter).Path
 $flags = @(if ($Offline) { '--offline' })
-python -B "$repo\tool\prepare_emoji.py" @flags
-if ($LASTEXITCODE) { throw 'Pairing artwork check failed.' }
+python -B "$repo\tool\prepare_emoji.py" --dart "$flutterBin\dart.bat" @flags
+if ($LASTEXITCODE) { throw 'Emoji resource check failed.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -notin 'x64', 'arm64') { throw "Unsupported Windows host: $arch" }
 & "$PSScriptRoot\test_runtime.ps1"
-if (!$Flutter) { $Flutter = (Get-Command flutter.bat -CommandType Application).Source }
-$flutterBin = Split-Path -LiteralPath (Resolve-Path -LiteralPath $Flutter).Path
 $sdk = Split-Path -LiteralPath $flutterBin
 $drives = [Collections.Generic.List[string]]::new()
 $oldPath = $env:PATH

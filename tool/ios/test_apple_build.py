@@ -127,6 +127,18 @@ class BuildChecks(unittest.TestCase):
             self.assertEqual((identity, len(files)), ("test.airsub", 3))
             with self.assertRaises(ValueError):
                 inspect_app(app, "other.app")
+            assets = app / "Frameworks/App.framework/flutter_assets"
+            fonts = assets / "FontManifest.json"
+            fonts.write_text('[{"family":"AirSub Emoji","fonts":[]}]', encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "register"):
+                inspect_app(app)
+            fonts.write_text('[{"family":"MaterialIcons","fonts":[]}]', encoding="utf8")
+            bitmap = assets / "assets/airsub-emoji.ttf"
+            bitmap.parent.mkdir()
+            bitmap.touch()
+            with self.assertRaisesRegex(ValueError, "bundle"):
+                inspect_app(app)
+            bitmap.unlink()
             (app / "embedded.mobileprovision").touch()
             with self.assertRaises(ValueError):
                 inspect_app(app)

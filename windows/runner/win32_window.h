@@ -12,6 +12,7 @@
 // rendering and input handling
 class Win32Window {
  public:
+  enum class Role { chat, viewer, editor };
   struct Point {
     unsigned int x;
     unsigned int y;
@@ -34,7 +35,8 @@ class Win32Window {
   // consistent size this function will scale the inputted width and height as
   // as appropriate for the default monitor. The window is invisible until
   // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  bool Create(const std::wstring& title, const Point& origin, const Size& size,
+              Role role = Role::chat);
 
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();

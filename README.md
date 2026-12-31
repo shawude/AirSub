@@ -57,6 +57,6 @@ flutter test --no-pub --concurrency=1
 
 ## 第三方组件与设计参考
 
-配对核对页使用 [emoji-data 的 Apple 图案](https://github.com/iamcal/emoji-data#image-sets)。图案版权归 Apple Inc. 所有，上游注明未授权商用。构建脚本按固定版本准备十个图案并校验，运行时不联网加载。
+三端统一使用 Apple Emoji 风格，普通消息仍传输 Unicode 原文。iOS 使用系统自带的 Apple 表情。Windows、Android 和配对图案使用 [emoji-data 的 Apple 图稿](https://github.com/iamcal/emoji-data#image-sets)。图稿版权归 Apple Inc. 所有。Apple 对跨平台使用与内嵌有明确限制，详见[资源规范和授权说明](docs/DEVELOPMENT.md#emoji-规范)。
 
 Android 扫码使用 [ZXing Core](android/app/src/main/assets/licenses/zxing-core.txt)。悬浮底栏的交互参考 [KernelSU Manager](https://github.com/tiann/KernelSU)，由 Flutter 组件和[片段着色器](shaders/glass.frag)实现。

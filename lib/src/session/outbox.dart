@@ -1,8 +1,48 @@
 part of '../controller.dart';
 
-// Only app-owned mobile picker imports are disposable. A drag from Explorer and a
-// path from any other directory always belong to the user.
+// Only copies created by this editor session can be consumed on desktop.
+// Never infer ownership from the name/path of a file dragged in by the user.
+final _editedDrafts = <String>{};
+const _editedPhotoName = '图片标注.png';
+
+bool _ownsOutboxCopy(Entry entry, Directory home, bool desktop) {
+  final path = entry.path;
+  return entry.mine &&
+      path != null &&
+      (!desktop || p.basename(path) == _editedPhotoName) &&
+      p.isWithin(p.join(home.path, 'outbox', entry.id), path);
+}
+
+Future<String> stageEditedPhoto(Directory home, Uint8List bytes) async {
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 24 ||
+      !Iterable<int>.generate(signature.length)
+          .every((i) => bytes[i] == signature[i])) {
+    throw const FormatException('无效的图片副本');
+  }
+  final root = Directory(p.join(home.path, 'outbox'));
+  await root.create(recursive: true);
+  if (await FileSystemEntity.type(root.path, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw const FileSystemException('无法创建图片副本');
+  }
+  final folder = await root.createTemp('markup-');
+  final path = p.normalize(p.join(folder.path, _editedPhotoName));
+  _editedDrafts.add(path);
+  try {
+    await File(path).writeAsBytes(bytes, flush: true);
+    return path;
+  } catch (_) {
+    await discardPickerFiles([path], home);
+    rethrow;
+  }
+}
+
 bool _pickerFile(File file, Directory home) {
+  if (_editedDrafts.contains(file.path) &&
+      file.parent.parent.path == p.normalize(p.join(home.path, 'outbox'))) {
+    return true;
+  }
   if (!Platform.isAndroid && !Platform.isIOS) return false;
   final parent = file.parent;
   final picks = p.join(p.normalize(Directory.systemTemp.path), 'airsub-picks');
@@ -15,10 +55,11 @@ bool _pickerFile(File file, Directory home) {
 }
 
 Future<void> discardPickerFiles(Iterable<String> paths, Directory home) async {
-  if (!Platform.isAndroid && !Platform.isIOS) return;
+  if (!Platform.isAndroid && !Platform.isIOS && _editedDrafts.isEmpty) return;
   for (final path in paths) {
     final file = File(p.normalize(path));
     if (!_pickerFile(file, home)) continue;
+    _editedDrafts.remove(file.path);
     try {
       if (await file.exists()) await file.delete();
       await file.parent.delete();
@@ -151,7 +192,7 @@ extension ComposerOutbox on TransferController {
         final id = room?.messageId() ?? newId();
         var file = src;
         var image = false;
-        if (burn || !desktop) {
+        if (burn || !desktop || _editedDrafts.contains(src.path)) {
           if (burn) {
             image = await _validateBurnMedia(path);
             file = await _privateFile(p.extension(path).toLowerCase());
@@ -163,7 +204,7 @@ extension ComposerOutbox on TransferController {
           }
           owned[file] = null;
           if ((!burn || vault == null) && _pickerFile(src, home)) {
-            // Imported URIs are already private copies on the same volume.
+            // Imported URIs and forwarded edits are already private copies.
             // Moving one into its final directory avoids another full read
             // and write, including large disappearing videos.
             try {

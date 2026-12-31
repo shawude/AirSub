@@ -67,6 +67,7 @@ class DesktopBridge {
   Operation thumbnail_;
   Operation launch_;
   Operation policy_;
+  std::wstring pending_drag_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

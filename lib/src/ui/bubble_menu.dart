@@ -1,11 +1,17 @@
 part of 'app.dart';
 
 class BubbleAction {
-  const BubbleAction(this.value, this.label, this.icon, {this.danger = false});
+  const BubbleAction(
+    this.value,
+    this.label,
+    this.icon, {
+    this.danger = false,
+    this.separate = false,
+  });
 
   final String value, label;
   final IconData icon;
-  final bool danger;
+  final bool danger, separate;
 }
 
 /// [anchor] uses the bubble's global logical coordinates. The nearest navigator
@@ -16,6 +22,7 @@ Future<String?> showBubbleMenu(
   required bool mine,
   required List<BubbleAction> items,
   ValueChanged<ModalRoute<String>>? register,
+  Offset? desktopPosition,
 }) {
   if (items.isEmpty) return Future<String?>.value();
   final route = _BubbleMenu(
@@ -24,6 +31,7 @@ Future<String?> showBubbleMenu(
     List.unmodifiable(items),
     MaterialLocalizations.of(context).modalBarrierDismissLabel,
     _duration(context, 155),
+    desktopPosition,
   );
   register?.call(route);
   return Navigator.of(context).push<String>(route);
@@ -36,6 +44,7 @@ class _BubbleMenu extends PopupRoute<String> {
     this.items,
     this.barrierLabel,
     this.transitionDuration,
+    this.desktopPosition,
   ) : super(
         requestFocus: true,
         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
@@ -45,6 +54,7 @@ class _BubbleMenu extends PopupRoute<String> {
   final Rect anchor;
   final bool mine;
   final List<BubbleAction> items;
+  final Offset? desktopPosition;
   @override
   final String barrierLabel;
   @override
@@ -64,6 +74,47 @@ class _BubbleMenu extends PopupRoute<String> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    if (desktopPosition case final at?) {
+      return CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): choose},
+        child: FadeTransition(
+          opacity: animation,
+          child: _DesktopMenuPanel(
+            at: at,
+            items: items,
+            choose: choose,
+            autofocus: true,
+          ),
+        ),
+      );
+    }
+    return _BubblePanel(
+      anchor: anchor,
+      mine: mine,
+      items: items,
+      choose: choose,
+      animation: animation,
+    );
+  }
+}
+
+class _BubblePanel extends StatelessWidget {
+  const _BubblePanel({
+    required this.anchor,
+    required this.mine,
+    required this.items,
+    required this.choose,
+    this.animation = const AlwaysStoppedAnimation(1),
+    this.autofocus = true,
+  });
+  final Rect anchor;
+  final bool mine, autofocus;
+  final List<BubbleAction> items;
+  final void Function([String?]) choose;
+  final Animation<double> animation;
+
+  @override
+  Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     final style = Theme.of(context).textTheme.labelMedium!.copyWith(
       color: context.ink,
@@ -92,7 +143,7 @@ class _BubbleMenu extends PopupRoute<String> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final overlay =
-              navigator!.overlay!.context.findRenderObject()! as RenderBox;
+              Overlay.of(context).context.findRenderObject()! as RenderBox;
           Rect local(Rect global) => Rect.fromPoints(
             overlay.globalToLocal(global.topLeft),
             overlay.globalToLocal(global.bottomRight),
@@ -234,7 +285,7 @@ class _BubbleMenu extends PopupRoute<String> {
       button: true,
       enabled: true,
       child: InkWell(
-        autofocus: index == 0,
+        autofocus: autofocus && index == 0,
         borderRadius: BorderRadius.circular(9),
         hoverColor: context.ink.withValues(alpha: .07),
         focusColor: context.ink.withValues(alpha: .13),

@@ -55,7 +55,7 @@ check_simulator() {
   read -r model runtime <<< "$pair"
   device="$(xcrun simctl create "AirSub-Check-$$" "$model" "$runtime")"
   xcrun simctl bootstatus "$device" -b
-  flutter build ios --debug --simulator --no-pub
+  flutter build ios --debug --simulator --no-pub --target=tool/ios/simulator_main.dart
   xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
     -configuration Debug -destination "platform=iOS Simulator,id=$device" \
     -parallel-testing-enabled NO -derivedDataPath "$scratch/DerivedData" \
@@ -78,7 +78,7 @@ check_simulator() {
   home="$container/Library/Application Support/AirSub"
   for attempt in {1..45}; do
     kill -0 "$pid"
-    if [[ -s "$home/vault.key" && -s "$home/history.vault" ]]; then break; fi
+    if [[ -s "$home/vault.key" && -s "$home/history.vault" && -s "$home/ios-text-check.txt" ]]; then break; fi
     sleep 1
   done
   for theme in light dark; do
@@ -91,12 +91,18 @@ check_simulator() {
     echo "模拟器未能初始化受保护的存储" >&2
     exit 1
   fi
+  if [[ ! -f "$home/ios-text-check.txt" || "$(cat "$home/ios-text-check.txt")" != ok ]]; then
+    echo "iOS 文本渲染检查未通过" >&2
+    if [[ -f "$home/ios-text-check.txt" ]]; then cat "$home/ios-text-check.txt" >&2; fi
+    exit 1
+  fi
+  echo "iOS 渲染检查通过：明暗主题、数字、符号和彩色 Emoji"
   xcrun simctl terminate "$device" "$bundle"
   printf '%s\n' "$bundle" > "$out/simulator-bundle-id.txt"
 }
 
 build_release() {
-  flutter build ios --release --no-codesign --no-pub
+  flutter build ios --release --no-codesign --no-pub --target=lib/main.dart
 }
 
 package_release() {

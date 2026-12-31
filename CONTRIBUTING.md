@@ -20,7 +20,7 @@
 
 ## 应用内 Emoji
 
-三端统一使用 Apple Emoji 图稿。普通文字、输入框、消息选区和引用继承全局主题。表情选择器和自绘标注使用 `AppEmoji.family`，混排使用 `AppEmoji.fallback`，保留原始 Unicode 序列。配对页沿用同源高清图和固定顺序。新增界面遵守 [Emoji 规范](docs/DEVELOPMENT.md#emoji-规范)。
+三端统一使用 Apple Emoji 风格。普通文字、输入框、消息选区和引用继承全局主题。iOS 由系统渲染正文和表情。Windows 表情选择器和自绘标注使用 `AppEmoji.family`，混排使用 `AppEmoji.fallback`，保留原始 Unicode 序列。配对页沿用同源高清图和固定顺序。新增界面遵守 [Emoji 规范](docs/DEVELOPMENT.md#emoji-规范)。
 
 ## 提交方式
 

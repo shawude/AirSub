@@ -2,9 +2,10 @@ part of 'app.dart';
 
 /// A second engine hosts only this window. No library, local keys, or peer
 /// connections are opened here.
-void runMediaViewer() {
+Future<void> runMediaViewer() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaWindows._connect();
+  await AppEmoji.prepare();
   runApp(
     MaterialApp(
       debugShowCheckedModeBanner: false,

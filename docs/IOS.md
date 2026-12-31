@@ -53,7 +53,7 @@ Write-Output 'IPA 校验通过'
 | --- | --- | --- |
 | Flutter | 解析依赖，静态分析，运行单元、组件与回环通信测试 | 失败时停止 |
 | 原生代码 | 新建临时 iPhone 模拟器，编译 Debug 工程，执行 RunnerTests | `RunnerTests.log` 包括钥匙串、私密文件边界和媒体命名测试 |
-| 冷启动 | 重装模拟器应用，检查进程、密钥文件和历史库初始化 | 生成 `iPhone-light.png` 和 `iPhone-dark.png`，仅 Codemagic 将其作为产物保留 |
+| 冷启动 | 重装模拟器应用，检查进程、密钥文件、历史库初始化以及数字和 Emoji 实际渲染 | 检查明暗主题中各数字、符号和彩色表情的像素。另生成 `iPhone-light.png` 和 `iPhone-dark.png`，仅 Codemagic 保留截图 |
 | 真机目标 | 执行 `flutter build ios --release --no-codesign --no-pub` | 输出 `build/ios/iphoneos/Runner.app` |
 | 打包 | 检查 iPhoneOS、ARM64、主程序、资源、内嵌框架、执行权限和签名材料 | 生成 `build/airsub-ios/AirSub-iOS-unsigned.ipa` 及 SHA-256 |
 

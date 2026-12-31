@@ -7,7 +7,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('统一 Emoji 字体保留彩色字形、复合序列和输入框原文', (t) async {
+  testWidgets('iPhone 使用平台文字和表情字体，普通数字及混排原文不丢失', (t) async {
+    const text = '123 0123456789 192.168.1.10 v0.1.4 10 秒 0 B 🙂😍 1️⃣';
+    final editor = TextEditingController(text: text);
+    addTearDown(editor.dispose);
+    for (final dark in [false, true]) {
+      final theme = makeTheme(dark);
+      expect(AppEmoji.usesAppleSystem, isTrue);
+      for (final style in [
+        theme.textTheme.bodyMedium!,
+        theme.textTheme.labelSmall!,
+        theme.textTheme.titleLarge!,
+      ]) {
+        expect(style.fontFamily, isNot(AppEmoji.family));
+        expect(
+          style.fontFamilyFallback ?? const <String>[],
+          isNot(contains(AppEmoji.family)),
+        );
+      }
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(body: TextField(controller: editor)),
+        ),
+      );
+      final field = t.widget<EditableText>(find.byType(EditableText));
+      expect(
+        field.style.fontFamilyFallback ?? const <String>[],
+        isNot(contains(AppEmoji.family)),
+      );
+      expect(field.controller.text, text);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  // The iOS simulator tests its own native fonts in tool/ios/simulator_main.dart.
+  testWidgets('Windows 与安卓位图 Emoji 保留彩色字形、复合序列和输入框原文', (t) async {
     await t.runAsync(() async {
       final data = File('assets/airsub-emoji.ttf').readAsBytesSync();
       await (FontLoader(
@@ -71,5 +106,5 @@ void main() {
     expect(editor.selection.extentOffset, text.length);
     await t.pumpWidget(const SizedBox.shrink());
     editor.dispose();
-  });
+  }, skip: Platform.isMacOS || Platform.isIOS);
 }

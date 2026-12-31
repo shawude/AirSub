@@ -7,6 +7,7 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoDialogAction, CupertinoAlertDialog, showCupertinoDialog;
 import 'package:flutter/gestures.dart'
@@ -100,16 +101,38 @@ extension Palette on BuildContext {
   }
 }
 
-/// Shared by both desktop engines and mobile. Keep Unicode intact for input,
-/// selection, copying and transfer. Pairing uses the matching 160 px artwork.
+/// Keep text as Unicode. Apple platforms have a native color emoji cascade.
+/// The custom bitmap face includes empty components for keycap ligatures
+/// (0-9, # and *), so never put it in the iOS fallback chain.
 abstract final class AppEmoji {
   static const family = 'AirSub Emoji';
+  static const asset = 'assets/airsub-emoji.ttf';
+  static bool get usesAppleSystem =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
   static const fallback = [
     family,
     'Microsoft YaHei',
     'Noto Sans CJK SC',
     'sans-serif',
   ];
+
+  static Future<void>? _loaded;
+
+  static Future<void> prepare() async {
+    if (usesAppleSystem || !(Platform.isWindows || Platform.isAndroid)) return;
+    // Every independent Windows window has a separate Flutter engine.
+    await (_loaded ??= _register());
+  }
+
+  static Future<void> _register() async {
+    try {
+      await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
+    } catch (_) {
+      // A failed optional font load must not prevent chat from starting.
+      debugPrint('同频表情字体不可用，使用系统字体');
+    }
+  }
 }
 
 ThemeData makeTheme(bool dark) {
@@ -141,12 +164,12 @@ ThemeData makeTheme(bool dark) {
     scaffoldBackgroundColor: bg,
     // Keep a concrete primary text family before the keycap components in
     // the emoji fallback. Android's generic "Roboto" alias is not universal.
-    fontFamily: Platform.isWindows
+    fontFamily: AppEmoji.usesAppleSystem
+        ? null
+        : Platform.isWindows
         ? 'Microsoft YaHei UI'
-        : Platform.isIOS || Platform.isMacOS
-        ? 'CupertinoSystemText'
         : 'sans-serif',
-    fontFamilyFallback: AppEmoji.fallback,
+    fontFamilyFallback: AppEmoji.usesAppleSystem ? null : AppEmoji.fallback,
     dividerColor: gray(dark ? 54 : 231),
     iconTheme: IconThemeData(color: fg, size: 21),
     textSelectionTheme: TextSelectionThemeData(

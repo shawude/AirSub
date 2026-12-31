@@ -15,6 +15,7 @@ void mediaViewerMain() => runMediaViewer();
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isWindows) MediaWindows.startHost();
+  await AppEmoji.prepare();
   SystemLog? log;
   try {
     final ephemeral = const bool.fromEnvironment('AIRSUB_LOOPBACK');

@@ -69,8 +69,15 @@ def inspect_app(app, expected_id=None):
     check(not (app / "embedded.mobileprovision").exists(), "Unexpected provisioning profile")
     check(not (app / "_CodeSignature").exists(), "Expected an unsigned application")
     check((app / "PrivacyInfo.xcprivacy").is_file(), "Privacy manifest was not bundled")
-    check((app / "Frameworks/App.framework/flutter_assets/AssetManifest.bin").is_file(),
-          "Flutter asset manifest was not bundled")
+    assets = app / "Frameworks/App.framework/flutter_assets"
+    check((assets / "AssetManifest.bin").is_file(), "Flutter asset manifest was not bundled")
+    check(not (assets / "assets/airsub-emoji.ttf").exists(),
+          "iOS must not bundle the desktop bitmap emoji font")
+    manifest = assets / "FontManifest.json"
+    if manifest.is_file():
+        check(all(font.get("family") != "AirSub Emoji"
+                  for font in json.loads(manifest.read_text("utf8"))),
+              "iOS must not register the desktop bitmap emoji font")
     binaries = [app / name for name in APP_BINARIES]
     for binary in binaries:
         check(binary.is_file() and binary.stat().st_size > 0, f"Missing binary {binary.name}")

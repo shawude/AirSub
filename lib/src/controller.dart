@@ -12,6 +12,7 @@ import 'data/photo_group.dart';
 import 'data/private_payload.dart';
 import 'data/transfer_rate.dart';
 import 'data/system_log.dart';
+import 'data/update_preferences.dart';
 import 'network/lan_link.dart';
 // The analyzer and the three UI targets use Flutter. The standalone Dart
 // runtime has dart:io but no dart:ui, so it can omit the whole renderer.
@@ -51,6 +52,7 @@ class TransferController extends SessionEvents {
   final _threads = <String?, List<Entry>>{};
   final _drafts = <String, String>{};
   String? _chatKey;
+  UpdatePreferences updatePreferences = const UpdatePreferences();
   String? get chatKey => _chatKey;
   int unreadCount(String key) => (_threads[key] ?? const <Entry>[])
       .where(
@@ -294,6 +296,7 @@ class TransferController extends SessionEvents {
   Future<void> init() async {
     await systemLog.start();
     final profile = await library.prefs();
+    updatePreferences = UpdatePreferences.read(profile['updates']);
     _loadRetention(profile);
     deviceName = await PlatformBridge.deviceName(
       desktop: desktop,
@@ -498,6 +501,7 @@ class TransferController extends SessionEvents {
   }
 
   Map<String, Object?> _profile() => {
+    'updates': updatePreferences.toMap(),
     'clearEveryDays': clearEveryDays,
     'nextClearAt': ?nextClearAt?.millisecondsSinceEpoch,
     'lastClearAt': ?lastClearAt?.millisecondsSinceEpoch,
@@ -529,6 +533,21 @@ class TransferController extends SessionEvents {
     appearance = value;
     notifyListeners();
     unawaited(savePrefs());
+  }
+
+  Future<void> setUpdatePreferences(UpdatePreferences value) async {
+    if (clearing || _closed || _closing != null) {
+      throw StateError('暂时无法保存更新偏好');
+    }
+    final previous = updatePreferences;
+    updatePreferences = value;
+    try {
+      await savePrefs();
+    } catch (_) {
+      if (identical(updatePreferences, value)) updatePreferences = previous;
+      rethrow;
+    }
+    _refresh();
   }
 
   Future<void> configure({

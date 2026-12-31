@@ -14,14 +14,19 @@ class AirSubHome extends StatefulWidget {
     super.key,
     required this.controller,
     required this.autoStart,
+    this.releaseClient,
+    this.updateClock = DateTime.now,
   });
   final TransferController controller;
   final bool autoStart;
+  final ReleaseClient? releaseClient;
+  final DateTime Function() updateClock;
   @override
   State<AirSubHome> createState() => _Home();
 }
 
 class _Home extends State<AirSubHome> with WidgetsBindingObserver {
+  late final _updates = _UpdateCoordinator(this);
   TransferController get c => widget.controller;
   final scaffold = GlobalKey<ScaffoldState>();
   final _deviceListKey = GlobalKey();
@@ -79,6 +84,11 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (widget.autoStart || widget.releaseClient != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updates.start();
+      });
+    }
     editor.text = c.draft;
     editor.addListener(() {
       if (_changingChat) return;
@@ -189,6 +199,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       PlatformBridge.channel.setMethodCallHandler((call) async {
         if (call.method == 'prepareStandby' && !_canStandby) return false;
         if (call.method == 'prepareQuit' || call.method == 'prepareStandby') {
+          if (call.arguments case {'update': true}) {
+            if (_updates.installBlock != null) return false;
+          }
+          _updates.dispose();
           draftSave?.cancel();
           _readTimer?.cancel();
           dismissDisclosures(rebuild: false);
@@ -215,6 +229,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         }
         if (call.method == 'foregroundChanged') {
           c.foreground = call.arguments == true;
+          _updates.schedule();
           if (c.foreground) {
             refresh();
           } else {
@@ -469,6 +484,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     c.foreground = state == AppLifecycleState.resumed;
+    _updates.schedule();
     if (!c.foreground) {
       endDrag();
       resetReadTimers();
@@ -494,6 +510,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _updates.dispose();
     HardwareKeyboard.instance.removeHandler(_globalKeys);
     WidgetsBinding.instance.removeObserver(this);
     if (widget.autoStart) PlatformBridge.channel.setMethodCallHandler(null);

@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "flutter_window.h"
+#include "portable_update.h"
 #include "standby_launcher.h"
 #include "utils.h"
 
@@ -81,5 +82,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  if (!PortableUpdate::RestartAfterClose()) return EXIT_FAILURE;
   return standby::LaunchAfterClose() ? EXIT_SUCCESS : EXIT_FAILURE;
 }

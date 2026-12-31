@@ -2,13 +2,14 @@ part of 'app.dart';
 
 /// Each dialog owns its draft. The existing theme button applies immediately.
 class _PreferenceForm {
-  _PreferenceForm(TransferController controller, this.openFolder)
+  _PreferenceForm(TransferController controller, this.openFolder, this.updates)
     : c = controller,
       nickname = controller.nickname,
       avatar = controller.avatar,
       showArt = controller.art,
       ctrlEnter = controller.ctrlEnter,
       notifications = controller.notifications,
+      autoUpdate = controller.updatePreferences.enabled,
       notificationPreview = controller.notificationPreview,
       keepConnected = controller.keepConnected,
       floating = controller.floating,
@@ -20,11 +21,13 @@ class _PreferenceForm {
       seconds = controller.burnDuration;
 
   final TransferController c;
+  final _UpdateCoordinator updates;
   final Future<void> Function() openFolder;
   final editor = GlobalKey();
   String nickname;
   Uint8List? avatar;
   bool showArt,
+      autoUpdate,
       ctrlEnter,
       notifications,
       notificationPreview,
@@ -56,6 +59,9 @@ class _PreferenceForm {
     }
     if (c.burnDuration != seconds) await c.setDuration(seconds);
     if (c.clearEveryDays != clearDays) await c.setClearInterval(clearDays);
+    if (c.updatePreferences.enabled != autoUpdate) {
+      await c.setUpdatePreferences(c.updatePreferences.toggle(autoUpdate));
+    }
   }
 
   Widget build(BuildContext context) => StatefulBuilder(builder: _dialog);
@@ -128,6 +134,17 @@ class _PreferenceForm {
           ),
         ]),
         const SizedBox(height: 22),
+        group('版本更新', [
+          toggle(
+            '自动更新',
+            autoUpdate,
+            (v) => autoUpdate = v,
+            key: const ValueKey('auto-update'),
+            detail: '通过 GitHub 检查新版本，每天最多提醒一次。确认后才下载。',
+          ),
+          _CheckForUpdates(updates: updates),
+        ]),
+        const SizedBox(height: 18),
         group('外观', [
           ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),

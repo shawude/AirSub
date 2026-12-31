@@ -40,8 +40,10 @@ extension _WindowResources on _Home {
         _parked = false;
         refresh();
       }
+      _updates.windowHidden(false);
       return;
     }
+    _updates.windowHidden(true);
     if (_parked) return;
     // Skip brief changes during a restore or a switch of title-bar mode.
     _parkDelay = Timer(const Duration(milliseconds: 550), () {
@@ -84,6 +86,7 @@ extension _WindowResources on _Home {
       !c.foreground &&
       !c.loopback &&
       c.canHandOver &&
+      !_updates.busy &&
       c.link.running &&
       !c.paused &&
       c.link.paired &&

@@ -47,6 +47,9 @@ class MainActivity : FlutterActivity() {
     private var tiltChannel: EventChannel? = null
     private var permissionResult: MethodChannel.Result? = null
     private var pickerResult: MethodChannel.Result? = null
+    private val installer = UpdateInstaller(this, worker) {
+        hostResumed && pickerResult == null && permissionResult == null
+    }
     private var pendingSave: File? = null
     private var mediaOnly = false
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -100,6 +103,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         hostResumed = true
+        installer.onResume()
         tilt.updateSampling()
     }
 
@@ -184,7 +188,7 @@ class MainActivity : FlutterActivity() {
             }
             "isForeground" -> result.success(
                 hostResumed && hasWindowFocus() && !isFinishing && !isDestroyed &&
-                    pickerResult == null && permissionResult == null
+                    pickerResult == null && permissionResult == null && !installer.busy
             )
             "secureViewer" -> result.success(setSecureViewer(call.argument<Boolean>("enabled") == true))
             "protectDataKey", "unprotectDataKey" -> {
@@ -200,6 +204,9 @@ class MainActivity : FlutterActivity() {
             }
             "dataDir" -> io(result) { storage.ensure(storage.data).absolutePath }
             "downloads" -> io(result) { storage.ensure(storage.inbox).absolutePath }
+            "updateCacheDir" -> io(result) { installer.directory.absolutePath }
+            "installUpdate" -> installer.install(call.argument("path"), call.argument("sha256"), result)
+            "openUpdateUrl" -> result.success(installer.openRelease(call.argument("url")))
             "permissionStatus" -> io(result) { permissionStatus() }
             "requestCameraPermission" -> request(android.Manifest.permission.CAMERA, result)
             "requestPermission" -> {
@@ -371,7 +378,7 @@ class MainActivity : FlutterActivity() {
     private fun request(permission: String, result: MethodChannel.Result) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
             result.success(true)
-        } else if (permissionResult != null) {
+        } else if (permissionResult != null || installer.busy) {
             result.error("busy", "正在请求另一项权限", null)
         } else {
             permissionResult = result
@@ -480,8 +487,8 @@ class MainActivity : FlutterActivity() {
         picker: Intent, code: Int, result: MethodChannel.Result, file: File? = null,
         onlyMedia: Boolean = false
     ) {
-        if (pickerResult != null) {
-            result.error("busy", "文件选择器已打开", null)
+        if (pickerResult != null || installer.busy) {
+            result.error("busy", "请先完成当前操作", null)
             return
         }
         startActivityForResult(picker, code)
@@ -588,6 +595,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        installer.close()
         nearby.update(0)
         ConnectionNotice.clear()
         TransferNotice.clear()

@@ -8,6 +8,17 @@ import UserNotifications
 @testable import Runner
 
 struct RunnerTests {
+  @MainActor @Test func updateOpensOnlyAirSubReleases() {
+    let base = "https://github.com/shawude/AirSub/releases/"
+    for target in ["latest", "tag/v0.1.4", "tag/1.2.3"] {
+      #expect(AirSubHost.releaseURL(base + target)?.absoluteString == base + target)
+    }
+    for target in [base + "latest?ref=elsewhere", base + "tag/../other",
+                   "https://example.com/shawude/AirSub/releases/latest",
+                   "file:///tmp/update", base + "tag/v1.2.3\n"] {
+      #expect(AirSubHost.releaseURL(target) == nil)
+    }
+  }
   @MainActor @Test func nearbyServiceRoutesOnlyUseValidIPv4Addresses() {
     // Flutter adds its Dart VM service to the simulator's Debug Info.plist.
     let types = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String] ?? []

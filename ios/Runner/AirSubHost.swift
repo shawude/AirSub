@@ -92,7 +92,7 @@ final class AirSubHost: NSObject {
     case "isForeground":
       result(window?.windowScene?.activationState == .foregroundActive &&
         presenter is FlutterViewController)
-    case "pickFiles", "openFile", "saveAs":
+    case "pickFiles", "openFile", "saveAs", "saveChatMedia", "shareChatMedia", "readChatQr":
       guard let files else {
         result(FlutterError(code: "storage", message: "应用存储不可用", details: nil))
         return
@@ -103,6 +103,12 @@ final class AirSubHost: NSObject {
                    media: args["media"] as? Bool == true, result: result)
       } else if call.method == "saveAs" {
         files.exportFile(path, from: presenter, result: result)
+      } else if call.method == "saveChatMedia" {
+        files.saveToPhotos(path, video: args["video"] as? Bool == true, result: result)
+      } else if call.method == "shareChatMedia" {
+        files.share(path, from: presenter, result: result)
+      } else if call.method == "readChatQr" {
+        files.readChatQr(path, result: result)
       } else {
         files.open(path, from: presenter, result: result)
       }

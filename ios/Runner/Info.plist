@@ -32,6 +32,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>扫描另一台设备上的同频二维码，完成配对。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>仅在你点击保存时，将所选聊天图片或视频添加到系统相册。</string>
 	<key>NSMotionUsageDescription</key>
 	<string>开启动态高光时，根据设备倾斜方向调整底栏反光，不记录运动数据。</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -310,6 +310,21 @@ class MainActivity : FlutterActivity() {
                 }
                 launchPicker(picker, PICK, result, onlyMedia = media)
             }
+            "saveChatMedia", "readChatQr" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result) {
+                    val source = storage.readable(path)
+                    if (call.method == "saveChatMedia") ChatMedia.save(this, source)
+                    else ChatMedia.qrCode(source)
+                }
+            }
+            "shareChatMedia" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result, { storage.readable(path) }) { file ->
+                    ChatMedia.share(this, file)
+                    result.success(true)
+                }
+            }
             "openFile", "saveAs" -> {
                 val path = requireNotNull(call.argument<String>("path"))
                 io(result, { storage.readable(path) }) { file ->

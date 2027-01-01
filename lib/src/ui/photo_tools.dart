@@ -158,6 +158,132 @@ const _divider = VerticalDivider(
 );
 
 extension _PhotoTools on _PhotoEditorState {
+  Widget _mobileEditor(BuildContext context) {
+    final image = _image;
+    final ready = image != null && _busy == null;
+    return PopScope<bool>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _escape();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  TextButton(
+                    onPressed: requestClose,
+                    child: const Text(
+                      '取消',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                  ),
+                  const Spacer(),
+                  _editButton(
+                    '撤销',
+                    Icons.undo_rounded,
+                    ready &&
+                            (image.history.isNotEmpty ||
+                                _crop != null ||
+                                _textAt != null)
+                        ? () => _history()
+                        : null,
+                    side: 44,
+                  ),
+                  _editButton(
+                    '重做',
+                    Icons.redo_rounded,
+                    ready && image.redo.isNotEmpty
+                        ? () => _history(redo: true)
+                        : null,
+                    side: 44,
+                  ),
+                  const Spacer(),
+                  FilledButton(
+                    key: const ValueKey('mobile-editor-save'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _editGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: ready
+                        ? () => _export(_ExportPhoto.finish)
+                        : null,
+                    child: _busy == null
+                        ? const Text('保存副本')
+                        : const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+              ),
+              Expanded(
+                child: image == null
+                    ? Center(
+                        child: _failed
+                            ? const Text(
+                                '无法编辑这张图片',
+                                style: TextStyle(color: Colors.white),
+                              )
+                            : const CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                      )
+                    : _canvas(image),
+              ),
+              if (_message case final message?)
+                Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Text(
+                    message,
+                    style: const TextStyle(color: Colors.white),
+                    maxLines: 2,
+                  ),
+                ),
+              SizedBox(
+                height: 56,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final tool in _MarkTool.values)
+                        _editButton(
+                          tool.label,
+                          _toolIcon(tool),
+                          ready
+                              ? () => _choose(
+                                  tool,
+                                  MediaQuery.sizeOf(context).width / 2,
+                                )
+                              : null,
+                          side: 46,
+                          active: tool == _tool,
+                          glyph: CustomPaint(
+                            size: const Size.square(21),
+                            painter: _ToolGlyph(
+                              tool,
+                              tool == _tool
+                                  ? const Color(0xff37dc94)
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _pin() async {
     final next = !_pinned;
     if (await PlatformBridge.accepted('pinViewer', {'pinned': next})) {
@@ -390,11 +516,12 @@ extension _PhotoTools on _PhotoEditorState {
     final tool = _tool!;
     final emoji = tool == _MarkTool.emoji;
     final palette = tool != _MarkTool.mosaic && !emoji;
-    final width = emoji
+    final naturalWidth = emoji
         ? 322.0
         : palette
         ? 326.0
         : 112.0;
+    final width = math.min(naturalWidth, math.max(1.0, available - 12));
     final left = (_anchor - width / 2).clamp(
       6.0,
       math.max(6.0, available - width - 6),
@@ -405,103 +532,111 @@ extension _PhotoTools on _PhotoEditorState {
       left: left.toDouble(),
       top: 5,
       width: width,
-      child: Material(
-        elevation: 6,
-        color: const Color(0xff39393b),
-        shape: RoundedRectangleBorder(
-          side: const BorderSide(color: Color(0xff535356)),
-          borderRadius: BorderRadius.circular(7),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                height: 32,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < 3; i++)
-                      _editButton(
-                        (large
-                            ? const ['小号', '中号', '大号']
-                            : const ['细线', '中线', '粗线'])[i],
-                        Icons.circle,
-                        () => _refresh(() => _sizes[tool] = i),
-                        side: 28,
-                        active: _weight == i,
-                        glyph: Icon(Icons.circle, size: 6.0 + i * 4),
-                      ),
-                    if (palette) ...[
-                      _divider,
-                      for (var i = 0; i < _inkColors.length; i++)
-                        _editButton(
-                          const [
-                            '红色',
-                            '橙色',
-                            '黄色',
-                            '绿色',
-                            '蓝色',
-                            '紫色',
-                            '白色',
-                            '黑色',
-                          ][i],
-                          Icons.circle,
-                          () => _refresh(() => _color = _inkColors[i]),
-                          side: 26,
-                          glyph: Container(
-                            width: 18,
-                            height: 18,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _inkColors[i],
-                              border: Border.all(
-                                color: Colors.white38,
-                                width: .6,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: SizedBox(
+          width: naturalWidth,
+          child: Material(
+            elevation: 6,
+            color: const Color(0xff39393b),
+            shape: RoundedRectangleBorder(
+              side: const BorderSide(color: Color(0xff535356)),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: 32,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (var i = 0; i < 3; i++)
+                          _editButton(
+                            (large
+                                ? const ['小号', '中号', '大号']
+                                : const ['细线', '中线', '粗线'])[i],
+                            Icons.circle,
+                            () => _refresh(() => _sizes[tool] = i),
+                            side: 28,
+                            active: _weight == i,
+                            glyph: Icon(Icons.circle, size: 6.0 + i * 4),
+                          ),
+                        if (palette) ...[
+                          _divider,
+                          for (var i = 0; i < _inkColors.length; i++)
+                            _editButton(
+                              const [
+                                '红色',
+                                '橙色',
+                                '黄色',
+                                '绿色',
+                                '蓝色',
+                                '紫色',
+                                '白色',
+                                '黑色',
+                              ][i],
+                              Icons.circle,
+                              () => _refresh(() => _color = _inkColors[i]),
+                              side: 26,
+                              glyph: Container(
+                                width: 18,
+                                height: 18,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _inkColors[i],
+                                  border: Border.all(
+                                    color: Colors.white38,
+                                    width: .6,
+                                  ),
+                                ),
+                                child: _color == _inkColors[i]
+                                    ? Icon(
+                                        Icons.check_rounded,
+                                        size: 13,
+                                        color: _color.computeLuminance() > .45
+                                            ? Colors.black87
+                                            : Colors.white,
+                                      )
+                                    : null,
                               ),
                             ),
-                            child: _color == _inkColors[i]
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    size: 13,
-                                    color: _color.computeLuminance() > .45
-                                        ? Colors.black87
-                                        : Colors.white,
-                                  )
-                                : null,
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (emoji)
+                    Wrap(
+                      spacing: 2,
+                      children: [
+                        for (final icon in _stickers)
+                          _editButton(
+                            icon,
+                            Icons.emoji_emotions_outlined,
+                            () => _refresh(() {
+                              _emoji = icon;
+                              _palette = false;
+                            }),
+                            active: icon == _emoji,
+                            side: 36,
+                            glyph: Text(
+                              icon,
+                              style: TextStyle(
+                                fontSize: 21,
+                                fontFamily: AppEmoji.usesAppleSystem
+                                    ? null
+                                    : AppEmoji.family,
+                                height: 1.16,
+                              ),
+                            ),
                           ),
-                        ),
-                    ],
-                  ],
-                ),
+                      ],
+                    ),
+                ],
               ),
-              if (emoji)
-                Wrap(
-                  spacing: 2,
-                  children: [
-                    for (final icon in _stickers)
-                      _editButton(
-                        icon,
-                        Icons.emoji_emotions_outlined,
-                        () => _refresh(() {
-                          _emoji = icon;
-                          _palette = false;
-                        }),
-                        active: icon == _emoji,
-                        side: 36,
-                        glyph: Text(
-                          icon,
-                          style: const TextStyle(
-                            fontSize: 21,
-                            fontFamily: AppEmoji.family,
-                            height: 1.16,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-            ],
+            ),
           ),
         ),
       ),

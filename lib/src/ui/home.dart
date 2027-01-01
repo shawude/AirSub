@@ -56,6 +56,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   bool get selecting => _selected.isNotEmpty || _drag != null;
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
   GlobalKey<_MediaGalleryState>? _gallery;
+  _GalleryLocation? _galleryLocation;
   int _viewerSession = 0;
   Set<Entry> _viewerItems = {};
   final _photoEditors = <int, Entry>{};
@@ -163,6 +164,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       discardAttachments(key);
     };
     c.onChatReset = () {
+      _galleryLocation = null;
       _photoRows = null;
       if (!mounted) return;
       _gallery?.currentState?.close();

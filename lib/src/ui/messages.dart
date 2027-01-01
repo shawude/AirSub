@@ -216,13 +216,16 @@ extension _Messages on _Home {
               final day =
                   index == 0 ||
                   !DateUtils.isSameDay(date, entries[index - 1].date.toLocal());
-              final row = Column(
+              final content = Column(
                 children: [
                   if (day) _daySeparator(date),
                   selectionRow(m, _message(m, reserve, layout?.piles[m.id])),
                   const SizedBox(height: 9),
                 ],
               );
+              final row =
+                  _galleryLocation?.track(i, m, layout?.piles[m.id], content) ??
+                  content;
               if (_leaving.containsKey(m.id)) return closingRow(m, row);
               final enter = _freshIds.remove(m.id);
               if (m.mine) {

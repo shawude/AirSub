@@ -32,8 +32,9 @@ Future<ui.ImmutableBuffer> _photoBuffer(String path, int edge) async {
 }
 
 class _ChatPhoto extends ImageProvider<_ChatPhoto> {
-  const _ChatPhoto(this.path);
+  const _ChatPhoto(this.path, this.edge);
   final String path;
+  final int edge;
 
   @override
   Future<_ChatPhoto> obtainKey(ImageConfiguration configuration) async => this;
@@ -41,7 +42,10 @@ class _ChatPhoto extends ImageProvider<_ChatPhoto> {
   @override
   ImageStreamCompleter loadImage(_ChatPhoto key, ImageDecoderCallback decode) =>
       MultiFrameImageStreamCompleter(
-        codec: _photoBuffer(key.path, 3000).then((buffer) => decode(buffer)),
+        codec: _photoBuffer(
+          key.path,
+          key.edge,
+        ).then((buffer) => decode(buffer)),
         scale: 1,
       );
 }

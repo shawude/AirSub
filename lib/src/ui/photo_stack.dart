@@ -147,6 +147,13 @@ class _PhotoStackState extends State<_PhotoStack> {
   String get _id => widget.entries.first.photoGroup!.id;
 
   @override
+  void initState() {
+    super.initState();
+    final target = widget.home._galleryLocation?.entry;
+    if (target != null) _front = math.max(0, widget.entries.indexOf(target));
+  }
+
+  @override
   void didUpdateWidget(_PhotoStack oldWidget) {
     super.didUpdateWidget(oldWidget);
     final previous = oldWidget.entries[_front];

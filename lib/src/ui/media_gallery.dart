@@ -14,16 +14,24 @@ extension _GalleryActions on _Home {
     final key = GlobalKey<_MediaGalleryState>();
     _gallery = key;
     try {
+      Widget gallery(BuildContext _) => _MediaGallery(
+        key: key,
+        items: items,
+        initialIndex: index,
+        home: this,
+        reviewing: reviewing,
+      );
       final selection = await Navigator.of(context).push<List<_DraftFile>>(
-        MaterialPageRoute(
-          builder: (_) => _MediaGallery(
-            key: key,
-            items: items,
-            initialIndex: index,
-            home: this,
-            reviewing: reviewing,
-          ),
-        ),
+        reviewing
+            ? MaterialPageRoute(builder: gallery)
+            : PageRouteBuilder(
+                opaque: false,
+                transitionDuration: _duration(context, 185),
+                reverseTransitionDuration: _duration(context, 155),
+                pageBuilder: (context, _, _) => gallery(context),
+                transitionsBuilder: (_, animation, _, child) =>
+                    FadeTransition(opacity: animation, child: child),
+              ),
       );
       // iOS may keep the route mounted during its back transition. Release
       // the video before an unselected staging file can be discarded.
@@ -100,15 +108,31 @@ class _MediaGallery extends StatefulWidget {
 
 class _MediaGalleryState extends State<_MediaGallery> {
   late final _items = widget.items;
-  late final _selected = widget.reviewing ? List.of(_items) : _items;
+  late final _selected = List.of(_items);
   late int _index = widget.initialIndex;
   late final _pages = PageController(initialPage: _index);
   final _strip = ScrollController();
   static const _extent = 58.0;
   bool _zoomed = false, _controls = true;
+  bool _opening = false, _detail = false, _dragging = false;
+  double _pull = 0;
+  GlobalObjectKey<_GalleryPhotoState> get _photoKey =>
+      GlobalObjectKey<_GalleryPhotoState>(_current.owner);
 
   _GalleryItem get _current => _items[_index];
   bool get _ios => widget.home.c.ios;
+  void _update(VoidCallback change) {
+    if (mounted) setState(change);
+  }
+
+  Widget _pager() => PageView.builder(
+    key: const ValueKey('media-pages'),
+    controller: _pages,
+    itemCount: _items.length,
+    physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+    onPageChanged: _changed,
+    itemBuilder: _page,
+  );
 
   @override
   void initState() {
@@ -125,7 +149,11 @@ class _MediaGalleryState extends State<_MediaGallery> {
 
   void close() {
     final route = ModalRoute.of(context);
-    if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    if (route == null || !route.isActive) return;
+    if (_opening && !route.isCurrent) {
+      route.navigator?.popUntil((r) => r == route);
+    }
+    if (route.isActive) route.navigator?.removeRoute(route);
   }
 
   void discard(Entry entry) {
@@ -144,6 +172,7 @@ class _MediaGalleryState extends State<_MediaGallery> {
   }
 
   void _revealCurrent() {
+    if (!widget.reviewing) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_strip.hasClients) return;
       final selected = _selected.indexOf(_current);
@@ -160,6 +189,8 @@ class _MediaGalleryState extends State<_MediaGallery> {
     setState(() {
       _index = index;
       _zoomed = false;
+      _detail = false;
+      _controls = true;
     });
     _revealCurrent();
     if (_current.owner case final Entry e) {
@@ -192,16 +223,21 @@ class _MediaGalleryState extends State<_MediaGallery> {
                 entry: item.owner,
                 path: item.path,
                 expanded: true,
+                floatingControls: !widget.reviewing,
               )
             : _MediaPreview(path: item.path, video: true, bubble: true),
       );
     }
     return _GalleryPhoto(
-      key: ObjectKey(item.owner),
+      key: GlobalObjectKey<_GalleryPhotoState>(item.owner),
       path: item.path,
+      detail: widget.reviewing || _detail && i == _index,
       onZoom: (value) {
         if (mounted && _index == i && _zoomed != value) {
-          setState(() => _zoomed = value);
+          setState(() {
+            _zoomed = value;
+            _detail = value;
+          });
         }
       },
       onTap: () {
@@ -213,18 +249,16 @@ class _MediaGalleryState extends State<_MediaGallery> {
 
   Widget _header() {
     final current = _current;
-    final number = widget.reviewing ? _selected.indexOf(current) + 1 : 0;
+    final number = _selected.indexOf(current) + 1;
     return Row(
       children: [
-        if (widget.reviewing && _ios)
+        if (_ios)
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('取消', style: TextStyle(color: Colors.white)),
           )
-        else if (widget.reviewing)
-          const BackButton(color: Colors.white)
         else
-          const CloseButton(color: Colors.white),
+          const BackButton(color: Colors.white),
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -237,57 +271,40 @@ class _MediaGalleryState extends State<_MediaGallery> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              if (!widget.reviewing)
-                Text(
-                  current.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
             ],
           ),
         ),
-        if (widget.reviewing)
-          IconButton(
-            key: const ValueKey('gallery-toggle'),
-            tooltip: number > 0 ? '取消选择' : '选择',
-            onPressed: _toggle,
-            icon: Container(
-              width: 26,
-              height: 26,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: number > 0 ? _selectionColor : Colors.transparent,
-                border: Border.all(
-                  color: number > 0 ? _selectionColor : Colors.white70,
-                  width: 1.5,
-                ),
+        IconButton(
+          key: const ValueKey('gallery-toggle'),
+          tooltip: number > 0 ? '取消选择' : '选择',
+          onPressed: _toggle,
+          icon: Container(
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: number > 0 ? _selectionColor : Colors.transparent,
+              border: Border.all(
+                color: number > 0 ? _selectionColor : Colors.white70,
+                width: 1.5,
               ),
-              child: number == 0
-                  ? null
-                  : FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        '$number',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
+            ),
+            child: number == 0
+                ? null
+                : FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '$number',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
                       ),
                     ),
-            ),
-          )
-        else if (current.owner case final Entry entry)
-          IconButton(
-            tooltip: '另存为',
-            color: Colors.white,
-            icon: Icon(_ios ? Icons.ios_share_rounded : Icons.download_rounded),
-            onPressed: () {
-              if (widget.home._available(entry)) widget.home.save(entry);
-            },
+                  ),
           ),
+        ),
       ],
     );
   }
@@ -322,17 +339,14 @@ class _MediaGalleryState extends State<_MediaGallery> {
         ),
       ),
     );
-    return widget.reviewing
-        ? ReorderableDelayedDragStartListener(
-            key: ObjectKey(item.owner),
-            index: index,
-            child: tile,
-          )
-        : KeyedSubtree(key: ObjectKey(item.owner), child: tile);
+    return ReorderableDelayedDragStartListener(
+      key: ObjectKey(item.owner),
+      index: index,
+      child: tile,
+    );
   }
 
   Widget _footer() {
-    final review = widget.reviewing;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -348,82 +362,68 @@ class _MediaGalleryState extends State<_MediaGallery> {
                 return Center(
                   child: SizedBox(
                     width: width,
-                    child: review
-                        ? ReorderableListView.builder(
-                            key: const ValueKey('gallery-selection'),
-                            scrollController: _strip,
-                            scrollDirection: Axis.horizontal,
-                            itemExtent: _extent,
-                            itemCount: _selected.length,
-                            buildDefaultDragHandles: false,
-                            itemBuilder: _thumbnail,
-                            onReorderItem: (from, to) {
-                              setState(
-                                () => _selected.insert(
-                                  to,
-                                  _selected.removeAt(from),
-                                ),
-                              );
-                            },
-                          )
-                        : ListView.builder(
-                            controller: _strip,
-                            scrollDirection: Axis.horizontal,
-                            itemExtent: _extent,
-                            itemCount: _selected.length,
-                            itemBuilder: _thumbnail,
-                          ),
+                    child: ReorderableListView.builder(
+                      key: const ValueKey('gallery-selection'),
+                      scrollController: _strip,
+                      scrollDirection: Axis.horizontal,
+                      itemExtent: _extent,
+                      itemCount: _selected.length,
+                      buildDefaultDragHandles: false,
+                      itemBuilder: _thumbnail,
+                      onReorderItem: (from, to) {
+                        setState(
+                          () => _selected.insert(to, _selected.removeAt(from)),
+                        );
+                      },
+                    ),
                   ),
                 );
               },
             ),
           ),
-        if (review)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _selected.isEmpty
-                        ? '未选择图片或视频'
-                        : _selected.length > 1
-                        ? '长按缩略图可调整顺序'
-                        : '已选 1 项',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 12, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _selected.isEmpty
+                      ? '未选择图片或视频'
+                      : _selected.length > 1
+                      ? '长按缩略图可调整顺序'
+                      : '已选 1 项',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ),
+              FilledButton(
+                key: const ValueKey('gallery-done'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _selectionColor,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(_ios ? 20 : 8),
                   ),
                 ),
-                FilledButton(
-                  key: const ValueKey('gallery-done'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _selectionColor,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_ios ? 20 : 8),
-                    ),
-                  ),
-                  onPressed: () => Navigator.pop(context, [
-                    for (final item in _selected) item.owner as _DraftFile,
-                  ]),
-                  child: Text(
-                    _selected.isEmpty ? '移除全部' : '完成 (${_selected.length})',
-                  ),
+                onPressed: () => Navigator.pop(context, [
+                  for (final item in _selected) item.owner as _DraftFile,
+                ]),
+                child: Text(
+                  _selected.isEmpty ? '移除全部' : '完成 (${_selected.length})',
                 ),
-              ],
-            ),
-          )
-        else
-          const SizedBox(height: 8),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.reviewing) return _chatViewer(context);
     final controls = _controls || _current.video;
-    final compact = MediaQuery.sizeOf(context).height < 340;
     const bar = Color(0xff161616);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -433,21 +433,8 @@ class _MediaGalleryState extends State<_MediaGallery> {
           child: Column(
             children: [
               if (controls) ColoredBox(color: bar, child: _header()),
-              Expanded(
-                key: const ValueKey('media-page-area'),
-                child: PageView.builder(
-                  key: const ValueKey('media-pages'),
-                  controller: _pages,
-                  itemCount: _items.length,
-                  physics: _zoomed
-                      ? const NeverScrollableScrollPhysics()
-                      : null,
-                  onPageChanged: _changed,
-                  itemBuilder: _page,
-                ),
-              ),
-              if (controls &&
-                  (widget.reviewing || _items.length > 1 && !compact))
+              Expanded(key: const ValueKey('media-page-area'), child: _pager()),
+              if (controls)
                 ColoredBox(
                   color: bar,
                   child: Padding(
@@ -467,10 +454,12 @@ class _GalleryPhoto extends StatefulWidget {
   const _GalleryPhoto({
     super.key,
     required this.path,
+    required this.detail,
     required this.onZoom,
     required this.onTap,
   });
   final String path;
+  final bool detail;
   final ValueChanged<bool> onZoom;
   final VoidCallback onTap;
 
@@ -480,13 +469,41 @@ class _GalleryPhoto extends StatefulWidget {
 
 class _GalleryPhotoState extends State<_GalleryPhoto> {
   final _transform = TransformationController();
-  late final _source = ResizeImage(
-    _ChatPhoto(widget.path),
-    policy: ResizeImagePolicy.fit,
-    width: 3000,
-    height: 3000,
-  );
+  late ResizeImage _source = _provider();
+  ResizeImage _provider() {
+    // Both levels use the local original. Defer the larger decode until
+    // requested or zoomed, keeping a bound on peak memory on camera files.
+    final edge = widget.detail ? (Platform.isAndroid ? 3000 : 4096) : 1800;
+    return ResizeImage(
+      _ChatPhoto(widget.path, edge),
+      policy: ResizeImagePolicy.fit,
+      width: edge,
+      height: edge,
+    );
+  }
+
   Offset _anchor = Offset.zero;
+
+  @override
+  void didUpdateWidget(_GalleryPhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.detail && !oldWidget.detail && _source.width == 1800) {
+      final previous = _source;
+      _source = _provider();
+      unawaited(previous.evict());
+    }
+  }
+
+  void detail(bool enabled) {
+    if (!enabled) {
+      _transform.value = Matrix4.identity();
+      return;
+    }
+    final center = context.size!.center(Offset.zero);
+    _transform.value = Matrix4.identity()
+      ..translateByDouble(-center.dx, -center.dy, 0, 1)
+      ..scaleByDouble(2, 2, 1, 1);
+  }
 
   @override
   void initState() {
@@ -521,6 +538,7 @@ class _GalleryPhotoState extends State<_GalleryPhoto> {
       child: Center(
         child: Image(
           image: _source,
+          gaplessPlayback: true,
           fit: BoxFit.contain,
           errorBuilder: (_, _, _) =>
               const Text('无法预览这张图片', style: TextStyle(color: Colors.white70)),

@@ -9,8 +9,9 @@ class _InlineVideo extends StatefulWidget {
     required this.path,
     this.expanded = false,
     this.windowed = false,
+    this.floatingControls = false,
   });
-  final bool expanded, windowed;
+  final bool expanded, windowed, floatingControls;
   final Object entry;
   final String path;
   @override
@@ -323,37 +324,38 @@ class _InlineVideoState extends State<_InlineVideo> {
                             child: Texture(textureId: id!),
                           ),
                         ),
-                        Align(
-                          alignment: playing
-                              ? Alignment.bottomRight
-                              : Alignment.center,
-                          child: Padding(
-                            padding: const EdgeInsets.all(7),
-                            child: DecoratedBox(
-                              decoration: const BoxDecoration(
-                                color: Colors.black45,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(7),
-                                child: Icon(
-                                  done
-                                      ? Icons.replay_rounded
-                                      : playing
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  size: playing ? 18 : 28,
-                                  color: Colors.white,
-                                  semanticLabel: done
-                                      ? '重播'
-                                      : playing
-                                      ? '暂停'
-                                      : '播放',
+                        if (!widget.floatingControls || !playing)
+                          Align(
+                            alignment: playing
+                                ? Alignment.bottomRight
+                                : Alignment.center,
+                            child: Padding(
+                              padding: const EdgeInsets.all(7),
+                              child: DecoratedBox(
+                                decoration: const BoxDecoration(
+                                  color: Colors.black45,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(7),
+                                  child: Icon(
+                                    done
+                                        ? Icons.replay_rounded
+                                        : playing
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                    size: playing ? 18 : 28,
+                                    color: Colors.white,
+                                    semanticLabel: done
+                                        ? '重播'
+                                        : playing
+                                        ? '暂停'
+                                        : '播放',
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
                       ],
                     ],
                   ),

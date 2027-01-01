@@ -410,7 +410,9 @@ void DesktopBridge::Dispatch(const flutter::MethodCall<Value>& call, Reply reply
   } else if (method == "firewallStatus") {
     StartShell(policy_, {Kind::firewall}, std::move(reply));
   } else if (method == "videoThumbnail") {
-    StartShell(thumbnail_, {Kind::thumbnail, text("path")}, std::move(reply));
+    ShellTask::Request request{Kind::thumbnail, text("path")};
+    request.thumbnail_edge = Field<int32_t>(args, "edge");
+    StartShell(thumbnail_, std::move(request), std::move(reply));
   } else if (method == "dragFile") {
     pending_drag_ = text("path");
     reply->Success(Value(!pending_drag_.empty() &&

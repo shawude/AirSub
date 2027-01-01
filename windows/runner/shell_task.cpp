@@ -8,6 +8,7 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <thread>
@@ -79,14 +80,15 @@ HRESULT PickFiles(HWND window, Kind kind, std::vector<std::wstring>* files,
 
 // Use the OS thumbnail provider on a worker, without starting a player or
 // returning a file-type icon as a video frame. Flutter decodes the small BMP.
-std::vector<uint8_t> VideoThumbnail(const std::wstring& path) {
+std::vector<uint8_t> VideoThumbnail(const std::wstring& path, int requested) {
   ComPtr<IShellItemImageFactory> factory;
   if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
                                         IID_PPV_ARGS(factory.GetAddressOf())))) {
     return {};
   }
   HBITMAP bitmap = nullptr;
-  if (FAILED(factory->GetImage({320, 320}, SIIGBF_THUMBNAILONLY, &bitmap)) ||
+  const LONG edge = requested ? std::clamp(requested, 64, 1024) : 320;
+  if (FAILED(factory->GetImage({edge, edge}, SIIGBF_THUMBNAILONLY, &bitmap)) ||
       bitmap == nullptr) {
     return {};
   }
@@ -252,7 +254,7 @@ HRESULT Run(HWND owner, const ShellTask::Request& request,
       result->policy = ReadApplicationFirewallStatus();
       return S_OK;
     case Kind::thumbnail:
-      result->preview = VideoThumbnail(request.path);
+      result->preview = VideoThumbnail(request.path, request.thumbnail_edge);
       return S_OK;
     case Kind::openFile:
     case Kind::openFolder:

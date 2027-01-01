@@ -184,6 +184,9 @@ void MediaWindow::Dispatch(const flutter::MethodCall<Value>& call, Reply reply) 
                       Field<bool>(args, "image") ? Kind::copyImage : Kind::copyFile;
     ShellTask::Request request{kind, Wide(Field<std::string>(args, "path")),
                                     Wide(Field<std::string>(args, "name"))};
+    if (kind == Kind::thumbnail) {
+      request.thumbnail_edge = Field<int32_t>(args, "edge");
+    }
     if (kind == Kind::save || kind == Kind::copyPng) {
       request.png = Field<std::vector<uint8_t>>(args, "png");
       if (editor_ && request.png.empty()) {

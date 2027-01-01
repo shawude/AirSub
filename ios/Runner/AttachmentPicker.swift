@@ -1,3 +1,4 @@
+import CoreImage
 import Flutter
 import ImageIO
 import Photos
@@ -120,7 +121,19 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let frame = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
+        // Keep QR decoding available on hosts without a GPU/Neural Engine.
+        // A software-backed Core Image detector needs no model compilation.
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: context,
+                                  options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        let codes = detector?.features(in: CIImage(cgImage: frame)) ?? []
+        for case let code as CIQRCodeFeature in codes {
+          if let value = code.messageString, !value.isEmpty { return value }
+        }
         let request = VNDetectBarcodesRequest()
+        #if targetEnvironment(simulator)
+        request.usesCPUOnly = true
+        #endif
         request.symbologies = [.qr]
         try? VNImageRequestHandler(cgImage: frame, options: [:]).perform([request])
         return request.results?.first?.payloadStringValue

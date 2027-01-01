@@ -56,6 +56,11 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       config.selection = .ordered
       config.preferredAssetRepresentationMode = .compatible
       let photos = PHPickerViewController(configuration: config)
+      // Keep the ordered system picker and the in-app preview at the same
+      // size on a phone. Let iPad keep its adaptive sheet in split view.
+      if media && !avatar && presenter.traitCollection.userInterfaceIdiom == .phone {
+        photos.modalPresentationStyle = .fullScreen
+      }
       photos.delegate = self
       controller = photos
     } else {

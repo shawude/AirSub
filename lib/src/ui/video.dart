@@ -20,7 +20,7 @@ class _InlineVideo extends StatefulWidget {
 class _InlineVideoState extends State<_InlineVideo> {
   static const _video = MethodChannel('airsub/video');
   static final _players = <Object, _InlineVideoState>{};
-  static Future<void> release(Entry e) async {
+  static Future<void> release(Object e) async {
     final state = _players[e];
     if (state != null) await state._stop();
   }

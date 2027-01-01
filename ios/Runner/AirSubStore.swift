@@ -47,6 +47,23 @@ struct AirSubStore: Sendable {
     else { throw Failure.invalidPath }
     return file
   }
+
+  // A draft can be played in the app. It cannot be exported or opened by
+  // another app until it becomes a normal attachment.
+  func videoFile(_ path: String) throws -> URL {
+    let url = try file(path, staging: true, playback: true)
+    let base = picks.standardizedFileURL.resolvingSymlinksInPath()
+    if url.path.hasPrefix(base.path + "/") {
+      let folder = url.deletingLastPathComponent()
+      guard folder.deletingLastPathComponent().path == base.path,
+            UUID(uuidString: folder.lastPathComponent) != nil,
+            ["mp4", "mov", "m4v", "webm", "mkv", "avi", "wmv", "3gp", "mpeg",
+             "mpg", "m2ts", "flv"].contains(url.pathExtension.lowercased())
+      else { throw Failure.invalidPath }
+    }
+    return url
+  }
+
   func stage(_ source: URL, suggested: String?) throws -> URL {
     let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
     guard values.isRegularFile == true, values.isSymbolicLink != true else {

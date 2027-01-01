@@ -77,6 +77,7 @@ part 'expiry_motion.dart';
 part 'messages.dart';
 part 'attachments.dart';
 part 'media.dart';
+part 'media_gallery.dart';
 part 'memory.dart';
 part 'file_symbol.dart';
 part 'photo_stack.dart';

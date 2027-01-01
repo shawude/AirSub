@@ -194,6 +194,14 @@ struct RunnerTests {
     #expect(staged.lastPathComponent == "queued.txt")
     #expect(try store.file(staged.path, staging: true).lastPathComponent == staged.lastPathComponent)
     #expect(throws: AirSubStore.Failure.self) { try store.file(staged.path) }
+    #expect(throws: AirSubStore.Failure.self) { try store.videoFile(staged.path) }
+    let video = try store.stage(file, suggested: "clip.mp4")
+    #expect(try store.videoFile(video.path).lastPathComponent == "clip.mp4")
+    #expect(throws: AirSubStore.Failure.self) { try store.file(video.path) }
+    let loose = store.picks.appendingPathComponent("loose.mp4")
+    try Data([3]).write(to: loose)
+    #expect(throws: AirSubStore.Failure.self) { try store.videoFile(loose.path) }
+    store.cleanup([video])
     store.cleanup([staged, regular])
     #expect(!FileManager.default.fileExists(atPath: staged.path))
     #expect(FileManager.default.fileExists(atPath: regular.path))

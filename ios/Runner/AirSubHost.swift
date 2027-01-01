@@ -107,7 +107,8 @@ final class AirSubHost: NSObject {
         files.open(path, from: presenter, result: result)
       }
     case "videoThumbnail":
-      video.thumbnail(args["path"] as? String ?? "", result: result)
+      video.thumbnail(args["path"] as? String ?? "", edge: args["edge"] as? Int ?? 720,
+                      result: result)
     case "scanPairingCode":
       PairScanner.open(from: presenter, result: result)
     case "permissionStatus":

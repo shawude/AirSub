@@ -124,6 +124,249 @@ void main() {
     TargetPlatform.android,
     TargetPlatform.iOS,
   });
+  testWidgets('手机大图横滑穿过视频，只播放当前页，缩放时锁住分页', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(390, 844);
+      final messenger = t.binding.defaultBinaryMessenger;
+      const video = MethodChannel('airsub/video');
+      final calls = <String>[];
+      final poster = File('assets/avatar.png').readAsBytesSync();
+      messenger.setMockMethodCallHandler(
+        PlatformBridge.channel,
+        (call) async => call.method == 'videoThumbnail' ? poster : null,
+      );
+      messenger.setMockMethodCallHandler(video, (call) async {
+        calls.add(call.method);
+        if (call.method == 'create') {
+          return {'id': 300, 'width': 320, 'height': 180};
+        }
+        return true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, null);
+        messenger.setMockMethodCallHandler(video, null);
+      });
+      phone.messages.clear();
+      for (final name in ['第一张.png', '说明.txt', '第二个.mp4', '最后一张.png']) {
+        final file = File(p.join(phone.home.path, name))
+          ..writeAsBytesSync(poster);
+        phone.messages.add(
+          Entry(
+            id: newId(),
+            mine: true,
+            date: DateTime.now(),
+            path: file.path,
+            fileName: name,
+            peerKey: phone.chatKey,
+          ),
+        );
+      }
+      await t.pumpWidget(AirSubApp(controller: phone, autoStart: false));
+      await _advance(t);
+      final last = phone.messages.last;
+      await t.tap(find.byKey(ValueKey('media-bubble-${last.id}')));
+      await _until(t, () => find.text('3 / 3').evaluate().isNotEmpty, '进入最后一张');
+      await _advance(t);
+      final pages = find.byKey(const ValueKey('media-pages'));
+      expect(calls, isEmpty);
+      await t.drag(pages, const Offset(312, 0));
+      await _advance(t, 15);
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(calls, contains('play'));
+      expect(find.byType(Texture), findsOneWidget);
+      await t.drag(pages, const Offset(305, 0));
+      await _advance(t, 15);
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(calls, contains('dispose'));
+      expect(find.byType(Texture), findsNothing);
+      await t.tap(pages);
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tap(pages);
+      await _advance(t);
+      final iv = t.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+      expect(
+        iv.transformationController!.value.getMaxScaleOnAxis(),
+        greaterThan(1),
+      );
+      await t.drag(pages, const Offset(-290, 0));
+      await _advance(t);
+      expect(find.text('1 / 3'), findsOneWidget);
+      await t.tap(
+        find.byKey(ValueKey<(String, Object)>(('gallery-tile', last))),
+      );
+      await _advance(t);
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(calls.where((s) => s == 'create'), hasLength(1));
+      phone.onMediaRemoved!(phone.messages.first);
+      await _advance(t);
+      expect(find.text('2 / 2'), findsOneWidget);
+      phone.onMediaRemoved!(last);
+      await _advance(t);
+      expect(pages, findsNothing);
+    });
+  }, variant: mobile);
+
+  testWidgets('手机拖动选片缩略图排序，视频只在当前页播放，清空只移除草稿', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(390, 844);
+      final files = [
+        for (final name in ['一.png', '二.mp4', '三.png'])
+          File('assets/avatar.png').copySync(p.join(phone.home.path, name)),
+      ];
+      final messenger = t.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('airsub/video');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(
+        PlatformBridge.channel,
+        (call) async => switch (call.method) {
+          'pickFiles' => files.map((f) => f.path).toList(),
+          'videoThumbnail' => files.first.readAsBytesSync(),
+          _ => null,
+        },
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'create') {
+          expect(call.arguments['path'], files[1].path);
+          return {'id': 971, 'width': 390, 'height': 770};
+        }
+        return true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(PlatformBridge.channel, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      await t.pumpWidget(AirSubApp(controller: phone, autoStart: false));
+      await _advance(t);
+      await t.tap(find.byTooltip('添加图片或视频'));
+      await _advance(t);
+      final preview = find.byKey(const ValueKey('review-media'));
+      final select = find.byKey(const ValueKey('gallery-toggle'));
+      final done = find.byKey(const ValueKey('gallery-done'));
+      await t.tap(preview);
+      await _advance(t);
+      expect(calls, isEmpty);
+      final strip = find.byKey(const ValueKey('gallery-selection'));
+      final tiles = find.descendant(
+        of: strip,
+        matching: find.byType(ReorderableDelayedDragStartListener),
+      );
+      expect(tiles, findsNWidgets(3));
+      final finger = await t.startGesture(t.getCenter(tiles.first));
+      await t.pump(const Duration(milliseconds: 600));
+      for (int j = 0; j < 11; j++) {
+        await finger.moveBy(const Offset(11, 0));
+        await t.pump(const Duration(milliseconds: 35));
+      }
+      await finger.up();
+      await _advance(t);
+      expect(
+        find.descendant(of: select, matching: find.text('3')),
+        findsOneWidget,
+      );
+      await t.tap(tiles.first);
+      await _advance(t);
+      expect(calls, contains('play'));
+      expect(find.text('2 / 3'), findsOneWidget);
+      await t.tap(done);
+      await _advance(t);
+      expect(calls.last, 'dispose');
+      await t.tap(preview);
+      await _advance(t);
+      expect(find.byType(Texture), findsOneWidget);
+      final pages = find.byKey(const ValueKey('media-pages'));
+      for (int i = 0; i < 3; i++) {
+        await t.tap(select);
+        await _advance(t);
+        if (i < 2) {
+          await t.drag(pages, const Offset(-290, 0));
+          await _advance(t);
+        }
+      }
+      expect(find.text('移除全部'), findsOneWidget);
+      await t.tap(done);
+      await _advance(t);
+      expect(find.byKey(const ValueKey('draft-media')), findsNothing);
+      expect(calls.where((m) => m == 'dispose'), hasLength(2));
+      expect(files.every((f) => f.existsSync()), isTrue);
+      expect(pc.messages, hasLength(2));
+      expect(phone.messages, hasLength(2));
+    });
+  }, variant: mobile);
+
+  testWidgets('手机暂存区预览、取消和重新勾选排序均不自动发送', (t) async {
+    await _paired(t, (pc, phone) async {
+      t.view.physicalSize = const Size(360, 790);
+      final files = [
+        for (final name in ['照片甲.png', '说明.txt', '照片乙.png', '照片丙.png'])
+          File('assets/avatar.png').copySync(p.join(phone.home.path, name)),
+      ];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        PlatformBridge.channel,
+        (call) async => call.method == 'pickFiles'
+            ? files.map((f) => f.path).toList()
+            : null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+      await t.pumpWidget(AirSubApp(controller: phone, autoStart: false));
+      await _advance(t);
+      await t.tap(find.byTooltip('添加文件'));
+      await _advance(t);
+      final select = find.byKey(const ValueKey('gallery-toggle'));
+      final done = find.byKey(const ValueKey('gallery-done'));
+      await t.tap(find.byKey(ValueKey('preview-draft-${files[2].path}')));
+      await _advance(t);
+      expect(find.text('2 / 3'), findsOneWidget);
+      await t.tap(select);
+      await _advance(t);
+      expect(find.text('完成 (2)'), findsOneWidget);
+      if (phone.ios) {
+        await t.tap(find.text('取消'));
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await _advance(t);
+      expect(find.text('预览 (3)'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('review-media')));
+      await _advance(t);
+      expect(find.text('1 / 3'), findsOneWidget);
+      await t.tap(select);
+      await _advance(t, 3);
+      await t.tap(select);
+      await _advance(t, 3);
+      await t.drag(
+        find.byKey(const ValueKey('media-pages')),
+        const Offset(-290, 0),
+      );
+      await _advance(t);
+      expect(find.text('2 / 3'), findsOneWidget);
+      await t.tap(select);
+      await _advance(t);
+      expect(find.text('完成 (2)'), findsOneWidget);
+      t.view.physicalSize = const Size(750, 320);
+      await _advance(t);
+      expect(t.takeException(), isNull);
+      await t.tap(done);
+      await _advance(t);
+      t.view.physicalSize = const Size(360, 790);
+      await _advance(t);
+      expect(find.text('预览 (2)'), findsOneWidget);
+      expect(phone.messages, hasLength(2));
+      expect(pc.messages, hasLength(2));
+      expect(files[2].existsSync(), isTrue);
+      await t.tap(find.byKey(const ValueKey('send-message')));
+      await _until(t, () => pc.messages.length == 5, '选择顺序送达');
+      expect(pc.messages.skip(2).map((e) => e.fileName), [
+        '照片丙.png',
+        '说明.txt',
+        '照片甲.png',
+      ]);
+    });
+  }, variant: mobile);
+
   for (final desktop in [false, true]) {
     testWidgets('气泡浮窗、回复、撤销与双端删除 desktop=$desktop', (t) async {
       await _paired(t, (pc, phone) async {

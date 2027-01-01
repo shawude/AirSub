@@ -15,10 +15,12 @@ class _AttachmentTray extends StatelessWidget {
     required this.files,
     required this.compact,
     required this.onRemove,
+    required this.onPreview,
   });
   final List<_DraftFile> files;
   final bool compact;
   final ValueChanged<_DraftFile>? onRemove;
+  final ValueChanged<_DraftFile>? onPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -42,12 +44,28 @@ class _AttachmentTray extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (visuals.isNotEmpty)
-              _DraftLane(
-                key: const ValueKey('draft-media'),
-                files: visuals,
-                height: side + 13,
-                buildTile: (f) =>
-                    _MediaTile(file: f, side: side, onRemove: onRemove),
+              Row(
+                children: [
+                  Expanded(
+                    child: _DraftLane(
+                      key: const ValueKey('draft-media'),
+                      files: visuals,
+                      height: side + 13,
+                      buildTile: (f) => _MediaTile(
+                        file: f,
+                        side: side,
+                        onRemove: onRemove,
+                        onPreview: onPreview,
+                      ),
+                    ),
+                  ),
+                  if (onPreview != null)
+                    TextButton(
+                      key: const ValueKey('review-media'),
+                      onPressed: () => onPreview!(visuals.first),
+                      child: Text('预览 (${visuals.length})'),
+                    ),
+                ],
               ),
             if (documents.isNotEmpty)
               _DraftLane(
@@ -212,10 +230,12 @@ class _MediaTile extends StatelessWidget {
     required this.file,
     required this.side,
     required this.onRemove,
+    required this.onPreview,
   });
   final _DraftFile file;
   final double side;
   final ValueChanged<_DraftFile>? onRemove;
+  final ValueChanged<_DraftFile>? onPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -244,10 +264,19 @@ class _MediaTile extends StatelessWidget {
                     width: .8,
                   ),
                 ),
-                child: _MediaPreview(
-                  key: ObjectKey(file),
-                  path: file.path,
-                  video: file.video,
+                child: GestureDetector(
+                  key: ValueKey('preview-draft-${file.path}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onPreview == null ? null : () => onPreview!(file),
+                  child: Semantics(
+                    button: onPreview != null,
+                    label: onPreview == null ? null : '预览 ${file.name}',
+                    child: _MediaPreview(
+                      key: ObjectKey(file),
+                      path: file.path,
+                      video: file.video,
+                    ),
+                  ),
                 ),
               ),
             ),

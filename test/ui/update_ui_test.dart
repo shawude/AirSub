@@ -34,7 +34,7 @@ class _Settings extends Fake implements Library {
 const _notes = '支持在设置中检查更新。\n修复切换设备时的连接问题。\n优化大文件传输体验。';
 
 AppRelease _next({
-  String version = '0.1.6',
+  String version = '0.1.7',
   String notes = _notes,
   bool asset = true,
 }) => AppRelease(
@@ -198,7 +198,7 @@ void main() {
       expect(app.remote.checks, 1);
       expect(app.remote.downloads, 0);
       expect(dialog, findsOneWidget);
-      expect(find.text('v0.1.6'), findsOneWidget);
+      expect(find.text('v0.1.7'), findsOneWidget);
       expect(find.text(_notes), findsOneWidget);
       for (final text in ['立即更新', '下次更新', '忽略此版本更新']) {
         expect(find.text(text).hitTestable(), findsOneWidget);
@@ -221,7 +221,7 @@ void main() {
     expect(app.remote.checks, 2);
     expect(dialog, findsOneWidget);
     await app.tap(find.text('忽略此版本更新'));
-    expect(app.c.updatePreferences.ignoredVersion, '0.1.6');
+    expect(app.c.updatePreferences.ignoredVersion, '0.1.7');
     await app.shutdown();
     app.time = DateTime(2027, 1, 2);
     await app.launch();
@@ -234,9 +234,9 @@ void main() {
     await app.tap(find.text('取消'));
     await app.shutdown();
     app.time = DateTime(2027, 1, 3);
-    app.remote.next = _next(version: '0.1.7');
+    app.remote.next = _next(version: '0.1.8');
     await app.launch();
-    expect(find.text('v0.1.7'), findsOneWidget);
+    expect(find.text('v0.1.8'), findsOneWidget);
     await app.tap(find.text('下次更新'));
     await app.shutdown();
   });
@@ -298,7 +298,7 @@ void main() {
     expect(app.c.updatePreferences.ignoredVersion, isNull);
     app.store.fail = false;
     await app.tap(find.text('忽略此版本更新'));
-    expect(app.c.updatePreferences.ignoredVersion, '0.1.6');
+    expect(app.c.updatePreferences.ignoredVersion, '0.1.7');
     expect(app.c.updatePreferences.enabled, isFalse);
     await app.tap(find.text('取消'));
     await app.shutdown();
@@ -432,7 +432,7 @@ void main() {
         app.calls
             .singleWhere((e) => e.method == 'openUpdateUrl')
             .arguments['url'],
-        'https://github.com/shawude/AirSub/releases/tag/v0.1.6',
+        'https://github.com/shawude/AirSub/releases/tag/v0.1.7',
       );
       await app.shutdown();
     });

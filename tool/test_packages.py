@@ -119,7 +119,7 @@ class PackageTests(unittest.TestCase):
 
     def test_collect_platform_folders_and_verify_relative_checksums(self):
         (self.folder / "pubspec.yaml").write_text("version: 1.2.3+4\n", encoding="ascii")
-        dest = self.folder / "dist/v1.2.3"
+        dest = self.folder / "dist/Release/v1.2.3"
         (dest / "Windows").mkdir(parents=True)
         (dest / "Linux").mkdir()
         marker = dest / "Linux/local.txt"
@@ -159,6 +159,38 @@ class PackageTests(unittest.TestCase):
                                            for name in sorted(expected)))
         for name in expected:
             packages.check_sidecar(dest / name)
+
+    def test_debug_is_flat_universal_and_read_only_check_needs_no_sidecars(self):
+        (self.folder / "pubspec.yaml").write_text("version: 1.2.3+4\n", encoding="ascii")
+        dest = self.folder / "dist/Debug"
+        dest.mkdir(parents=True)
+        x64 = dest / "AirSub-v1.2.3-windows-x64.exe"
+        arm = self.folder / "AirSub-v1.2.3-windows-arm64.exe"
+        self.make_launcher(x64, "x64")
+        self.make_launcher(arm, "arm64")
+        self.make_apk("app-release.apk", "armeabi-v7a", "arm64-v8a", "x86_64")
+        ipa = self.folder / "unsigned.ipa"
+        ipa.write_bytes(b"unsigned")
+        ipa.with_name(ipa.name + ".sha256").write_bytes(packages.line(ipa).encode("ascii"))
+        with patch.object(packages, "ROOT", self.folder), patch("sys.stdout"), \
+                patch.object(packages, "check_ipa"), patch.object(packages, "check_android_build") as signer:
+            with patch("sys.argv", ["packages.py", "--debug", "--windows-arm64", str(self.folder),
+                                    "--android-dir", str(self.folder), "--ios-unsigned", str(ipa)]):
+                packages.main()
+            expected = {x64.name, arm.name, "AirSub-v1.2.3-android-all-test.apk",
+                        "AirSub-v1.2.3-ios-arm64-unsigned.ipa"}
+            self.assertEqual(set(f.name for f in dest.iterdir()), expected)
+            self.assertFalse((self.folder / "dist/Release").exists())
+            before = {f.name: f.stat().st_mtime_ns for f in dest.iterdir()}
+            with patch("sys.argv", ["packages.py", "--debug", "--check"]):
+                packages.main()
+            self.assertEqual({f.name: f.stat().st_mtime_ns for f in dest.iterdir()}, before)
+            self.assertEqual([call.args[-1] for call in signer.call_args_list], ["all", "all"])
+            self.make_apk("app-release.apk", "arm64-v8a")
+            with patch("sys.argv", ["packages.py", "--debug", "--android-dir", str(self.folder)]), \
+                    patch("sys.stderr"), self.assertRaises(SystemExit):
+                packages.main()
+            self.assertEqual({f.name: f.stat().st_mtime_ns for f in dest.iterdir()}, before)
 
     def test_read_only_check_never_imports_files(self):
         with patch("sys.argv", ["packages.py", "--check", "--android-dir", "other"]), \

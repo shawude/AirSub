@@ -19,7 +19,7 @@ Windows 浅色与 Android 深色预览使用同一段示例会话。点击图片
 | Android | 首次使用可逐项授权。支持扫码、附近发现、手动配对和可选后台常驻。提供 ARMv7、ARM64 和通用 APK，均使用测试签名 |
 | iOS | 面向 iOS 15 及以上的 iPhone 和 iPad。支持 Bonjour 附近发现、扫码和手动配对，真机安装需签名 |
 
-本仓库保存源码、资源和构建脚本。本地安装包按版本和平台整理到 `dist/v<版本号>/<平台>/`，校验清单位于版本目录。参阅[构建、打包与校验](docs/DEVELOPMENT.md#统一整理和校验安装包)。
+本仓库保存源码、资源和构建脚本。正式版按版本和平台归档到 `dist/Release/v<版本号>/<平台>/`，校验清单位于版本目录。测试版四个安装包直接放入 `dist/Debug/`。参阅[构建、打包与校验](docs/DEVELOPMENT.md#统一整理和校验安装包)。
 
 Windows ARM64 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/windows-arm64.yml) 手动构建。iOS 可在 [GitHub Actions](https://github.com/shawude/AirSub/actions/workflows/ios-unsigned.yml) 手动构建未签名 IPA，产物保留 1 天。已验证的版本可勾选 `quick_build` 快速打包。详见[iOS 构建与签名](docs/IOS.md)。
 

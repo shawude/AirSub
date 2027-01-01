@@ -4,7 +4,8 @@ param(
     [string]$ReleaseDirectory,
     [string]$Destination,
     [ValidateSet('x64', 'arm64')][string]$Architecture,
-    [switch]$IncludeRuntime
+    [switch]$IncludeRuntime,
+    [switch]$TestBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +25,10 @@ if (!$Architecture) {
 $Architecture = $Architecture.ToLowerInvariant()
 if ($Architecture -notin 'arm64', 'x64') { throw "Unsupported Windows architecture $Architecture" }
 if (!$ReleaseDirectory) { $ReleaseDirectory = "$repo\build\windows\$Architecture\runner\Release" }
-if (!$Destination) { $Destination = "$repo\dist\v$version\Windows\AirSub-v$version-windows-$Architecture.exe" }
+if (!$Destination) {
+    $folder = if ($TestBuild) { "$repo\dist\Debug" } else { "$repo\dist\Release\v$version\Windows" }
+    $Destination = Join-Path $folder "AirSub-v$version-windows-$Architecture.exe"
+}
 $release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path.TrimEnd('\')
 $out = [IO.Path]::GetFullPath($Destination)
 if ($out.StartsWith($release + '\', [StringComparison]::OrdinalIgnoreCase) -or
@@ -125,7 +129,10 @@ try {
 
     Copy-Item -LiteralPath $launcher -Destination $out -Force
     $digest = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
-    [IO.File]::WriteAllText("$out.sha256", "$digest  $([IO.Path]::GetFileName($out))`n", [Text.Encoding]::ASCII)
+    if ($digest -ne (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash) { throw 'Launcher copy mismatch' }
+    if (!$TestBuild) {
+        [IO.File]::WriteAllText("$out.sha256", "$digest  $([IO.Path]::GetFileName($out))`n", [Text.Encoding]::ASCII)
+    }
     Get-Item -LiteralPath $out
 } finally {
     foreach ($item in $bundle,$launcher,$metadata) {

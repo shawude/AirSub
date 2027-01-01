@@ -16,7 +16,7 @@
 
 保留 `pubspec.lock`、`.metadata`、受版本管理的平台工程文件和依赖许可。使用 UTF-8，换行和缩进遵循 [.gitattributes](.gitattributes) 与 [.editorconfig](.editorconfig)。
 
-**源码库不存放安装包和个人数据。** 本机构建使用 `build/`，分发包按[归档约定](docs/DEVELOPMENT.md#统一整理和校验安装包)放在 `dist/v<版本号>/<平台>/`。签名证书、私钥、描述文件、环境变量文件、聊天库、配对材料和运行日志留在本地。文档图片只使用示例数据。
+**源码库不存放安装包和个人数据。** 本机构建使用 `build/`。正式版按[归档约定](docs/DEVELOPMENT.md#统一整理和校验安装包)放在 `dist/Release/v<版本号>/<平台>/`。测试版只将 Windows x64、ARM64 两个 EXE、Android all 通用 APK 和 iOS 未签名 IPA 直接放入 `dist/Debug/`。签名证书、私钥、描述文件、环境变量文件、聊天库、配对材料和运行日志留在本地。文档图片只使用示例数据。
 
 ## 应用内 Emoji
 

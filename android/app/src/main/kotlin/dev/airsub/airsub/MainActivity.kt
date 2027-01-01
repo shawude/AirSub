@@ -20,6 +20,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.ext.SdkExtensions
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.DragEvent
 import android.view.View
@@ -292,11 +294,13 @@ class MainActivity : FlutterActivity() {
             }
             "videoThumbnail" -> {
                 val path = requireNotNull(call.argument<String>("path"))
-                io(result) { storage.videoThumbnail(path) }
+                val edge = call.argument<Int>("edge") ?: 384
+                io(result) { storage.videoThumbnail(path, edge) }
             }
             "pickFiles" -> {
                 val images = call.argument<Boolean>("images") == true
                 val media = call.argument<Boolean>("media") == true
+                if (media && launchMediaPicker(result)) return
                 val picker = Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType(if (images && !media) "image/*" else "*/*")
@@ -305,6 +309,21 @@ class MainActivity : FlutterActivity() {
                     picker.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                 }
                 launchPicker(picker, PICK, result, onlyMedia = media)
+            }
+            "saveChatMedia", "readChatQr" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result) {
+                    val source = storage.readable(path)
+                    if (call.method == "saveChatMedia") ChatMedia.save(this, source)
+                    else ChatMedia.qrCode(source)
+                }
+            }
+            "shareChatMedia" -> {
+                val path = requireNotNull(call.argument<String>("path"))
+                io(result, { storage.readable(path) }) { file ->
+                    ChatMedia.share(this, file)
+                    result.success(true)
+                }
             }
             "openFile", "saveAs" -> {
                 val path = requireNotNull(call.argument<String>("path"))
@@ -490,6 +509,30 @@ class MainActivity : FlutterActivity() {
             startActivity(intent)
             true
         } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    // The system picker grants read access to selected items only. Some Android
+    // 11–12 devices also have it through a Google Play system update.
+    private fun launchMediaPicker(result: MethodChannel.Result): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        if (Build.VERSION.SDK_INT < 33 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) < 2) {
+            return false
+        }
+        val limit = MediaStore.getPickImagesMaxLimit()
+        if (limit < 2) return false
+        val picker = Intent(MediaStore.ACTION_PICK_IMAGES)
+            .putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+        if (Build.VERSION.SDK_INT >= 35 || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 12) {
+            picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_IN_ORDER, true)
+        }
+        return try {
+            launchPicker(picker, PICK, result, onlyMedia = true)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
     }

@@ -239,15 +239,20 @@ extension _DesktopActions on _Home {
       },
     );
     _viewRoutes.remove(e);
-    if (key == null || !_available(e)) return;
+    if (key != null) await _forwardTo(e, key);
+  }
+
+  Future<void> _forwardTo(Entry e, String key) async {
+    if (!_available(e)) return;
     final path = e.path!;
     if (!await File(path).exists()) {
       if (mounted) notice('文件已被移走或删除');
       return;
     }
-    if (!_available(e)) return;
+    if (!_available(e) || path != e.path) return;
     if (key != c.chatKey) await _switchDevice(key);
     if (!_canAcceptFiles(key)) return;
+    if (page != 0 || searching || selecting) navigate(0);
     await receiveFiles([path]);
     inputFocus.requestFocus();
   }

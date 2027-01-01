@@ -24,6 +24,7 @@ class ShellTask {
     std::wstring path{};
     std::wstring name{};
     std::vector<uint8_t> png{};
+    int thumbnail_edge = 0;
   };
   struct Result {
     Kind kind;

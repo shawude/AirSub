@@ -4,6 +4,7 @@
 param(
     [string]$Flutter,
     [switch]$Offline,
+    [switch]$TestBuild,
     [switch]$CheckFileDialogs,
     [switch]$KeepBuild
 )
@@ -91,7 +92,7 @@ try {
         $release = (Resolve-Path -LiteralPath "$build\runner\Release").Path
         & "$sdk\bin\cache\dart-sdk\bin\dart.exe" tool/windows/standby_check.dart $release
         if ($LASTEXITCODE) { throw 'Native storage and transfer checks failed.' }
-        & "$PSScriptRoot\package.ps1" -Architecture $arch -ReleaseDirectory $release -IncludeRuntime
+        & "$PSScriptRoot\package.ps1" -Architecture $arch -ReleaseDirectory $release -IncludeRuntime -TestBuild:$TestBuild
     } finally {
         Pop-Location
     }

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Darwin
 import Foundation
 import Security
@@ -8,6 +9,38 @@ import UserNotifications
 @testable import Runner
 
 struct RunnerTests {
+  @MainActor @Test func chatQrReadsOnlyOrdinaryAttachments() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try AirSubStore(support: root, temporary: root)
+    let expected = "https://example.org/airsub-preview"
+    let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
+    filter.setValue(Data(expected.utf8), forKey: "inputMessage")
+    let qr = try #require(filter.outputImage)
+    let padded = qr.composited(over: CIImage(color: .white)
+      .cropped(to: qr.extent.insetBy(dx: -6, dy: -6)))
+    let enlarged = padded.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+    let context = CIContext(options: [.useSoftwareRenderer: true])
+    let png = try #require(context.pngRepresentation(
+      of: enlarged, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
+    let file = store.inbox.appendingPathComponent("qr.png")
+    try png.write(to: file)
+    let picker = AttachmentPicker(store: store)
+    let value: String? = await withCheckedContinuation { result in
+      picker.readChatQr(file.path) { text in result.resume(returning: text as? String) }
+    }
+    #expect(value == expected)
+    let privateFile = store.home.appendingPathComponent("private.png")
+    try png.write(to: privateFile)
+    let hidden: String? = await withCheckedContinuation { result in
+      picker.readChatQr(privateFile.path) { text in result.resume(returning: text as? String) }
+    }
+    #expect(hidden == nil)
+    #expect(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") != nil)
+    #expect(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription") == nil)
+  }
+
   @MainActor @Test func updateOpensOnlyAirSubReleases() {
     let base = "https://github.com/shawude/AirSub/releases/"
     for target in ["latest", "tag/v0.1.4", "tag/1.2.3"] {
@@ -194,6 +227,14 @@ struct RunnerTests {
     #expect(staged.lastPathComponent == "queued.txt")
     #expect(try store.file(staged.path, staging: true).lastPathComponent == staged.lastPathComponent)
     #expect(throws: AirSubStore.Failure.self) { try store.file(staged.path) }
+    #expect(throws: AirSubStore.Failure.self) { try store.videoFile(staged.path) }
+    let video = try store.stage(file, suggested: "clip.mp4")
+    #expect(try store.videoFile(video.path).lastPathComponent == "clip.mp4")
+    #expect(throws: AirSubStore.Failure.self) { try store.file(video.path) }
+    let loose = store.picks.appendingPathComponent("loose.mp4")
+    try Data([3]).write(to: loose)
+    #expect(throws: AirSubStore.Failure.self) { try store.videoFile(loose.path) }
+    store.cleanup([video])
     store.cleanup([staged, regular])
     #expect(!FileManager.default.fileExists(atPath: staged.path))
     #expect(FileManager.default.fileExists(atPath: regular.path))

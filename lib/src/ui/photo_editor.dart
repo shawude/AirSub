@@ -11,10 +11,12 @@ class _PhotoEditor extends StatefulWidget {
     required this.session,
     required this.turns,
     required this.frame,
+    this.mobileHome,
   });
   final _ViewerItem item;
   final int session, turns;
   final WindowFrame frame;
+  final _Home? mobileHome;
 
   @override
   State<_PhotoEditor> createState() => _PhotoEditorState();
@@ -53,7 +55,11 @@ class _PhotoEditorState extends State<_PhotoEditor> {
 
   Future<void> _load() async {
     try {
-      final edit = await _EditImage.load(widget.item.path, widget.turns);
+      final edit = await _EditImage.load(
+        widget.item.path,
+        widget.turns,
+        mobile: widget.mobileHome != null,
+      );
       if (mounted) {
         setState(() => _image = edit);
       } else {
@@ -300,7 +306,11 @@ class _PhotoEditorState extends State<_PhotoEditor> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('保留这次编辑吗？'),
-          content: const Text('完成后会把编辑结果复制到剪贴板，原图保持不变。'),
+          content: Text(
+            widget.mobileHome != null
+                ? '可以将编辑结果保存为副本，原图保持不变。'
+                : '完成后会把编辑结果复制到剪贴板，原图保持不变。',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -312,7 +322,7 @@ class _PhotoEditorState extends State<_PhotoEditor> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, 'finish'),
-              child: const Text('复制并完成'),
+              child: Text(widget.mobileHome == null ? '复制并完成' : '保存副本'),
             ),
           ],
         ),
@@ -324,7 +334,11 @@ class _PhotoEditorState extends State<_PhotoEditor> {
         return;
       }
     }
-    await widget.frame.action('finishEditor');
+    if (widget.mobileHome != null) {
+      if (mounted) Navigator.pop(context, false);
+    } else {
+      await widget.frame.action('finishEditor');
+    }
   }
 
   Future<String?> _target() async {
@@ -394,6 +408,17 @@ class _PhotoEditorState extends State<_PhotoEditor> {
       });
       final png = await doc.png();
       if (!mounted) return;
+      if (widget.mobileHome case final home?) {
+        final path = await stageEditedPhoto(home.c.home, png);
+        try {
+          if (!mounted || !home.mounted) return;
+          final ok = await _saveMediaCopy(home, path, p.basename(path), false);
+          if (mounted && ok) Navigator.pop(context, true);
+        } finally {
+          await discardPickerFiles([path], home.c.home);
+        }
+        return;
+      }
       switch (action) {
         case _ExportPhoto.finish || _ExportPhoto.copy:
           if (!await PlatformBridge.accepted('copyEdited', {'png': png})) {
@@ -425,11 +450,15 @@ class _PhotoEditorState extends State<_PhotoEditor> {
           _notice(staged ? '已添加到目标会话的输入框' : '未能添加，请先返回聊天并检查会话');
       }
     } catch (_) {
-      _notice(switch (action) {
-        _ExportPhoto.finish || _ExportPhoto.copy => '未能复制到剪贴板，请稍后重试',
-        _ExportPhoto.save => '保存失败，请选择和原图不同的文件名或位置',
-        _ExportPhoto.forward => '无法转发，请检查目标会话和存储空间',
-      });
+      _notice(
+        widget.mobileHome != null
+            ? '无法保存副本，请检查权限和存储空间'
+            : switch (action) {
+                _ExportPhoto.finish || _ExportPhoto.copy => '未能复制到剪贴板，请稍后重试',
+                _ExportPhoto.save => '保存失败，请选择和原图不同的文件名或位置',
+                _ExportPhoto.forward => '无法转发，请检查目标会话和存储空间',
+              },
+      );
     } finally {
       _asking = false;
       if (mounted) setState(() => _busy = null);
@@ -523,8 +552,10 @@ class _PhotoEditorState extends State<_PhotoEditor> {
                   fontWeight: FontWeight.w600,
                   height: 1.2,
                   color: _color,
-                  fontFamily: 'Microsoft YaHei UI',
-                  fontFamilyFallback: AppEmoji.fallback,
+                  fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
+                  fontFamilyFallback: AppEmoji.usesAppleSystem
+                      ? null
+                      : AppEmoji.fallback,
                 ),
                 decoration: InputDecoration(
                   hintText: '输入文字',
@@ -597,6 +628,7 @@ class _PhotoEditorState extends State<_PhotoEditor> {
   @override
   Widget build(BuildContext context) {
     final image = _image;
+    if (widget.mobileHome != null) return _mobileEditor(context);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): _escape,

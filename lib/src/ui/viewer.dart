@@ -472,6 +472,41 @@ class _MediaViewerState extends State<MediaViewer> {
     },
   );
 
+  Widget _sideButton(int offset) {
+    final previous = offset < 0;
+    final target = _index + offset;
+    final label = _items[target].video
+        ? (previous ? '上一个视频' : '下一个视频')
+        : (previous ? '上一张图片' : '下一张图片');
+    // Only the button handles clicks. The surrounding margin stays available
+    // for zooming, panning and video controls, even in a snapped window.
+    return Align(
+      alignment: Alignment(previous ? -.84 : .84, 0),
+      child: IconButton(
+        key: ValueKey(previous ? 'viewer-previous' : 'viewer-next'),
+        tooltip: label,
+        onPressed: () => _go(target),
+        style: ButtonStyle(
+          animationDuration: _duration(context, 110),
+          visualDensity: VisualDensity.standard,
+          fixedSize: const WidgetStatePropertyAll(Size.square(46)),
+          padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+          shape: const WidgetStatePropertyAll(CircleBorder()),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.isEmpty ? Colors.white : gray(24),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.isEmpty ? Colors.black54 : gray(239),
+          ),
+        ),
+        icon: Icon(
+          previous ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+          size: 30,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_editorSource case final source?) {
@@ -529,8 +564,11 @@ class _MediaViewerState extends State<MediaViewer> {
                         : GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onSecondaryTapUp: (d) => _menu(d.globalPosition),
-                            child: item.video
-                                ? KeyedSubtree(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                if (item.video)
+                                  KeyedSubtree(
                                     key: ValueKey(item.id),
                                     child: _InlineVideo(
                                       key: _player,
@@ -540,7 +578,12 @@ class _MediaViewerState extends State<MediaViewer> {
                                       windowed: true,
                                     ),
                                   )
-                                : _ViewerPhoto(key: _photo, item: item),
+                                else
+                                  _ViewerPhoto(key: _photo, item: item),
+                                if (_index > 0) _sideButton(-1),
+                                if (_index < _items.length - 1) _sideButton(1),
+                              ],
+                            ),
                           ),
                   ),
                 ],

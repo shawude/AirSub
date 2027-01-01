@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class AirSubFileProvider : FileProvider()
 
@@ -29,11 +30,12 @@ internal class AirSubStorage(private val context: Context) {
 
     fun readable(path: String, previewImport: Boolean = false): File {
         val file = File(path).canonicalFile
-        val roots = mutableListOf(inbox, File(data, "outbox"))
-        if (previewImport) roots.add(staging)
-        require(file.isFile && roots.any {
+        val folder = file.parentFile
+        val draft = previewImport && folder != null && folder.parentFile == staging.canonicalFile &&
+            pickId.matches(folder.name)
+        require(file.isFile && (draft || listOf(inbox, File(data, "outbox")).any {
             file.path.startsWith(it.canonicalPath + File.separator)
-        }) { "文件已失效或不在应用的文件目录中" }
+        })) { "文件已失效或不在应用的文件目录中" }
         return file
     }
 
@@ -44,31 +46,36 @@ internal class AirSubStorage(private val context: Context) {
         require(file.extension.lowercase() in setOf("mp4", "mov", "m4v", "webm", "mkv")) {
             "不支持此视频格式"
         }
-        if (file.parentFile != File(data.canonicalFile, "burn")) return readable(file.path)
+        if (file.parentFile != File(data.canonicalFile, "burn")) {
+            return readable(file.path, previewImport = true)
+        }
         require(file.isFile) { "视频已失效" }
         return file
     }
 
     // Decode a single sync frame on the activity's I/O worker. No surface,
     // playback, audio session or on-disk thumbnail is created for a draft.
-    fun videoThumbnail(path: String): ByteArray? {
+    fun videoThumbnail(path: String, edge: Int): ByteArray? {
         val source = readable(path, previewImport = true)
+        val limit = edge.coerceIn(1, 1280)
         val retriever = MediaMetadataRetriever()
         try {
             source.inputStream().use { retriever.setDataSource(it.fd) }
             val frame = if (Build.VERSION.SDK_INT >= 27) {
-                retriever.getScaledFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
+                // The requested box bounds both dimensions and preserves aspect ratio.
+                retriever.getScaledFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, limit, limit)
             } else {
                 retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } ?: return null
             try {
-                val edge = maxOf(frame.width, frame.height)
-                val small = if (edge > 384) Bitmap.createScaledBitmap(
-                    frame, maxOf(1, frame.width * 384 / edge), maxOf(1, frame.height * 384 / edge), true
+                val scale = limit.toDouble() / maxOf(frame.width, frame.height)
+                val small = if (scale < 1) Bitmap.createScaledBitmap(
+                    frame, (frame.width * scale).roundToInt().coerceAtLeast(1),
+                    (frame.height * scale).roundToInt().coerceAtLeast(1), true
                 ) else frame
                 try {
                     val bytes = ByteArrayOutputStream()
-                    return if (small.compress(Bitmap.CompressFormat.JPEG, 86, bytes)) bytes.toByteArray() else null
+                    return if (small.compress(Bitmap.CompressFormat.JPEG, 93, bytes)) bytes.toByteArray() else null
                 } finally {
                     if (small !== frame) small.recycle()
                 }
@@ -93,18 +100,19 @@ internal class AirSubStorage(private val context: Context) {
                             if (column >= 0 && c.moveToFirst()) c.getString(column) else null
                         }
                 }.getOrNull()
-                val type = resolver.getType(uri)
+                val type = resolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase()
                 val fallback = MimeTypeMap.getSingleton()
                     .getExtensionFromMimeType(type)?.let { "文件.$it" } ?: "文件"
-                val name = safeName(label ?: fallback)
-                if (onlyMedia) {
+                val name = safeName(label?.takeIf { it.isNotBlank() } ?: fallback)
+                val target = if (onlyMedia) {
                     val mediaType = type?.takeUnless { it == "application/octet-stream" } ?: mime(name)
                     require(mediaType.startsWith("image/") || mediaType.startsWith("video/")) {
                         "请选择图片或视频"
                     }
-                }
+                    mediaName(name, mediaType)
+                } else name
                 val dir = ensure(File(staging, UUID.randomUUID().toString()))
-                val output = File(dir, name)
+                val output = File(dir, target)
                 imported.add(output)
                 val source = resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
                 source.use { input ->
@@ -129,6 +137,21 @@ internal class AirSubStorage(private val context: Context) {
 
     companion object {
         private val unsafe = Regex("""[\\/\p{Cntrl}]""")
+        private val pickId = Regex("""[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""")
+
+        // Some picker providers return a display label without a usable suffix.
+        // Flutter classifies local attachments by name. Keep matching suffixes,
+        // including aliases such as .jpeg, and never transcode the selected data.
+        private fun mediaName(name: String, type: String): String {
+            val existing = mime(name)
+            if (existing == type) return name
+            val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: return name
+            val stem = if (existing.startsWith("image/") || existing.startsWith("video/")) {
+                name.substringBeforeLast('.')
+            } else name
+            return safeName("$stem.$extension")
+        }
+
         fun safeName(raw: String): String {
             val name = raw.replace(unsafe, "_").trim().ifEmpty { "文件" }
             if (name == "." || name == "..") return "文件"

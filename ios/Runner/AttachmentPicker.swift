@@ -1,8 +1,12 @@
+import CoreImage
 import Flutter
+import ImageIO
+import Photos
 import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
 import UIKit
+import Vision
 
 /// An import is always a private staging copy. The Dart composer owns it once
 /// staged and moves or discards it when the user sends or removes the item.
@@ -56,6 +60,11 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       config.selection = .ordered
       config.preferredAssetRepresentationMode = .compatible
       let photos = PHPickerViewController(configuration: config)
+      // Keep the ordered system picker and the in-app preview at the same
+      // size on a phone. Let iPad keep its adaptive sheet in split view.
+      if media && !avatar && presenter.traitCollection.userInterfaceIdiom == .phone {
+        photos.modalPresentationStyle = .fullScreen
+      }
       photos.delegate = self
       controller = photos
     } else {
@@ -66,6 +75,71 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     }
     presenter.present(controller, animated: true)
     controller.presentationController?.delegate = self
+  }
+
+  func saveToPhotos(_ path: String, video: Bool, result: @escaping FlutterResult) {
+    guard let url = try? store.file(path) else { result(false); return }
+    // Never request permission to browse the library to save a single attachment.
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+      guard status == .authorized || status == .limited else {
+        DispatchQueue.main.async { result(false) }
+        return
+      }
+      PHPhotoLibrary.shared().performChanges({
+        let request = PHAssetCreationRequest.forAsset()
+        request.addResource(with: video ? .video : .photo, fileURL: url, options: nil)
+      }, completionHandler: { saved, _ in
+        DispatchQueue.main.async { result(saved) }
+      })
+    }
+  }
+
+  func share(_ path: String, from presenter: UIViewController?, result: @escaping FlutterResult) {
+    guard let file = try? store.file(path) else { result(false); return }
+    guard let presenter = begin(result, from: presenter) else { return }
+    let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+      let bounds = presenter.view.bounds
+      popover.sourceView = presenter.view
+      popover.sourceRect = CGRect(x: bounds.midX, y: bounds.maxY - 40, width: 1, height: 1)
+    }
+    sheet.completionWithItemsHandler = { [weak self] _, completed, _, _ in
+      self?.finish(completed)
+    }
+    presenter.present(sheet, animated: true)
+  }
+
+  func readChatQr(_ path: String, result: @escaping FlutterResult) {
+    guard let file = try? store.file(path) else { result(nil); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let text: String? = autoreleasepool {
+        let options: [CFString: Any] = [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: 2048
+        ]
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let frame = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        // Keep QR decoding available on hosts without a GPU/Neural Engine.
+        // A software-backed Core Image detector needs no model compilation.
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: context,
+                                  options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        let codes = detector?.features(in: CIImage(cgImage: frame)) ?? []
+        for case let code as CIQRCodeFeature in codes {
+          if let value = code.messageString, !value.isEmpty { return value }
+        }
+        let request = VNDetectBarcodesRequest()
+        #if targetEnvironment(simulator)
+        request.usesCPUOnly = true
+        #endif
+        request.symbologies = [.qr]
+        try? VNImageRequestHandler(cgImage: frame, options: [:]).perform([request])
+        return request.results?.first?.payloadStringValue
+      }
+      DispatchQueue.main.async { result(text) }
+    }
   }
 
   func exportFile(_ path: String, from presenter: UIViewController?, result: @escaping FlutterResult) {

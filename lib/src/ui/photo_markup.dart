@@ -147,8 +147,16 @@ class _Mark extends _Edit {
                   color: color,
                   fontSize: width,
                   height: 1.2,
-                  fontFamily: emoji ? AppEmoji.family : 'Microsoft YaHei UI',
-                  fontFamilyFallback: emoji ? null : AppEmoji.fallback,
+                  fontFamily: AppEmoji.usesAppleSystem
+                      ? null
+                      : emoji
+                      ? AppEmoji.family
+                      : Platform.isWindows
+                      ? 'Microsoft YaHei UI'
+                      : null,
+                  fontFamilyFallback: emoji || AppEmoji.usesAppleSystem
+                      ? null
+                      : AppEmoji.fallback,
                   fontWeight: emoji ? FontWeight.normal : FontWeight.w600,
                   shadows: emoji
                       ? null
@@ -203,8 +211,12 @@ class _EditImage {
     frame.dispose();
   }
 
-  static Future<_EditImage> load(String path, int turns) async {
-    final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+  static Future<_EditImage> load(
+    String path,
+    int turns, {
+    bool mobile = false,
+  }) async {
+    final buffer = await _photoBuffer(path, 3000);
     ui.ImageDescriptor? source;
     ui.Codec? codec;
     ui.Image? frame;
@@ -214,7 +226,10 @@ class _EditImage {
       if (w <= 0 || h <= 0 || w * h > 120000000) throw const FormatException();
       final scale = math.min(
         1.0,
-        math.min(8192 / math.max(w, h), math.sqrt(24000000 / (w * h))),
+        math.min(
+          (mobile ? 4096 : 8192) / math.max(w, h),
+          math.sqrt((mobile ? 10000000 : 24000000) / (w * h)),
+        ),
       );
       codec = await source.instantiateCodec(
         targetWidth: math.max(1, (w * scale).round()),

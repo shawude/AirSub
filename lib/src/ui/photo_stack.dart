@@ -122,8 +122,8 @@ extension _PhotoBatches on _Home {
 }
 
 /// Interpolate the actual photo rectangles, not screenshots of either state.
-/// Prepare one page at a time so unfolding it never starts a burst of
-/// image decodes. Offstage photos have no gestures or read observers.
+/// Only the three cover layers need decoded pixels while the stack is shut.
+/// Offstage photos have no gestures or read observers.
 class _PhotoStack extends StatefulWidget {
   const _PhotoStack({
     super.key,
@@ -147,6 +147,13 @@ class _PhotoStackState extends State<_PhotoStack> {
   String get _id => widget.entries.first.photoGroup!.id;
 
   @override
+  void initState() {
+    super.initState();
+    final target = widget.home._galleryLocation?.entry;
+    if (target != null) _front = math.max(0, widget.entries.indexOf(target));
+  }
+
+  @override
   void didUpdateWidget(_PhotoStack oldWidget) {
     super.didUpdateWidget(oldWidget);
     final previous = oldWidget.entries[_front];
@@ -161,7 +168,7 @@ class _PhotoStackState extends State<_PhotoStack> {
     });
   }
 
-  Widget _tile(Entry entry, bool visible, bool open) {
+  Widget _tile(Entry entry, bool visible, bool open, Size decodeSize) {
     final home = widget.home;
     return Builder(
       builder: (ctx) {
@@ -232,6 +239,7 @@ class _PhotoStackState extends State<_PhotoStack> {
                             path: entry.path!,
                             video: false,
                             album: true,
+                            decodeSize: decodeSize,
                           ),
                         ),
                         if (visible &&
@@ -309,8 +317,9 @@ class _PhotoStackState extends State<_PhotoStack> {
           final w = ui.lerpDouble(foldedWidth, width, t)!;
           final h = ui.lerpDouble(foldedHeight, gridHeight, t)!;
           final order = <int>{
-            for (int i = stop - 1; i >= start; i--)
-              if (!deck.contains(i)) i,
+            if (!shut)
+              for (int i = stop - 1; i >= start; i--)
+                if (!deck.contains(i)) i,
             for (final i in deck.reversed)
               if (!open || (i >= start && i < stop)) i,
           };
@@ -469,7 +478,14 @@ class _PhotoStackState extends State<_PhotoStack> {
         angle: sign * z * .044 * (1 - amount) + dx * .0015,
         child: Opacity(
           opacity: alpha,
-          child: _tile(entry, (open && inGrid) || dragging, open),
+          child: _tile(
+            entry,
+            (open && inGrid) || dragging,
+            open,
+            layer < 0
+                ? target.size
+                : Size(math.max(photoWidth, side), math.max(photoHeight, side)),
+          ),
         ),
       ),
     );

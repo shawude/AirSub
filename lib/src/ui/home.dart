@@ -55,6 +55,8 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
   bool _selectionBusy = false;
   bool get selecting => _selected.isNotEmpty || _drag != null;
   final _viewRoutes = <Entry, ModalRoute<dynamic>>{};
+  GlobalKey<_MediaGalleryState>? _gallery;
+  _GalleryLocation? _galleryLocation;
   int _viewerSession = 0;
   Set<Entry> _viewerItems = {};
   final _photoEditors = <int, Entry>{};
@@ -112,6 +114,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
         !c.systemLog.exporting;
     c.onLocalClear = () {
       if (!mounted) return;
+      _gallery?.currentState?.close();
       closeEditorsFor((_) => true);
       closeMediaWindow();
       draftSave?.cancel();
@@ -135,7 +138,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
     c.privateVisible = () =>
         _secure || _disclosed.isNotEmpty || _loadingPrivate.isNotEmpty;
     scroll.addListener(_clearVisibleAlerts);
-    c.onMediaRemoved = invalidateMedia;
+    c.onMediaRemoved = (e) {
+      _gallery?.currentState?.discard(e);
+      invalidateMedia(e);
+    };
     c.onRemoving = (e, i) {
       _photoRows = null;
       _selectionRows.remove(e.id);
@@ -146,6 +152,7 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       _drag?.original.remove(e.id);
     };
     c.onSealing = (entry) {
+      _gallery?.currentState?.discard(entry);
       invalidateMedia(entry);
       _photoRows = null;
       hideContent(entry);
@@ -157,8 +164,10 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
       discardAttachments(key);
     };
     c.onChatReset = () {
+      _galleryLocation = null;
       _photoRows = null;
       if (!mounted) return;
+      _gallery?.currentState?.close();
       dismissDisclosures();
       resetSelection(rebuild: false);
       _selectionRows.clear();
@@ -824,6 +833,9 @@ class _Home extends State<AirSubHome> with WidgetsBindingObserver {
                         files: List.of(sharedFiles),
                         compact: tight,
                         onRemove: _submitting ? null : removeAttachment,
+                        onPreview: c.desktop || choosing || _submitting
+                            ? null
+                            : _reviewMedia,
                       )
                     : null,
               ),

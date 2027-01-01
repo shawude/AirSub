@@ -48,15 +48,16 @@ final class InlineVideo: NSObject {
       self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
   }
 
-  func thumbnail(_ path: String, result: @escaping FlutterResult) {
+  func thumbnail(_ path: String, edge: Int, result: @escaping FlutterResult) {
     guard let store, let url = try? store.file(path, staging: true) else { result(nil); return }
     DispatchQueue.global(qos: .userInitiated).async {
       let bytes: Data? = autoreleasepool {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 720, height: 720)
+        let limit = CGFloat(min(1280, max(64, edge)))
+        generator.maximumSize = CGSize(width: limit, height: limit)
         guard let cg = try? generator.copyCGImage(at: .zero, actualTime: nil) else { return nil }
-        return UIImage(cgImage: cg).jpegData(compressionQuality: 0.82)
+        return UIImage(cgImage: cg).jpegData(compressionQuality: 0.93)
       }
       DispatchQueue.main.async {
         if let bytes { result(FlutterStandardTypedData(bytes: bytes)) } else { result(nil) }
@@ -68,7 +69,7 @@ final class InlineVideo: NSObject {
     let args = call.arguments as? [String: Any] ?? [:]
     if call.method == "create" {
       guard let store, let path = args["path"] as? String,
-            let url = try? store.file(path, playback: true) else {
+            let url = try? store.videoFile(path) else {
         reply(FlutterError(code: "file", message: "视频文件不可用", details: nil))
         return
       }

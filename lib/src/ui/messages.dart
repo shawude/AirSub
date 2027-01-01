@@ -216,13 +216,16 @@ extension _Messages on _Home {
               final day =
                   index == 0 ||
                   !DateUtils.isSameDay(date, entries[index - 1].date.toLocal());
-              final row = Column(
+              final content = Column(
                 children: [
                   if (day) _daySeparator(date),
                   selectionRow(m, _message(m, reserve, layout?.piles[m.id])),
                   const SizedBox(height: 9),
                 ],
               );
+              final row =
+                  _galleryLocation?.track(i, m, layout?.piles[m.id], content) ??
+                  content;
               if (_leaving.containsKey(m.id)) return closingRow(m, row);
               final enter = _freshIds.remove(m.id);
               if (m.mine) {
@@ -721,71 +724,7 @@ extension _Messages on _Home {
     if (m.picture || m.video) {
       if (_windows && await openMediaWindow(m, edit: edit)) return;
       if (!mounted || !c.messages.contains(m)) return;
-      final enlarged = m.picture
-          ? ResizeImage(
-              _ChatPhoto(m.path!),
-              policy: ResizeImagePolicy.fit,
-              width: 3000,
-              height: 3000,
-            )
-          : null;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) {
-          _viewRoutes[m] = ModalRoute.of(ctx)!;
-          return Dialog.fullscreen(
-            child: SafeArea(
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      const CloseButton(),
-                      Expanded(
-                        child: Text(
-                          m.fileName!,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '另存为',
-                        onPressed: () => save(m),
-                        icon: const Icon(Icons.download_rounded),
-                      ),
-                    ],
-                  ),
-                  Expanded(
-                    child: m.video
-                        ? ColoredBox(
-                            color: Colors.black,
-                            child: Center(
-                              child: _InlineVideo(
-                                key: ObjectKey(m),
-                                entry: m,
-                                path: m.path!,
-                                expanded: true,
-                              ),
-                            ),
-                          )
-                        : InteractiveViewer(
-                            minScale: .5,
-                            maxScale: 5,
-                            child: Center(
-                              child: Image(
-                                image: enlarged!,
-                                errorBuilder: (_, _, _) =>
-                                    const Text('无法预览这张图片'),
-                              ),
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
-      _viewRoutes.remove(m);
-      if (enlarged != null) await enlarged.evict();
+      await _browseMedia(m);
       return;
     }
     if (!_safeToOpen(m)) {

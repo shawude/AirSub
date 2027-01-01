@@ -183,12 +183,60 @@ def check_ipa(path, version, build):
             check(0x0100000C in cpus, f"No arm64 slice: {name}")
 
 
+def collect_debug(args, prefix, version, build):
+    """Validate the same binaries as release builds without distributing metadata."""
+    dist = ROOT / "dist"
+    dest = dist / "Debug"
+    check(dest.resolve().parent == dist.resolve(), "Unexpected Debug directory link")
+    sources = {}
+    for arch in ("x64", "arm64"):
+        name = f"{prefix}-windows-{arch}.exe"
+        folder = getattr(args, f"windows_{arch}") or dest
+        sources[name] = folder / name
+        check_windows(sources[name], arch)
+
+    name = f"{prefix}-android-all-test.apk"
+    apk = args.android_dir / APK_INPUTS["all"] if args.android_dir else dest / name
+    check_apk(apk, "all")
+    check_android_build(apk.resolve(), version, build, "all")
+    sources[name] = apk
+
+    name = f"{prefix}-ios-arm64-unsigned.ipa"
+    sources[name] = args.ios_unsigned or dest / name
+    check_ipa(sources[name], version, build)
+    for source in sources.values():
+        if source.with_name(source.name + ".sha256").is_file():
+            check_sidecar(source)
+    # Fail safely if the folder has additional files for this version.
+    # Never remove earlier builds or unrelated local files.
+    if dest.exists():
+        extras = {f.name for f in dest.glob(f"{prefix}-*")} - sources.keys()
+        check(not extras, f"Unexpected test outputs: {sorted(extras)}")
+    if not args.check:
+        dest.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dist) as directory:
+            stage = Path(directory)
+            for filename, source in sources.items():
+                target = dest / filename
+                check(target.resolve().parent == dest.resolve(), "Unexpected test package link")
+                if source.resolve() == target.resolve():
+                    continue
+                temporary = stage / filename
+                shutil.copyfile(source, temporary)
+                check(digest(temporary) == digest(source), f"Copy mismatch: {filename}")
+            for temporary in stage.iterdir():
+                temporary.replace(dest / temporary.name)
+    print(f"Verified {len(sources)} test packages in {dest}")
+
+
 def collect(args):
     match = VERSION.search((ROOT / "pubspec.yaml").read_text("utf-8"))
     check(match, "Expected a version and build number in pubspec.yaml")
     version, build = match.groups()
     prefix = f"AirSub-v{version}"
-    dest = ROOT / "dist" / f"v{version}"
+    if args.debug:
+        return collect_debug(args, prefix, version, build)
+    dest = ROOT / "dist" / "Release" / f"v{version}"
     files = {}
     for arch in ("x64", "arm64"):
         folder = getattr(args, f"windows_{arch}") or dest / "Windows"
@@ -249,9 +297,11 @@ def collect(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--debug", action="store_true",
+                        help="place only the four test packages directly in dist/Debug")
     parser.add_argument("--windows-x64", type=Path, help="directory containing x64 files and digests")
     parser.add_argument("--windows-arm64", type=Path, help="directory containing ARM64 files and digests")
-    parser.add_argument("--android-dir", type=Path, help="directory with armv7, arm64 and universal test APKs")
+    parser.add_argument("--android-dir", type=Path, help="Flutter APK directory (only app-release.apk for --debug)")
     parser.add_argument("--ios-unsigned", type=Path, help="unsigned IPA beside its SHA-256 sidecar")
     parser.add_argument("--check", action="store_true", help="check the assembled directory without writing")
     args = parser.parse_args()
